@@ -1,0 +1,42 @@
+#pragma once
+#include <array>
+#include "Engine/assets/Skeleton.h"
+#include <vector>
+#include <string>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+namespace e999 {
+enum class BodyType : unsigned { None, Static, Dynamic, Kinematic };
+struct PhysicsCommand {enum class Kind { Force, Impulse, Velocity, Teleport, Gravity, Move, Jump };Kind kind;std::uint64_t id=0;std::array<float,3> value{};};
+struct PhysicsQuery {std::uint64_t token=0,ignore=0;std::array<float,3> origin{},direction{};float distance=1,radius=0;};
+struct PhysicsHit {std::uint64_t token=0,id=0;float distance=0;std::array<float,3> position{},normal{};};
+struct ColliderSettings {bool capsule=false,mesh=false;float radius=.35f,height=1.8f,step=.3f,slope=50;};
+struct PhysicsCollision {std::uint64_t first=0,second=0;};
+struct AuthoringObject {
+ std::uint64_t id=0,parent=0;
+ std::string name="Object",script;
+ unsigned primitive=0; // cube=0, sphere=1, model=2, group=3, point light=4, spot light=5, camera=6
+ std::string model,albedo,normal,roughnessMap,metallicMap,prefab;std::uint64_t prefabNode=0;
+ bool overrideMaterial=false;
+ std::array<float,3> position{0,1,0},rotation{0,0,0},scale{1,1,1};
+ std::array<float,3> color{.3f,.65f,.9f};
+ float roughness=.35f,metallic=0;
+ bool enabled=true,castsShadow=true,primaryCamera=false;float lightIntensity=35,lightRange=25,innerAngle=18,outerAngle=28,cameraFov=45;
+ BodyType body=BodyType::None;float mass=1,friction=.5f,restitution=.1f;
+ bool operator==(const AuthoringObject& o)const{return id==o.id&&parent==o.parent&&name==o.name&&script==o.script&&primitive==o.primitive&&model==o.model&&albedo==o.albedo&&normal==o.normal&&roughnessMap==o.roughnessMap&&metallicMap==o.metallicMap&&overrideMaterial==o.overrideMaterial&&position==o.position&&rotation==o.rotation&&scale==o.scale&&color==o.color&&roughness==o.roughness&&metallic==o.metallic&&body==o.body&&mass==o.mass&&friction==o.friction&&restitution==o.restitution&&enabled==o.enabled&&castsShadow==o.castsShadow&&primaryCamera==o.primaryCamera&&lightIntensity==o.lightIntensity&&lightRange==o.lightRange&&innerAngle==o.innerAngle&&outerAngle==o.outerAngle&&cameraFov==o.cameraFov&&prefab==o.prefab&&prefabNode==o.prefabNode;}
+};
+struct AuthoringSession {
+ std::filesystem::path assetRoot;std::string sceneName;
+ std::vector<AuthoringObject> objects;
+ std::map<std::uint64_t,SkeletalRequest> skeletal;
+ std::map<std::uint64_t,ColliderSettings> colliders;std::map<std::uint64_t,bool> grounded;
+ std::vector<PhysicsQuery> queries;std::vector<PhysicsHit> queryResults;std::vector<PhysicsCommand> physicsCommands;std::vector<PhysicsCollision> collisions;
+ std::vector<std::pair<std::uint64_t,std::uint64_t>> spawnReplies;
+ std::uint64_t structure=1,revision=1,selected=0;
+ std::uint64_t assets=1,nextId=1;
+ bool playing=false,gallery=false,defaultLights=true;
+ void Changed(bool topology=false){++revision;if(topology)++structure;}
+};
+}
+

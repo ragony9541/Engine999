@@ -1,0 +1,538 @@
+#include <cmath>
+//core
+#include "Application.h"
+#include "Engine/renderer/D3D12/D3D12Dlss.h"
+#include <numeric>
+#include "Engine/physics/PhysicsWorld.h"
+#include "Engine/gameplay/GameUi.h"
+#include "Engine/authoring/AuthoredScene.h"
+#include "Engine/authoring/Hierarchy.h"
+#include <d3d12sdklayers.h>
+#include "Engine/assets/ModelLoader.h"
+#include "Time.h"
+#include "BackgroundMode.h"
+#include <functional>
+#include "Window.h"
+#include "Input.h"
+#include "Log.h"
+
+//renderer
+#include "Engine/renderer/D3D12/D3D12Device.h"
+#include "Engine/renderer/D3D12/D3D12RtRenderer.h"
+#include "Engine/renderer/D3D12/D3D12DisplayScaler.h"
+#include "Engine/renderer/D3D12/D3D12SwapChain.h"
+#include "Engine/renderer/D3D12/D3D12CommandContext.h"
+#include "Engine/world/Scene.h"
+#include "Engine/renderer/D3D12/D3D12Pipeline.h"
+#include "Engine/renderer/resources/CubeMesh.h"
+#include "Engine/renderer/resources/Texture.h"
+#include "Engine/renderer/resources/SphereMesh.h"
+#include "Engine/renderer/resources/LeafMesh.h"
+#include "Engine/renderer/scene/Camera.h"
+#include "Engine/renderer/scene/GalleryScene.h"
+#include <algorithm>
+#include <stdexcept>
+#include <string>
+#include <sstream>
+
+namespace e999
+{
+    void Application::Run(const ApplicationHost& host)
+    {
+        const auto startup=std::chrono::steady_clock::now();
+        auto mark=[&](const char* stage){ const auto seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-startup).count(); std::ostringstream message;message<<"Startup "<<stage<<": "<<seconds<<" s"; Log::Info(message.str().c_str()); };
+        Input::Reset();
+        EngineControls defaults;
+        auto& control=host.controls?*host.controls:defaults;
+        EngineStatus status;
+        PhysicsWorld physics;GameAudio audio;
+        std::uint64_t applied=0;
+        PreviewScene selected=PreviewScene::Gallery;
+        Window window(1280, 720, L"Engine 999",host.viewportParent);
+        struct ViewportLifetime {const ApplicationHost& host;~ViewportLifetime(){if(host.viewportClosing)host.viewportClosing();}} viewportLifetime{host};
+        GameUi gameUi(window.GetNativeHandle(),control);window.filter=host.filter;window.pointer=host.pointer;
+        if(host.viewportReady) host.viewportReady(window.GetNativeHandle());
+        std::unique_ptr<D3D12Device> ownedDevice;if(!host.renderDevice)ownedDevice=std::make_unique<D3D12Device>(control.renderer==RendererMode::RayTracing||host.previewOnly);auto& device=host.renderDevice?*host.renderDevice:*ownedDevice;const auto physicsAdapter=device.GetDevice()->GetAdapterLuid();physics.SetAdapterLuid((std::uint64_t(std::uint32_t(physicsAdapter.HighPart))<<32)|physicsAdapter.LowPart); status.rtSupported=device.GetRaytracingTier()>=D3D12_RAYTRACING_TIER_1_1;
+
+        D3D12SwapChain swapChain(
+            device,
+            window.GetNativeHandle(),host.previewOnly
+        );
+
+        D3D12CommandContext commandContext(device);
+
+
+        commandContext.WaitForGpu();
+        Log::Info("GPU fence wait completed.");
+
+        const auto cubeMesh = std::make_shared<Mesh>(device, commandContext,
+            std::vector<MeshVertex>(CubeMesh::Vertices.begin(), CubeMesh::Vertices.end()),
+            std::vector<std::uint16_t>(CubeMesh::Indices.begin(), CubeMesh::Indices.end()));
+        wchar_t executablePath[32768]{};
+        const DWORD pathLength = GetModuleFileNameW(nullptr, executablePath, 32768);
+        if (pathLength == 0 || pathLength >= 32768)
+            throw std::runtime_error("Executable path query failed.");
+        const auto checkerPath = std::filesystem::path(executablePath).parent_path()
+            / L"Assets" / L"Textures" / L"Checker.png";
+        const auto checker = Texture::LoadFromFile(device, commandContext, checkerPath, TextureColorSpace::SRGB);
+        Log::Info("Checker.png loaded with sRGB mipmaps and 16x anisotropic filtering.");
+        const auto textureDirectory = checkerPath.parent_path();
+        const auto normalMap = Texture::LoadFromFile(device, commandContext,
+            textureDirectory / L"RippleNormal.png", TextureColorSpace::Linear);
+        const auto roughnessMap = Texture::LoadFromFile(device, commandContext,
+            textureDirectory / L"Roughness.png", TextureColorSpace::Linear);
+        const auto metallicMap = Texture::LoadFromFile(device, commandContext,
+            textureDirectory / L"Metallic.png", TextureColorSpace::Linear);
+        const auto sphereMesh = SphereMesh::Create(device, commandContext);
+        Scene scene;
+        SceneObject redCube;
+        redCube.mesh = sphereMesh;
+        redCube.material.roughness = 0.85f;
+        redCube.material.baseColor = { 1.0f, 0.15f, 0.12f, 1.0f };
+        redCube.transform.position = { -1.5f, -0.25f, 0.0f };
+        const auto redId = scene.Add(redCube);
+
+        SceneObject greenCube;
+        greenCube.mesh = sphereMesh;
+        greenCube.material.roughness = 0.18f;
+        greenCube.material.normalTexture = normalMap;
+        greenCube.material.normalStrength = 0.6f;
+        greenCube.material.albedoTexture = checker;
+        greenCube.material.baseColor = { 0.15f, 1.0f, 0.2f, 1.0f };
+        greenCube.transform.position = { 0.0f, 0.0f, 0.0f };
+        greenCube.transform.scale = { 0.8f, 1.5f, 0.8f };
+        const auto greenId = scene.Add(greenCube);
+
+        SceneObject blueCube;
+        blueCube.mesh = sphereMesh;
+        blueCube.material.roughness = 0.22f;
+        blueCube.material.normalTexture = normalMap;
+        blueCube.material.normalStrength = 0.6f;
+        blueCube.material.metallic = 1.0f;
+        blueCube.material.metallicTexture = metallicMap;
+        blueCube.material.baseColor = { 0.15f, 0.35f, 1.0f, 1.0f };
+        blueCube.transform.position = { 1.5f, -0.4f, 0.0f };
+        blueCube.transform.scale = { 0.7f, 0.7f, 0.7f };
+        const auto blueId = scene.Add(blueCube);
+
+        SceneObject floor;
+        floor.mesh = cubeMesh;
+        floor.material.albedoTexture = checker;
+        floor.material.roughness = 0.22f;
+        floor.material.metallic = 0.35f;
+        floor.material.roughnessTexture = roughnessMap;
+        floor.material.uvScale = { 24.0f, 40.0f };
+        floor.material.baseColor = { 0.55f, 0.55f, 0.55f, 1.0f };
+        floor.transform.position = { 0.0f, -0.8f, 0.0f };
+        floor.transform.scale = { 48.0f, 0.1f, 80.0f };
+        scene.Add(floor);
+        for (int i = 0; i < 4; ++i)
+        {
+            SceneObject marker;
+            marker.mesh = cubeMesh;
+            marker.material.baseColor = {0.65f,0.32f,0.12f,1};
+            marker.transform.position = {-4.0f,-0.05f,8.0f+i*8.0f};
+            marker.transform.scale = {1.5f,1.5f,1.5f};
+            scene.Add(marker);
+        }
+        for (int i = 0; i < 7; ++i)
+        {
+            SceneObject slat;
+            slat.mesh = cubeMesh;
+            slat.material.baseColor = {0.25f,0.18f,0.1f,1};
+            slat.transform.position = {-3.0f,3.0f,3.0f+i*0.9f};
+            slat.transform.scale = {5.0f,0.15f,0.4f};
+            scene.Add(slat);
+        }
+        const auto leafTexture = Texture::LoadFromFile(device, commandContext,
+            textureDirectory / L"Leaf.png", TextureColorSpace::SRGB, 0.5f);
+        const auto leafMesh = LeafMesh::Create(device, commandContext);
+        for (int i = 0; i < 3; ++i)
+        {
+            SceneObject leaf;
+            leaf.mesh = leafMesh;
+            leaf.material.albedoTexture = leafTexture;
+            leaf.material.alphaMasked = true;
+            leaf.material.doubleSided = true;
+            leaf.material.alphaCutoff = 0.5f;
+            leaf.material.roughness = 0.8f;
+            leaf.material.subsurfaceColor = {0.65f,1.0f,0.25f};
+            leaf.material.subsurfaceStrength = 0.8f;
+            leaf.material.windStrength = 0.12f;
+            leaf.material.windPhase = i * 2.1f;
+            leaf.transform.position = { (i - 1) * 1.4f, 0.15f, 1.5f };
+            leaf.transform.scale = { 1.2f, 1.8f, 1.0f };
+            leaf.transform.rotation.y = (i - 1) * 0.7f;
+            scene.Add(leaf);
+        }
+        SceneObject glassSphere;
+        glassSphere.mesh = sphereMesh;
+        glassSphere.material.glass = true;
+        glassSphere.material.baseColor = { 0.85f, 0.97f, 1.0f, 1.0f };
+        glassSphere.material.roughness = 0.06f;
+        glassSphere.material.indexOfRefraction = 1.5f;
+        glassSphere.material.transmission = 0.98f;
+        glassSphere.material.thickness = 0.65f;
+        glassSphere.castsShadow = false;
+        glassSphere.transform.position = { 0.0f, 0.1f, -0.9f };
+        glassSphere.transform.scale = { 1.3f, 1.3f, 1.3f };
+        scene.Add(glassSphere);
+        Log::Info("Glass sphere added: screen-space refraction and Fresnel environment reflection.");
+
+        const auto modelScene = ModelLoader::Load(device, commandContext,
+            textureDirectory.parent_path() / L"DemoCube.E999");
+        for (const auto& object : modelScene.GetObjects()) scene.Add(object);
+        Log::Info("DemoCube.E999 loaded: mesh, material, texture and transform ready.");
+
+        SceneObject glow;
+        glow.mesh = sphereMesh;
+        glow.material.baseColor = {1.0f, 0.25f, 0.03f, 1.0f};
+        glow.material.emissiveColor = {25.0f, 6.0f, 0.5f};
+        glow.transform.position = {-1.5f, 0.8f, 0.0f};
+        glow.transform.scale = {0.3f, 0.3f, 0.3f};
+        glow.castsShadow = false;
+        scene.Add(glow);
+        Light point;
+        point.position = glow.transform.position;
+        point.color = {1.0f, 0.55f, 0.18f};
+        point.intensity = 12.0f;
+        point.range = 5.0f;
+        const auto pointLightId = scene.AddLight(point);
+        Light flashlight;
+        flashlight.type = LightType::Spot;
+        flashlight.color = {0.85f, 0.93f, 1.0f};
+        flashlight.intensity = 30.0f;
+        flashlight.range = 12.0f;
+        const auto spotLightId = scene.AddLight(flashlight);
+
+        auto backBufferDescription = swapChain.GetCurrentBackBuffer()->GetDesc();
+        mark("scene assets");
+        UINT renderWidth=std::clamp(control.renderWidth,64u,7680u),renderHeight=std::clamp(control.renderHeight,64u,4320u);
+        D3D12DisplayScaler display(device);display.Resize(renderWidth,renderHeight,static_cast<UINT>(backBufferDescription.Width),backBufferDescription.Height);
+        std::unique_ptr<D3D12Pipeline> pipeline;
+        mark("display resources");
+        std::unique_ptr<D3D12RtRenderer> rtRenderer;
+        bool rtMode=false,previewRtFailed=false,runRtFailed=false;std::uint64_t previewFailedControl=0,previewFailedScene=0;
+        // Drain before scene/pipeline resources are destroyed, including on exceptions.
+        struct GpuDrain
+        {
+            D3D12CommandContext& context;
+            ~GpuDrain() { try { context.WaitForGpu(); } catch (...) {} }
+        } gpuDrain{commandContext};
+        Scene gallery = CreateGalleryScene(device,commandContext);
+        bool galleryMode = true;
+        Camera camera;
+        SetGalleryCamera(camera);
+        auto initializeRaster=[&]{if(pipeline)return;pipeline=std::make_unique<D3D12Pipeline>(device,renderWidth,renderHeight);
+        pipeline->SetExposureEV(-0.3f);
+        pipeline->SetSceneLighting(0.25f,0.0f);
+        if(!host.authoring && !host.previewOnly) pipeline->CaptureReflectionProbe(device,gallery,{0,2,0},{-8,0,-7},{8,7,9});
+        if(!host.authoring && !host.previewOnly) pipeline->CaptureReflectionProbe(device,gallery,{0,2.65f,1},{-8,0,-7},{8,7,9},0);
+        if(!host.authoring && !host.previewOnly) pipeline->CaptureReflectionProbe(device,gallery,{-4,1.45f,4},{-8,0,-7},{8,7,9},1);
+        if(!host.authoring && !host.previewOnly) pipeline->CaptureReflectionProbe(device,gallery,{4,1.45f,4},{-8,0,-7},{8,7,9},2);
+        pipeline->SetFogDensity(0.0008f);
+        pipeline->SetFogDistance(6.0f,6.0f);
+        pipeline->SetFogColor({0.12f,0.16f,0.2f});
+        pipeline->SetVolumetricEnabled(false);
+        pipeline->SetLocalVolumetricEnabled(false);
+        pipeline->SetSsaoSamples(16);
+        pipeline->SetSsrSteps(48);
+        pipeline->SetSsrEnabled(false);
+        pipeline->SetSsaoEnabled(false);
+        pipeline->SetBloomStrength(0.09f);
+        pipeline->SetFilmicToneMapping(true);
+        pipeline->ConfigureDynamicProbe({0,2.65f,1},{-8,0,-7},{8,7,9},0);
+        pipeline->SetLocalReflectionEnabled(!host.authoring&&galleryMode);};
+        if(control.renderer==RendererMode::Raster)initializeRaster();
+        mark("reflection probes");
+        Scene features=CreateRasterFeatureScene(device,commandContext,gallery);
+        bool featureMode=false;
+        AuthoredScene authoredBuilder;const Scene& authored=authoredBuilder.Get();std::uint64_t failedAuthoredRevision=0,authoredStructure=0;
+        if(host.authoring) { camera.LookAt({6,4,-7},{0,1,0}); }
+        float probeTimer=0;
+        float angle = 0.0f;
+
+        if(host.authoring) window.pick=[&](int x,int y) {
+            RECT rect{};GetClientRect(window.GetNativeHandle(),&rect);float vw=float(rect.right),vh=float(rect.bottom),fw=vw,fh=vh;
+            if(control.preserveAspect){float factor=std::min(vw/renderWidth,vh/renderHeight);fw=renderWidth*factor;fh=renderHeight*factor;}
+            float u=(x-(vw-fw)*.5f)/fw,v=(y-(vh-fh)*.5f)/fh;if(u<0||u>1||v<0||v>1)return;
+            using namespace DirectX;auto matrix=camera.GetViewProjection(float(renderWidth)/renderHeight);auto inverse=XMMatrixInverse(nullptr,XMLoadFloat4x4(&matrix));auto eye=XMLoadFloat3(&camera.GetPosition());auto farPoint=XMVector3TransformCoord(XMVectorSet(u*2-1,1-v*2,1,1),inverse);auto direction=XMVector3Normalize(farPoint-eye);std::uint64_t selected=0;
+            selected=authoredBuilder.Pick(eye,direction);
+            host.authoring->selected=selected;
+        };
+        if(host.previewOnly)window.wheel=[&](float steps){if(!control.gameCamera)camera.Move(steps,0,0,1.f);};
+        mark("ready");
+        m_Running = true;
+
+        Time::Update();
+
+        const float clearColor[4] = { 0.08f, 0.18f, 0.35f, 1.0f };
+
+        while (m_Running)
+        {
+            Input::BeginFrame();
+
+            window.PollEvents();
+            if(!host.escapeQuits && Input::IsKeyPressed(VK_ESCAPE) && host.escape) host.escape();
+            status.paused=control.paused;
+            bool dlssFrameBegun=false;if(device.Dlss()&&!host.previewOnly&&control.renderer==RendererMode::RayTracing){device.Dlss()->Begin(unsigned(status.frames));dlssFrameBegun=true;}
+            if(host.update) host.update(status);
+
+            if (!control.running || window.ShouldClose() || (host.escapeQuits && Input::IsKeyDown(VK_ESCAPE)))
+            {
+                Quit();
+                break;
+            }
+
+            Time::Update();
+
+            if (IsIconic(host.viewportParent?GetAncestor(host.viewportParent,GA_ROOT):window.GetNativeHandle()))
+            {
+                if(pipeline)pipeline->ResetTaaHistory();
+                Sleep(16);
+                continue;
+            }
+
+            RECT client{};
+            if (!GetClientRect(window.GetNativeHandle(), &client))
+                throw std::runtime_error("Window size query failed.");
+            const UINT width = static_cast<UINT>(client.right - client.left);
+            const UINT height = static_cast<UINT>(client.bottom - client.top);
+            if (!width || !height) { Sleep(16); continue; }
+            if (backBufferDescription.Width != width || backBufferDescription.Height != height)
+            {
+                commandContext.WaitForGpu();
+                swapChain.Resize(device, width, height);
+                display.ResizeDisplay(width,height);
+                backBufferDescription = swapChain.GetCurrentBackBuffer()->GetDesc();
+                Log::Info("Window and render targets resized.");
+            }
+
+            if(host.authoring&&!host.previewOnly){physics.Step(*host.authoring,control.paused?(control.step?1.0/60:0):std::clamp(Time::DeltaTime(),0.0,.1));}status.physicsGpu=physics.UsesGpu();status.physicsActors=physics.ActorCount();
+            bool authoredDirty=false;
+            if(host.authoring&&failedAuthoredRevision!=host.authoring->revision){try{authoredDirty=authoredBuilder.Update(device,commandContext,*host.authoring,cubeMesh,sphereMesh);if(authoredStructure!=host.authoring->structure){if(pipeline)pipeline->ResetTaaHistory();authoredStructure=host.authoring->structure;}}catch(const std::exception& error){if(!host.previewOnly)throw;failedAuthoredRevision=host.authoring->revision;status.message=std::string("Asset error: ")+error.what();}}
+            if(control.focusSelection&&host.authoring){DirectX::XMFLOAT3 center;float radius=0;if(authoredBuilder.Bounds(host.authoring->selected,center,radius)){const auto forward=camera.GetForward();float distance=radius*3.f+1;camera.LookAt({center.x-forward.x*distance,center.y-forward.y*distance,center.z-forward.z*distance},center);if(pipeline)pipeline->ResetTaaHistory();}control.focusSelection=false;}
+            if(host.authoring&&!host.previewOnly&&rtMode&&authored.GetObjects().empty())throw std::runtime_error("Standalone RT scene has no traceable geometry. Stop Run and add a mesh.");
+            const UINT requestedWidth=std::clamp(control.renderWidth,64u,7680u),requestedHeight=std::clamp(control.renderHeight,64u,4320u);
+            if(renderWidth!=requestedWidth||renderHeight!=requestedHeight) {
+                commandContext.WaitForGpu(); display.Resize(requestedWidth,requestedHeight,width,height);
+                if(rtMode) rtRenderer->Resize(requestedWidth,requestedHeight);else if(pipeline)pipeline->Resize(requestedWidth,requestedHeight);
+                renderWidth=requestedWidth;renderHeight=requestedHeight;
+            }
+            display.preserveAspect=control.preserveAspect;
+            bool previewReady=status.rtSupported&&galleryMode;
+            if(host.authoring){previewReady=previewReady&&!authored.GetObjects().empty()&&authored.GetObjects().size()<=256;for(auto& part:authored.GetObjects())if(part.material.windStrength!=0)previewReady=false;}
+            const auto sceneRevision=host.authoring?host.authoring->revision:0;
+            const bool previewBlocked=previewRtFailed&&previewFailedControl==control.revision&&previewFailedScene==sceneRevision;
+            // A GPU without DXR 1.1 runs the game on the raster renderer instead of failing to start.
+            const bool desiredRt=control.renderer==RendererMode::RayTracing&&status.rtSupported&&!runRtFailed&&(!host.previewOnly||(previewReady&&!previewBlocked));
+            if(host.previewOnly&&control.renderer==RendererMode::RayTracing&&!previewReady)status.message="RT preview unavailable for this scene/device; basic editing preview active.";
+            if(!host.previewOnly&&control.renderer==RendererMode::RayTracing&&!status.rtSupported)status.message="This GPU does not support DXR 1.1 ray tracing; running with the raster renderer.";
+            if(applied!=control.revision||desiredRt!=rtMode)
+            {
+                if(selected!=control.scene)
+                {
+                    commandContext.WaitForGpu();
+                    selected=control.scene;
+                    galleryMode=selected!=PreviewScene::Materials;
+                    featureMode=selected==PreviewScene::Features;
+                    if(pipeline)pipeline->SetLocalReflectionEnabled(galleryMode);
+                    camera=Camera(); if(galleryMode) SetGalleryCamera(camera);
+                    if(pipeline)pipeline->ResetTaaHistory();
+                }
+                const bool requestedRt=desiredRt;
+                if(requestedRt!=rtMode || (rtMode&&(rtRenderer->OmmEnabled()!=control.rtOmm||(control.rtOmm&&rtRenderer->OmmLevel()!=control.rtOmmLevel))) || (rtMode && rtRenderer->Source()!=(host.authoring?&authored:featureMode?&features:&gallery)))
+                {
+                    commandContext.WaitForGpu();
+                    if(requestedRt && !galleryMode)throw std::runtime_error("Standalone RT requires a supported gallery or authored scene.");
+                    if(requestedRt)
+                    {
+                        pipeline.reset();
+                        try {
+                            if(!rtRenderer||rtRenderer->OmmEnabled()!=control.rtOmm||(control.rtOmm&&rtRenderer->OmmLevel()!=control.rtOmmLevel)){
+                                // OMM is fixed at renderer creation; an unsupported OMM keeps RT running without it.
+                                try{rtRenderer=std::make_unique<D3D12RtRenderer>(device,control.rtOmm,control.rtOmmLevel);}
+                                catch(const std::exception& error){if(host.previewOnly||!control.rtOmm)throw;control.rtOmm=false;rtRenderer=std::make_unique<D3D12RtRenderer>(device,false,control.rtOmmLevel);status.message=std::string("OMM unavailable and disabled: ")+error.what();}
+                            }
+                            rtRenderer->Prepare(device,commandContext,host.authoring?authored:featureMode?features:gallery);
+                            rtRenderer->Resize(renderWidth,renderHeight); rtMode=true;
+                            previewRtFailed=false;status.message=host.previewOnly?"RT preview active (game simulation stopped).":"Standalone RT active: no raster passes.";
+                        } catch(const std::exception& error) {
+                            if(!host.previewOnly){rtRenderer.reset();rtMode=false;runRtFailed=true;initializeRaster();pipeline->Resize(renderWidth,renderHeight);status.message=std::string("Standalone RT initialization failed; running with the raster renderer: ")+error.what();}
+                            else{
+                            previewRtFailed=true;previewFailedControl=control.revision;previewFailedScene=sceneRevision;rtRenderer.reset();rtMode=false;initializeRaster();pipeline->Resize(renderWidth,renderHeight);status.message=std::string("RT preview unavailable: ")+error.what();}
+                        }
+                    }
+                    else {
+                        if(device.Dlss()){device.Dlss()->DisableGeneration();device.Dlss()->FreeSuperResolution();}rtRenderer.reset();rtMode=false;if(!host.previewOnly)control.renderer=RendererMode::Raster;initializeRaster();
+                        pipeline->Resize(renderWidth,renderHeight); if(pipeline)pipeline->ResetTaaHistory();
+                        status.message=requestedRt?"RT requires a static gallery scene.":"Raster active.";
+                    }
+                }
+                if(rtMode&&rtRenderer)try {
+                    // During Run a hardware-dependent SDK path that fails (unsupported GPU/driver or an
+                    // invalid combination) is switched off for this session instead of ending the game.
+                    // The editor preview keeps its existing fallback to the raster preview.
+                    auto optional=[&](const char* name,bool& enabled,const std::function<void()>& apply){try{apply();}catch(const std::exception& error){if(host.previewOnly||!enabled)throw;commandContext.WaitForGpu();enabled=false;apply();status.message=std::string(name)+" unavailable and disabled: "+error.what();}};
+                    if(!control.rtNrc)rtRenderer->SetNrcEnabled(commandContext,false);if(!control.rtSharc)rtRenderer->SetSharcEnabled(commandContext,false,control.rtSharcScale);if(!control.rtHairReconstruction||!control.rtNativeHair)rtRenderer->SetHairReconstruction(commandContext,false);try{rtRenderer->SetDlssOptions(device,commandContext,control.dlssQuality,control.dlssModel,host.previewOnly?1:control.frameMultiplier,control.rtRayReconstruction);}catch(const std::exception& error){if(host.previewOnly||(!control.dlssQuality&&control.frameMultiplier<=1&&!control.rtRayReconstruction))throw;commandContext.WaitForGpu();control.dlssQuality=0;control.frameMultiplier=1;control.rtRayReconstruction=false;rtRenderer->SetDlssOptions(device,commandContext,0,control.dlssModel,1,false);status.message=std::string("DLSS unavailable and disabled: ")+error.what();}rtRenderer->SetReStirEnabled(device,commandContext,control.rtReStirDi);rtRenderer->SetReStirGiEnabled(commandContext,control.rtReStirGi);rtRenderer->SetNrdEnabled(commandContext,control.rtNrd);rtRenderer->SetReGirEnabled(commandContext,control.rtReGir);if(!control.rtSkinRandomWalk)rtRenderer->SetSkinRandomWalk(false,control.rtSkinMeanFreePath,control.rtSkinAnisotropy,control.rtSkinSteps);optional("ReSTIR PT",control.rtReStirPt,[&]{rtRenderer->SetReStirPtEnabled(commandContext,control.rtReStirPt);});optional("SHaRC",control.rtSharc,[&]{rtRenderer->SetSharcEnabled(commandContext,control.rtSharc,control.rtSharcScale);});optional("SER",control.rtSer,[&]{rtRenderer->SetSerEnabled(commandContext,control.rtSer);});optional("NRC",control.rtNrc,[&]{rtRenderer->SetNrcEnabled(commandContext,control.rtNrc,control.rtNrcBounds,control.rtNrcThreshold,control.rtNrcIterations,control.rtNrcLearningRate);});optional("Mega Geometry",control.rtMegaGeometry,[&]{rtRenderer->SetMegaGeometryEnabled(commandContext,control.rtMegaGeometry);});rtRenderer->SetAdvancedGlass(control.rtAdvancedGlass,control.rtGlassDispersion);rtRenderer->SetAdvancedVolume(control.rtAdvancedVolume,control.rtVolumeHeightFalloff,control.rtVolumeNoise,control.rtVolumeAnisotropy,control.rtVolumeBounces);rtRenderer->SetDepthOfField(control.rtDof,control.rtFocusDistance,control.rtLensRadius);rtRenderer->SetMotionBlur(commandContext,control.rtMotionBlur,control.rtShutterFraction);rtRenderer->SetWindEnabled(control.wind);rtRenderer->SetAccumulationEnabled(control.rtAccumulation); rtRenderer->SetExposureEV(control.rtExposure);rtRenderer->SetBloom(control.bloom,control.bloomStrength);rtRenderer->SetFog(control.fog,control.fogDensity,control.fogStart);rtRenderer->SetCharacterEnabled(control.rtCharacter);optional("Native hair",control.rtNativeHair,[&]{rtRenderer->SetNativeHairEnabled(commandContext,control.rtNativeHair);});optional("Hair reconstruction",control.rtHairReconstruction,[&]{rtRenderer->SetHairReconstruction(commandContext,control.rtHairReconstruction);});optional("NTC",control.rtNtc,[&]{rtRenderer->SetNtcEnabled(commandContext,control.rtNtc);});rtRenderer->SetTextureFilter(control.rtTextureFilter);rtRenderer->SetCtfEnabled(control.rtCtf);rtRenderer->SetSkinRandomWalk(control.rtSkinRandomWalk,control.rtSkinMeanFreePath,control.rtSkinAnisotropy,control.rtSkinSteps);rtRenderer->SetGiPtTemporalEnabled(control.rtGiPtTemporal);rtRenderer->SetGiMotionSpatialEnabled(control.rtGiMotionSpatial);rtRenderer->SetPathOptions(control.rtGi,control.rtBounces,control.rtDenoise); }catch(const std::exception& error){if(!host.previewOnly)throw;commandContext.WaitForGpu();if(device.Dlss()){device.Dlss()->DisableGeneration();device.Dlss()->FreeSuperResolution();}rtRenderer.reset();rtMode=false;previewRtFailed=true;previewFailedControl=control.revision;previewFailedScene=sceneRevision;initializeRaster();status.message=std::string("RT preview unavailable: ")+error.what();}
+                status.renderer=rtMode?RendererMode::RayTracing:RendererMode::Raster;
+                swapChain.SetVsync(!host.previewOnly&&control.vsync);
+                if(!rtMode){initializeRaster();
+                pipeline->SetBloomEnabled(control.bloom); pipeline->SetBloomStrength(control.bloomStrength);
+                pipeline->SetSsaoEnabled(control.ao); pipeline->SetGtaoEnabled(control.gtao);
+                pipeline->SetSsaoSamples(control.aoSamples); pipeline->SetSsaoDebug(control.aoDebug);
+                pipeline->SetSsrEnabled(control.ssr); pipeline->SetSsrSteps(control.ssrSteps);
+                pipeline->SetTaaEnabled(control.taa); pipeline->SetMotionDebug(control.motionDebug);
+                pipeline->SetFogEnabled(control.fog); pipeline->SetHalfFog(control.halfFog);
+                pipeline->SetFogDensity(control.fogDensity); pipeline->SetFogDistance(control.fogStart,6.f);
+                pipeline->SetVolumetricEnabled(control.sunScattering); pipeline->SetLocalVolumetricEnabled(control.localScattering);
+                pipeline->SetDynamicProbeEnabled(control.dynamicProbe); pipeline->SetDynamicProbeFrameBudget(3.4f);
+                pipeline->SetHdriEnabled(control.hdri);
+                pipeline->SetExposureEV(control.exposure); pipeline->SetAutoExposureEnabled(control.autoExposure); pipeline->SetFilmicToneMapping(control.filmic);
+                pipeline->SetSceneLighting(control.environment,control.sun);
+                pipeline->SetDecalsEnabled(control.decals); pipeline->SetOrderIndependentTransparency(control.transparency);
+                pipeline->SetLodEnabled(control.lod); pipeline->SetOcclusionCulling(control.culling);
+                pipeline->SetWindEnabled(control.wind); pipeline->SetSubsurfaceEnabled(control.transmission);
+                if(host.previewOnly){
+                    pipeline->SetBloomEnabled(false);pipeline->SetSsaoEnabled(false);pipeline->SetGtaoEnabled(false);pipeline->SetSsaoDebug(false);
+                    pipeline->SetSsrEnabled(false);pipeline->SetTaaEnabled(false);pipeline->SetMotionDebug(false);pipeline->SetFogEnabled(false);
+                    pipeline->SetVolumetricEnabled(false);pipeline->SetLocalVolumetricEnabled(false);pipeline->SetDynamicProbeEnabled(false);pipeline->SetLocalReflectionEnabled(false);
+                    pipeline->SetAutoExposureEnabled(false);pipeline->SetWindEnabled(false);pipeline->SetSubsurfaceEnabled(false);
+                }
+                pipeline->SetGpuProfiling(control.gpuProfiling); pipeline->SetCascadeDebug(control.cascadeDebug);
+                }
+                for(const auto id:{greenId,blueId}) scene.ObjectAt(id).material.normalStrength=control.normalMaps?control.normalStrength:0.f;
+                scene.LightAt(pointLightId).enabled=control.pointLight;
+                scene.LightAt(spotLightId).enabled=control.flashlight;
+                scene.LightAt(pointLightId).castsShadow=control.localShadows;
+                scene.LightAt(spotLightId).castsShadow=control.localShadows;
+                applied=control.revision; status.appliedRevision=applied;
+            }
+            if(control.resetCamera) { camera=Camera(); if(host.authoring) camera.LookAt({6,4,-7},{0,1,0});else if(galleryMode) SetGalleryCamera(camera); control.resetCamera=false; if(pipeline)pipeline->ResetTaaHistory(); }
+            const float deltaTime = control.paused ? (control.step ? 1.f/60 : 0.f) : std::clamp(static_cast<float>(Time::DeltaTime()), 0.0f, 0.1f);
+            control.step=false; status.simulationSeconds+=deltaTime;if(host.authoring)authoredBuilder.AdvanceAnimations(*host.authoring,host.previewOnly?std::clamp(Time::DeltaTime(),0.0,.1):deltaTime,host.previewOnly?nullptr:&physics);
+            if(host.authoring)authoredBuilder.Update(device,commandContext,*host.authoring,cubeMesh,sphereMesh);
+            if(pipeline){pipeline->SetExposureDeltaTime(deltaTime);pipeline->AdvanceWind(deltaTime);}if(rtRenderer)rtRenderer->AdvanceWind(deltaTime);
+            if(host.authoring&&!control.cameraScriptOwned){const AuthoringObject* chosen=nullptr;for(auto& node:host.authoring->objects)if(node.primitive==6&&node.enabled&&(host.previewOnly?node.id==control.viewCamera:node.primaryCamera)){chosen=&node;break;}if(chosen){auto world=hierarchy::World(host.authoring->objects,chosen->id);DirectX::XMFLOAT4X4 matrix;DirectX::XMStoreFloat4x4(&matrix,world);DirectX::XMFLOAT3 forward;DirectX::XMStoreFloat3(&forward,DirectX::XMVector3Normalize(DirectX::XMVector3TransformNormal(DirectX::XMVectorSet(0,0,1,0),world)));DirectX::XMFLOAT3 up;DirectX::XMStoreFloat3(&up,DirectX::XMVector3Normalize(DirectX::XMVector3TransformNormal(DirectX::XMVectorSet(0,1,0,0),world)));camera.LookDirection({matrix._41,matrix._42,matrix._43},forward,up);control.gameCamera=true;float fov=control.gameFov>0?control.gameFov:chosen->cameraFov;if(camera.GetFov()!=fov){camera.SetFov(fov);if(pipeline)pipeline->ResetTaaHistory();}}else control.gameCamera=false;}if(control.gameFov>0&&camera.GetFov()!=control.gameFov){camera.SetFov(control.gameFov);if(pipeline)pipeline->ResetTaaHistory();}
+            if(host.authoring&&!host.previewOnly&&control.gameFov==0)for(auto& node:host.authoring->objects)if(node.primitive==6&&node.primaryCamera&&node.enabled){if(camera.GetFov()!=node.cameraFov){camera.SetFov(node.cameraFov);if(pipeline)pipeline->ResetTaaHistory();}break;}
+            const float cameraDelta=std::clamp(static_cast<float>(Time::DeltaTime()),0.f,.1f);
+            // Background validation never takes focus; Input only records messages sent to this window.
+            const bool inputFocus=GetFocus()==window.GetNativeHandle()||BackgroundMode();
+            if(!control.gameCamera&&inputFocus) {
+                if(host.previewOnly&&Input::IsKeyDown(VK_MBUTTON)){auto up=camera.GetUp();auto forward=camera.GetForward();using namespace DirectX;XMFLOAT3 right;XMStoreFloat3(&right,XMVector3Normalize(XMVector3Cross(XMLoadFloat3(&up),XMLoadFloat3(&forward))));auto position=camera.GetPosition();float factor=.01f;position.x+=(-right.x*Input::MouseDeltaX()+up.x*Input::MouseDeltaY())*factor;position.y+=(-right.y*Input::MouseDeltaX()+up.y*Input::MouseDeltaY())*factor;position.z+=(-right.z*Input::MouseDeltaX()+up.z*Input::MouseDeltaY())*factor;camera.LookDirection(position,forward,up);}
+                if(Input::IsKeyDown(VK_RBUTTON)) camera.Rotate(static_cast<float>(Input::MouseDeltaX()),static_cast<float>(Input::MouseDeltaY()));
+                const float forward=float(Input::IsKeyDown('W'))-float(Input::IsKeyDown('S'));
+                const float right=float(Input::IsKeyDown('D'))-float(Input::IsKeyDown('A'));
+                const float up=float(Input::IsKeyDown('E'))-float(Input::IsKeyDown('Q'));
+                camera.Move(forward,right,up,cameraDelta*(Input::IsKeyDown(VK_SHIFT)?8.f:2.5f));
+            }
+            camera.Rotate(control.yaw,control.pitch);
+            camera.Move(control.forward,control.right,control.up,1.f);
+            control.forward=control.right=control.up=control.yaw=control.pitch=0.f;
+            if(control.cameraRequested){if(control.cameraCollision)control.cameraEye=physics.ResolveCamera(control.cameraTarget,control.cameraEye,control.cameraRadius,control.cameraIgnore);camera.LookAt({control.cameraEye[0],control.cameraEye[1],control.cameraEye[2]},{control.cameraTarget[0],control.cameraTarget[1],control.cameraTarget[2]});control.cameraRequested=false;}
+            for(int key=0;key<256;++key){control.inputDown[key]=inputFocus&&Input::IsKeyDown(key);control.inputPressed[key]=inputFocus&&Input::IsKeyPressed(key);}control.mouseX=inputFocus?float(Input::MouseDeltaX()):0;control.mouseY=inputFocus?float(Input::MouseDeltaY()):0;
+            const auto facing = camera.GetForward();
+            const float horizontal = std::max(.001f,std::sqrt(facing.x*facing.x+facing.z*facing.z));
+            const auto eye = camera.GetPosition();
+            scene.LightAt(spotLightId).position = {eye.x + 0.35f*facing.z/horizontal,
+                eye.y-0.2f, eye.z-0.35f*facing.x/horizontal};
+            scene.LightAt(spotLightId).direction = facing;
+            const auto viewProjection = camera.GetViewProjection(
+                static_cast<float>(renderWidth) / static_cast<float>(renderHeight));
+            angle += deltaTime * 0.6f;
+            scene.ObjectAt(redId).transform.rotation.y = angle;
+            scene.ObjectAt(greenId).transform.rotation.y = -angle * 0.7f;
+            scene.ObjectAt(blueId).transform.rotation.y = angle * 1.3f;
+            const Scene& activeScene=host.authoring?authored:featureMode?features:galleryMode?gallery:scene;
+            if (featureMode) features.LightAt(0).position.x=-3+std::sin(angle)*2;
+            probeTimer+=deltaTime;
+            if (!rtMode && pipeline->IsDynamicProbeEnabled() && probeTimer>=1.f/40)
+            {
+                probeTimer=0; pipeline->UpdateDynamicProbe(device,activeScene,true);
+            }
+            if(host.previewOnly&&host.overlay){auto snapshot=status;snapshot.width=width;snapshot.height=height;snapshot.renderWidth=renderWidth;snapshot.renderHeight=renderHeight;snapshot.preserveAspect=control.preserveAspect;snapshot.cameraPosition={eye.x,eye.y,eye.z};snapshot.cameraForward={facing.x,facing.y,facing.z};auto up=camera.GetUp();snapshot.cameraUp={up.x,up.y,up.z};snapshot.cameraFov=camera.GetFov();for(int a=0;a<4;++a)for(int b=0;b<4;++b)snapshot.viewProjection[a*4+b]=viewProjection.m[a][b];snapshot.selectedBoundsId=0;snapshot.selectedGizmoAxesValid=false;if(host.authoring&&host.authoring->selected){DirectX::XMFLOAT3 center;float radius;if(authoredBuilder.Bounds(host.authoring->selected,center,radius)){snapshot.selectedBoundsId=host.authoring->selected;snapshot.selectedBoundsRevision=host.authoring->revision;snapshot.selectedBoundsCenter={center.x,center.y,center.z};snapshot.selectedGizmoAxesValid=authoredBuilder.GizmoAxes(host.authoring->selected,snapshot.selectedGizmoAxes);}}display.SetOverlay(host.overlay(snapshot));}
+            if(rtMode&&device.Dlss()&&!dlssFrameBegun)device.Dlss()->Begin(unsigned(status.frames));
+            if(rtMode)
+            {
+                if(rtRenderer->Source()!=&activeScene || authoredDirty || rtRenderer->NeedsPrepare(activeScene)) rtRenderer->Prepare(device,commandContext,activeScene);
+                commandContext.RenderRt(display.Source(),*rtRenderer,activeScene,viewProjection,camera.GetPosition(),true,&display,swapChain.GetCurrentBackBuffer());
+            }
+            else commandContext.RenderScene(
+                display.Source(),
+                display.Rtv(),
+                clearColor, *pipeline, activeScene, viewProjection, camera.GetPosition(), true,&display,swapChain.GetCurrentBackBuffer()
+            );
+            if(device.Dlss()&&rtMode)device.Dlss()->Present(false);swapChain.Present();if(device.Dlss()&&rtMode)device.Dlss()->Present(true);
+            if(!rtMode){status.rtNtcTextures=0;status.rtNtcFrames=0;status.rtHairReconstructionActive=false;status.rtHairResolveDispatches=0;status.rtNativeHairSegments=0;status.rtOmmActive=false;status.rtOpacityMicromaps=0;status.rtSerDispatches=0;status.rtNrcFrames=0;status.rtGiMotionSpatialDispatches=0;status.rtSharcActive=false;status.rtSharcDispatches=status.rtSharcResets=0;status.rtNrdDispatches=status.rtPtDispatches=status.rtRegirDispatches=0;status.rtMegaClusters=0;status.dlssInputWidth=status.dlssInputHeight=status.dlssActiveQuality=0;}if(rtMode&&rtRenderer){status.rtNtcTextures=rtRenderer->NtcTextures();status.rtNtcFrames=rtRenderer->NtcFrames();status.rtHairReconstructionActive=rtRenderer->HairReconstructionActive();status.rtHairResolveDispatches=status.rtHairReconstructionActive?rtRenderer->HairResolveDispatches():0;status.rtNativeHairSegments=rtRenderer->NativeHairSegments();status.rtOmmActive=rtRenderer->OmmEnabled()&&rtRenderer->GetDispatchCount()>0;status.rtOpacityMicromaps=rtRenderer->OpacityMicromaps();status.rtSerDispatches=rtRenderer->SerDispatches();status.rtNrcFrames=rtRenderer->NrcFrames();status.rtGiMotionSpatialDispatches=rtRenderer->GiMotionSpatialDispatchCount();status.rtSharcActive=rtRenderer->SharcEnabled()&&control.rtGi&&control.rtBounces>1;status.rtSharcDispatches=rtRenderer->SharcDispatchCount();status.rtSharcResets=rtRenderer->SharcResetCount();status.rtNrdDispatches=rtRenderer->NrdDispatchCount();status.rtPtDispatches=rtRenderer->ReStirPtDispatchCount();status.rtRegirDispatches=rtRenderer->ReGirDispatchCount();status.rtMegaClusters=rtRenderer->MegaGeometryClusters();status.dlssInputWidth=rtRenderer->InputWidth();status.dlssInputHeight=rtRenderer->InputHeight();status.dlssActiveQuality=rtRenderer->DlssQuality();}if(device.Dlss()){auto* dlss=device.Dlss();status.dlssSupported=dlss->SuperResolutionSupported();status.frameGenerationSupported=dlss->GenerationSupported();status.dlssMaxMultiplier=dlss->MaxMultiplier();status.dlssActiveMultiplier=dlss->ActiveMultiplier();status.dlssPresentedFrames=dlss->PresentedFrames();status.dlssMessage=dlss->Message();}
+            if(host.authoring&&!host.previewOnly){control.audioListener={eye.x,eye.y,eye.z};control.audioRight={facing.z/horizontal,0,-facing.x/horizontal};audio.Update(host.authoring->assetRoot,control.audioCommands,control.audioListener,control.audioRight,control.paused,&control.audioFinished,&control.audioMeters);gameUi.Update();status.audioVoices=audio.Voices();status.gameUiNodes=gameUi.Count();}
+            ++status.frames; status.width=width; status.height=height;
+            status.renderWidth=renderWidth; status.renderHeight=renderHeight;
+            status.preserveAspect=control.preserveAspect;status.selectedBoundsId=0;status.selectedGizmoAxesValid=false;
+            if(host.authoring&&host.authoring->selected){DirectX::XMFLOAT3 center;float radius;if(authoredBuilder.Bounds(host.authoring->selected,center,radius)){status.selectedBoundsId=host.authoring->selected;status.selectedBoundsRevision=host.authoring->revision;status.selectedBoundsCenter={center.x,center.y,center.z};status.selectedGizmoAxesValid=authoredBuilder.GizmoAxes(host.authoring->selected,status.selectedGizmoAxes);}}
+            status.cameraPosition={eye.x,eye.y,eye.z};status.cameraForward={facing.x,facing.y,facing.z};auto cameraUp=camera.GetUp();status.cameraUp={cameraUp.x,cameraUp.y,cameraUp.z};status.cameraFov=camera.GetFov();for(int a=0;a<4;++a)for(int b=0;b<4;++b)status.viewProjection[a*4+b]=viewProjection.m[a][b];
+            status.rasterResourcesCreated=bool(pipeline);status.rasterBloomEnabled=pipeline&&pipeline->IsBloomEnabled();status.rasterBloomStrength=pipeline?pipeline->GetBloomStrength():0;status.rasterAoEnabled=pipeline&&pipeline->IsSsaoEnabled();status.rasterAutoExposure=pipeline&&pipeline->IsAutoExposureEnabled();
+            status.frameMilliseconds=Time::DeltaTime()*1000;
+            status.gpuPassMilliseconds=rtMode?std::array<double,12>{}:pipeline->GetGpuTimes();
+            status.gpuMilliseconds=rtMode?rtRenderer->GetGpuMilliseconds():std::accumulate(status.gpuPassMilliseconds.begin(),status.gpuPassMilliseconds.end(),0.0);
+            status.gpuTimingValid=control.gpuProfiling&&status.gpuMilliseconds>0;
+            if(host.frameReady)host.frameReady(status);
+        }
+
+        commandContext.WaitForGpu();if(device.Dlss()){device.Dlss()->DisableGeneration();device.Dlss()->FreeSuperResolution();}
+        Input::Reset();
+        if(host.validateGpu) {
+            Microsoft::WRL::ComPtr<ID3D12InfoQueue> queue;
+            if(SUCCEEDED(device.GetDevice()->QueryInterface(IID_PPV_ARGS(&queue)))) {
+                for(UINT64 i=0;i<queue->GetNumStoredMessages();++i) {
+                    SIZE_T size=0; queue->GetMessage(i,nullptr,&size); std::vector<unsigned char> storage(size);
+                    auto* message=reinterpret_cast<D3D12_MESSAGE*>(storage.data());
+                    if(SUCCEEDED(queue->GetMessage(i,message,&size)) && (message->Severity==D3D12_MESSAGE_SEVERITY_ERROR || message->Severity==D3D12_MESSAGE_SEVERITY_CORRUPTION))
+                        throw std::runtime_error(message->pDescription);
+                }
+            }
+        }
+    }
+
+    void Application::Quit()
+    {
+        m_Running = false;
+    }
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

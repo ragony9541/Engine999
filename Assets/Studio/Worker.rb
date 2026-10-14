@@ -1,0 +1,425 @@
+require 'ripper'
+require_relative 'GameServices'
+require_relative 'Gameplay'
+# Ruby runs in a persistent child process. Protocol goes to the original stdout.
+protocol = STDOUT
+class StudioOutput
+  def initialize(logs); @logs = logs; end
+  def write(text); @logs << text.to_s.byteslice(0, 4096); text.to_s.bytesize; end
+  def flush; self; end
+end
+class StudioEntity
+  attr_reader :id
+  attr_accessor :world_position
+  attr_accessor :position, :rotation, :scale, :color
+  def initialize(id, values)
+    @id=id; assign(values);@world_position=position.dup
+  end
+  def assign(v); @position=v[0,3]; @rotation=v[3,3]; @scale=v[6,3]; @color=v[9,3]; end
+  def validate
+    values=position+rotation+scale+color
+    raise 'Entity values must be finite numbers' unless values.size==12 && values.all? { |v| v.is_a?(Numeric) && v.finite? }
+    raise 'Scale must be 0.01..10000' unless scale.all? { |v| v>=0.01 && v<=10000 }
+    raise 'Position and rotation exceed limits' unless (position+rotation).all? { |v| v.abs<=1_000_000 }
+    raise 'Color must be 0..1' unless color.all? { |v| v>=0 && v<=1 }
+    values
+  end
+end
+class StudioGraphicsGroup
+  attr_reader :scope
+  def initialize(owner, scope); @owner=owner; @scope=scope; end
+  def assign(key, value)
+    map=@scope==:raster ? StudioGraphics::RASTER : StudioGraphics::RT
+    raise "Unknown #{@scope} graphics property: #{key}" unless map.key?(key.to_sym)
+    @owner.profile(@scope, key.to_sym, value)
+  end
+  def method_missing(name, *args)
+    return assign(name.to_s.delete_suffix('='), args.fetch(0)) if name.to_s.end_with?('=') && args.size==1
+    super
+  end
+  def respond_to_missing?(name, _private=false)
+    map=@scope==:raster ? StudioGraphics::RASTER : StudioGraphics::RT
+    map.key?(name.to_s.delete_suffix('=').to_sym) || super
+  end
+end
+class StudioGraphics
+  KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure renderer width height bloom_strength exposure fog_density fog_start environment sun rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_skin_mean_free_path rt_skin_anisotropy rt_skin_steps rt_texture_filter rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_omm_level rt_ser rt_nrc rt_nrc_bounds rt_nrc_threshold rt_nrc_iterations rt_nrc_learning_rate rt_sharc rt_sharc_scale rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_focus_distance rt_lens_radius rt_motion_blur rt_shutter_fraction rt_advanced_glass rt_glass_dispersion rt_advanced_volume rt_volume_height_falloff rt_volume_noise rt_volume_anisotropy rt_volume_bounces rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise rt_bounces dlss_quality dlss_model frame_multiplier half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug ao_samples ssr_steps normal_strength preserve_aspect rt_accumulation rt_exposure]
+  BOOLEAN_KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_ser rt_nrc rt_sharc rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_motion_blur rt_advanced_glass rt_advanced_volume rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug preserve_aspect rt_accumulation].freeze
+  RASTER=%i[ssao gtao ssr bloom taa fog dynamic_probe auto_exposure half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight ao_debug motion_debug cascade_debug ao_samples ssr_steps bloom_strength exposure fog_density fog_start environment sun normal_strength].to_h { |k| [k,k] }.freeze
+  RT=KEYS.select { |k| k.to_s.start_with?('rt_') }.to_h { |k| [k.to_s.delete_prefix('rt_').to_sym,k] }.merge(%i[bloom bloom_strength fog fog_density fog_start wind dlss_quality dlss_model frame_multiplier].to_h { |k| [k,k] }).merge(dlss: :dlss_quality, frame_generation: :frame_multiplier, texture_filtering: :rt_texture_filter, transformer_model: :dlss_model).freeze
+  def initialize; @changes={}; @profiles={raster:{},rt:{}}; @renderer=:raster; @profile_dirty=false; end
+  KEYS.each { |key| define_method("#{key}=") { |value| validate_bool(key,value); @changes[key]=value; if key==:renderer; @renderer=value; @profile_dirty=true; end } }
+  def use_rt=(value); raise 'use_rt must be true or false' unless value==true || value==false; self.renderer=value ? :rt : :raster; end
+  def resolution=(size); self.width=size.fetch(0); self.height=size.fetch(1); end
+  def raster; @raster ||= StudioGraphicsGroup.new(self,:raster); end
+  def rt; @rt ||= StudioGraphicsGroup.new(self,:rt); end
+  def validate_bool(key,value)
+    raise "#{key} must be true or false" if BOOLEAN_KEYS.include?(key) && value!=true && value!=false
+  end
+  def profile(scope,key,value)
+    map=scope==:raster ? RASTER : RT; validate_bool(map.fetch(key),value) unless %i[dlss frame_generation texture_filtering transformer_model].include?(key)
+    if %i[dlss frame_generation texture_filtering transformer_model].include?(key)
+      raise "#{key} must be true or false" unless value==true || value==false
+    end
+    @profiles[scope][key]=value; @profile_dirty=true
+  end
+  # Preview override selects a profile without changing the project's Run renderer.
+  def preview_scope=(scope)
+    raise 'Invalid preview graphics scope' unless scope.nil? || %i[raster rt].include?(scope)
+    @preview_scope=scope; @profile_dirty=true
+  end
+  def changes
+    result=@changes.dup
+    if @profile_dirty
+      scope=@preview_scope || (@renderer==:rt ? :rt : :raster); map=scope==:rt ? RT : RASTER; values=@profiles[scope]
+      values.each { |k,v| result[map.fetch(k)]=v unless %i[dlss frame_generation texture_filtering transformer_model].include?(k) }
+      if scope==:rt
+        result[:dlss_quality]=values[:dlss] ? (values[:dlss_quality]==:off ? :quality : values.fetch(:dlss_quality,:quality)) : :off if values.key?(:dlss)
+        result[:frame_multiplier]=values[:frame_generation] ? [values.fetch(:frame_multiplier,2),2].max : 1 if values.key?(:frame_generation)
+        result[:rt_texture_filter]=values[:texture_filtering] ? [values.fetch(:texture_filter,1),1].max : 0 if values.key?(:texture_filtering)
+        result[:dlss_model]=values[:transformer_model] ? :transformer : :legacy if values.key?(:transformer_model)
+      end
+    end
+    result
+  end
+  def drain; result=changes; @changes.clear; @profile_dirty=false; result; end
+end
+# Preview reads graphics expressions without invoking game methods or evaluating the file.
+class PreviewGraphics
+  def self.value(node)
+    raise 'Unsupported preview graphics expression' unless node.is_a?(Array)
+    case node[0]
+    when :@int then Integer(node[1].delete('_'))
+    when :@float then Float(node[1].delete('_'))
+    when :var_ref
+      return true if node[1][1]=='true'
+      return false if node[1][1]=='false'
+      raise 'Use literal values in preview graphics settings'
+    when :symbol_literal then node[1][1][1].to_sym
+    when :array then (node[1]||[]).map { |v| value(v) }
+    when :unary
+      v=value(node[2]); return -v if node[1]==:-@; return +v if node[1]==:+@
+      raise 'Unsupported unary graphics expression'
+    when :binary
+      a=value(node[1]); b=value(node[3]); raise 'Graphics arithmetic must be numeric' unless a.is_a?(Numeric) && b.is_a?(Numeric)
+      case node[2]; when :+ then a+b; when :- then a-b; when :* then a*b; when :/ then a.to_f/b; else raise 'Unsupported graphics arithmetic'; end
+    when :paren then value(node[1].fetch(0))
+    else raise 'Use literals or numeric arithmetic in preview graphics settings'
+    end
+  end
+  def self.load(path, graphics)
+    tree=Ripper.sexp(File.read(path,encoding:'BOM|UTF-8')); raise 'Ruby syntax error in Engine.rb' unless tree
+    statements=tree[1]||[]
+    method=statements.find { |s| s[0]==:def && s[1][1]=='configure_graphics' }
+    method ||= statements.find { |s| s[0]==:def && s[1][1]=='start' }
+    selected=statements.reject { |s| s[0]==:def }
+    selected+=(method[3][1]||[]) if method
+    selected.each do |statement|
+      next unless statement[0]==:assign
+      field=statement[1]
+      next unless field[0]==:field
+      receiver=field[1]; target=nil
+      if receiver[0]==:vcall && receiver[1][1]=='graphics'
+        target=graphics
+      elsif receiver[0]==:call && receiver[1][0]==:vcall && receiver[1][1][1]=='graphics'
+        scope=receiver[3][1]; raise "Unknown graphics group: #{scope}" unless %w[raster rt].include?(scope)
+        target=graphics.public_send(scope)
+      end
+      next unless target
+      key=field[3][1]; raise "Unknown graphics property: #{key}" unless target.respond_to?("#{key}=")
+      target.public_send("#{key}=",value(statement[2]))
+    end
+  end
+end
+class StudioPhysicsHit
+  attr_reader :id,:distance,:position,:normal
+  def ready?;@ready==true;end
+  def resolve(id,distance,position,normal);@id=id==0 ? nil : id;@distance=distance;@position=position;@normal=normal;@ready=true;end
+end
+class StudioPhysics
+  attr_reader :commands
+  def capsule(id,radius:0.35,height:1.8,step:0.3,slope:50)
+    @entities.fetch(id);raise "Invalid capsule settings" unless [radius,height,step,slope].all? { |v| v.is_a?(Numeric)&&v.finite? }&&radius.between?(0.05,10)&&height.between?(radius*2,30)&&step.between?(0,1)&&slope.between?(1,80)
+    @commands<<["COLLIDER",id,radius,height,step,slope]
+  end
+  def mesh(id);@entities.fetch(id);@commands<<["MESH_COLLIDER",id];end
+  def dynamic?(id);@bodies[id]==:dynamic;end
+  def grounded?(id);@grounded.fetch(id,false);end
+  def grounds(fields);@grounded={};fields.each_slice(2) { |id,value| @grounded[Integer(id)]=value=="1" };end
+  def initialize(entities);@bodies={};@casts={};@next_cast=0;@grounded={}; @entities=entities; @commands=[]; end
+  def cast(origin,direction,distance:100,radius:0,ignore:0)
+    vector(origin);vector(direction);raise 'Invalid cast range / radius' unless [distance,radius].all? { |v| v.is_a?(Numeric)&&v.finite? }&&distance.between?(0.001,10000)&&radius.between?(0,2);raise 'Physics cast limit is 128 pending queries' if @casts.size>=128
+    hit=StudioPhysicsHit.new;length=Math.sqrt(direction.sum { |v| v*v });if length<1e-6;hit.resolve(0,distance,origin,[0,0,0]);return hit;end
+    @next_cast+=1;@casts[@next_cast]=hit;@commands<<['PHYSICS_RAY',@next_cast,*origin,*direction.map { |v| v/length },distance,radius,ignore];hit
+  end
+  def cast_result(fields);token,id=fields.shift(2).map { |v| Integer(v) };values=fields.map { |v| Float(v) };@casts.delete(token)&.resolve(id,values[0],values[1,3],values[4,3]);end
+  def body(id,type: :dynamic,mass: 1,friction: 0.5,restitution: 0.1)
+    @entities.fetch(id)
+    kind={none:0,static:1,dynamic:2,kinematic:3}.fetch(type);@bodies[id]=type
+    raise 'Invalid body mass/friction/restitution' unless [mass,friction,restitution].all? { |v| v.is_a?(Numeric)&&v.finite? } && mass>0 && mass<=1_000_000 && friction>=0 && friction<=10 && restitution>=0 && restitution<=1
+    @commands << ['BODY',id,kind,mass,friction,restitution]
+  end
+  def vector(value)
+    raise 'Physics vector must contain three finite numbers' unless value.is_a?(Array)&&value.size==3&&value.all? { |v| v.is_a?(Numeric)&&v.finite?&&v.abs<=1_000_000 }
+    value
+  end
+  %i[force impulse velocity teleport move jump].each do |kind|
+    define_method(kind) do |id,value|
+      @entities.fetch(id)
+      @commands << ['PHYSICS',kind,id,*vector(value)]
+    end
+  end
+  def gravity=(value); @commands << ['PHYSICS','gravity',0,*vector(value)]; end
+end
+class StudioInput
+  KEYS={space:32,shift:16,ctrl:17,left:37,up:38,right:39,down:40,mouse_left:1,mouse_right:2}
+  attr_reader :mouse_delta
+  def initialize; @down=Array.new(256,false);@pressed=Array.new(256,false);@mouse_delta=[0,0];end
+  def assign(fields);@mouse_delta=fields.shift(2).map { |v| Float(v) };256.times { |i| @down[i]=fields.shift=='1';@pressed[i]=fields.shift=='1' };end
+  def code(key); return key if key.is_a?(Integer)&&key.between?(0,255);return KEYS.fetch(key) if key.is_a?(Symbol)&&KEYS.key?(key);text=key.to_s.upcase;raise 'Unknown input key' unless text.size==1&&text.ord.between?(48,90);text.ord;end
+  def down?(key);@down[code(key)];end
+  def pressed?(key);@pressed[code(key)];end
+  def axis(negative,positive);(down?(positive) ? 1.0 : 0.0)-(down?(negative) ? 1.0 : 0.0);end
+end
+class StudioCamera
+  attr_reader :commands, :yaw
+  def initialize(entities);@entities=entities;@commands=[];@follow=nil;@orbit=nil;@yaw=0;end
+  def vector(value);raise 'Camera needs three finite numbers' unless value.is_a?(Array)&&value.size==3&&value.all? { |v| v.is_a?(Numeric)&&v.finite?&&v.abs<=1_000_000 };value;end
+  def look_at(eye,target);@follow=nil;@orbit=nil;@commands<<['CAMERA','look',*vector(eye),*vector(target)];end
+  def follow(id,offset: [0,3,-6],target_offset: [0,0.5,0],collision:true,radius:0.2);raise "Camera radius must be 0.05..2" unless radius.is_a?(Numeric)&&radius.finite?&&radius.between?(0.05,2);@commands<<["CAMERA","collision",collision ? 1 : 0,radius,id];@entities.fetch(id);@orbit=nil;@eye=nil;@follow=[id,vector(offset).dup,vector(target_offset).dup];end
+  def fov=(value);raise 'Camera FOV must be 10..120' unless value.is_a?(Numeric)&&value.finite?&&value>=10&&value<=120;@commands<<['CAMERA','fov',value];end
+  def removed(id);release if @follow&&@follow[0]==id;end
+  def release;@follow=nil;@orbit=nil;@commands<<['CAMERA','free'];end
+  def orbit(id,input:,distance:5,height:0.6,sensitivity:0.003,smoothing:12)
+    raise 'Invalid orbit camera settings' unless [[distance,0.5,30],[height,-5,10],[sensitivity,0.0001,0.05],[smoothing,0.1,100]].all? { |v,lo,hi| v.is_a?(Numeric)&&v.finite?&&v.between?(lo,hi) }
+    follow(id);@orbit={input:input,distance:distance,height:height,sensitivity:sensitivity,smoothing:smoothing,pitch:0.2};@eye=nil
+  end
+  def update(dt=1.0/60)
+    return unless @follow;id,offset,target=@follow;position=@entities.fetch(id).world_position
+    if @orbit
+      o=@orbit;dx,dy=o[:input].mouse_delta;@yaw+=dx*o[:sensitivity] if o[:input].down?(:mouse_right);o[:pitch]=(o[:pitch]+dy*o[:sensitivity]).clamp(-0.4,1.2) if o[:input].down?(:mouse_right)
+      target=[0,o[:height],0];offset=[-Math.sin(@yaw)*Math.cos(o[:pitch])*o[:distance],o[:height]+Math.sin(o[:pitch])*o[:distance],-Math.cos(@yaw)*Math.cos(o[:pitch])*o[:distance]]
+      desired=3.times.map { |i| position[i]+offset[i] };@eye||=desired;factor=1-Math.exp(-o[:smoothing]*dt);@eye=3.times.map { |i| @eye[i]+(desired[i]-@eye[i])*factor };eye=@eye
+    else eye=3.times.map { |i| position[i]+offset[i] };end
+    @commands<<['CAMERA','look',*eye,*3.times.map { |i| position[i]+target[i] }]
+  end
+end
+# Basic rigid-body controller, world axes; GPU solver retains gravity and contacts.
+class StudioCharacter
+  def speed=(value);raise "Character speed must be 0.01..100" unless value.is_a?(Numeric)&&value.finite?&&value>0&&value<=100;@speed=value;end
+  def initialize(id,physics,input,speed:,jump:);raise 'Invalid character speed / jump' unless [speed,jump].all? { |v| v.is_a?(Numeric)&&v.finite?&&v>0&&v<=100 };@id=id;@physics=physics;@input=input;@speed=speed;@jump=jump;@velocity=[0,0];@coyote=0;@buffer=0;@dodge=0;@camera=nil;end
+  attr_reader :heading, :moving
+  def camera_relative(camera);@camera=camera;self;end
+  def dodge(direction:nil,speed:10,duration:0.18)
+    raise 'Invalid dodge tuning' unless [speed,duration].all? { |v| v.is_a?(Numeric)&&v.finite? }&&speed.between?(1,30)&&duration.between?(0.05,0.6)
+    return false if @dodge>0;@dodge=duration;@dodge_direction=direction||[Math.sin(@heading||0),Math.cos(@heading||0)];raise 'Dodge needs a nonzero XZ direction' unless @dodge_direction.size==2&&@dodge_direction.all? { |v| v.is_a?(Numeric)&&v.finite? }&&(length=Math.sqrt(@dodge_direction.sum { |v| v*v }))>0;@dodge_direction=@dodge_direction.map { |v| v/length*speed };true
+  end
+  def update(dt=nil)
+    dt=1.0/60 unless dt;raise 'Invalid controller delta time' unless dt.is_a?(Numeric)&&dt.finite?&&dt.between?(0,0.25)
+    x=@input.axis(:a,:d);z=@input.axis(:s,:w);length=Math.sqrt(x*x+z*z);if length>1;x/=length;z/=length;end
+    if @camera;yaw=@camera.yaw;x,z=x*Math.cos(yaw)+z*Math.sin(yaw),z*Math.cos(yaw)-x*Math.sin(yaw);end
+    @moving=length>0;@heading=Math.atan2(x,z) if @moving
+    @coyote=@physics.grounded?(@id) ? 0.1 : [0,@coyote-dt].max;@buffer=@input.pressed?(:space) ? 0.12 : [0,@buffer-dt].max
+    if @buffer>0&&@coyote>0;@physics.jump(@id,[0,@jump,0]);@buffer=0;@coyote=0;end
+    factor=1-Math.exp(-(@moving ? 18 : 24)*dt);@velocity[0]+=(x*@speed-@velocity[0])*factor;@velocity[1]+=(z*@speed-@velocity[1])*factor
+    @dodge=[0,@dodge-dt].max;vx,vz=@dodge>0 ? @dodge_direction : @velocity;@physics.move(@id,[vx,0,vz])
+  end
+end
+class StudioSpawn
+  attr_accessor :id
+  def ready?; !@id.nil?;end
+end
+class StudioScene
+  attr_accessor :current
+  attr_reader :commands
+  def initialize;@commands=[];@next=0;@pending={};end
+  def load(name);@commands<<['SCENE',name];end
+  def spawn(prefab,position: [0,0,0]);raise 'Spawn requires finite XYZ' unless position.size==3&&position.all? { |v| v.is_a?(Numeric)&&v.finite?&&v.abs<=1_000_000 };@next+=1;handle=StudioSpawn.new;@pending[@next]=handle;@commands<<['SPAWN',@next,prefab,*position];handle;end
+  def resolve(token,id);handle=@pending.delete(token);handle.id=id if handle;end
+  def destroy(id);id=id.id if id.is_a?(StudioSpawn);raise 'Spawn is not ready' unless id;@commands<<['DESTROY',id];end
+end
+class StudioDebug
+  attr_reader :values
+  def initialize;@values={};end
+  def watch(name,value);raise 'Watch limit is 128' if @values.size>=128&&!@values.key?(name);@values[name.to_s[0,128]]=value.inspect[0,1024];end
+end
+class StudioSkeletal
+  attr_reader :commands
+  def initialize(entities,audio=nil);@entities=entities;@audio=audio;@commands=[];@tracks={};@trees={};@blink={};@lip_audio={};@visemes={};@recoveries={};@ragdolls={};end
+  def play(id,clip,loop:true,speed:1,fade:0.15)
+    @entities.fetch(id);raise 'Invalid skeletal clip / speed / fade' unless clip.is_a?(String)&&clip.size<=128&&!clip.match?(/[\t\r\n]/)&&[speed,fade].all? { |v| v.is_a?(Numeric)&&v.finite? }&&speed.between?(0.01,16)&&fade.between?(0,30)
+    if @tracks[id];if @tracks[id][:clip]==clip;@tracks[id][:time]=0;else @tracks.delete(id);end;end
+    @commands<<['SKELETAL',id,clip,loop ? 1 : 0,speed,fade]
+  end
+  def material(id,name="*",type: :skin,scatter:0.5,wetness:0.4,anisotropy:0.8);@entities.fetch(id);kind={generic:0,skin:1,eye:2,hair:3}.fetch(type);raise "Invalid material parameters" unless name.is_a?(String)&&!name.empty?&&!name.match?(/[\t\n\r]/)&&[scatter,wetness,anisotropy].all? { |v| v.is_a?(Numeric)&&v.finite?&&v.between?(0,1) };@commands<<["CHAR_MATERIAL",id,name,kind,scatter,wetness,anisotropy];end
+  def morph(id,name,value);@entities.fetch(id);raise "Morph requires a name and finite -2..2 weight" unless name.is_a?(String)&&!name.empty?&&!name.match?(/[\t\r\n]/)&&value.is_a?(Numeric)&&value.finite?&&value.between?(-2,2);@commands<<["MORPH",id,name,value];end
+  def removed(id);@tracks.delete(id);@trees.delete(id);@blink.delete(id);@lip_audio.delete(id);@visemes.delete(id);@recoveries.delete(id);@ragdolls.delete(id);end
+  def name!(name);raise 'Expected nonempty bone / chain name' unless name.is_a?(String)&&!name.empty?&&name.size<=128&&!name.match?(/[\t\r\n]/);name;end
+  def root_motion(id,bone=nil);@entities.fetch(id);@commands<<['ROOT_MOTION',id,bone ? name!(bone) : ''];end
+  def ragdoll(id,enabled:true,mass:70);@entities.fetch(id);raise 'Ragdoll mass must be 1..500' unless mass.is_a?(Numeric)&&mass.finite?&&mass.between?(1,500);@ragdolls[id]=true if enabled;@commands<<['RAGDOLL',id,enabled ? 1 : 0,mass];end
+  def joint_limit(id,bone,twist:[-0.6,0.6],swing:[0.8,0.8])
+    @entities.fetch(id);name!(bone);raise 'Invalid joint limits (radians)' unless twist.is_a?(Array)&&swing.is_a?(Array)&&twist.size==2&&swing.size==2&&twist.all? { |v| v.is_a?(Numeric)&&v.finite?&&v.between?(-3.13,3.13) }&&twist[0]<twist[1]&&swing.all? { |v| v.is_a?(Numeric)&&v.finite?&&v.between?(0.01,3.13) };@commands<<['JOINT_LIMIT',id,bone,*twist,*swing]
+  end
+  def bone_impulse(id,bone,value)
+    @entities.fetch(id);name!(bone);raise 'Invalid bone impulse' unless value.is_a?(Array)&&value.size==3&&value.all? { |v| v.is_a?(Numeric)&&v.finite?&&v.abs<=1000 };@commands<<['BONE_IMPULSE',id,bone,*value]
+  end
+  def ragdoll_states(fields);fields.each_slice(2) { |id,active| @ragdolls[Integer(id)]=active=='1' };end
+  def ragdoll_active?(id);@ragdolls.fetch(id,false);end
+  def knockdown(id,seconds:2,clip:'Idle',mass:70)
+    raise 'Invalid knockdown duration' unless seconds.is_a?(Numeric)&&seconds.finite?&&seconds.between?(0.1,60);name!(clip);ragdoll(id,mass:mass);@recoveries[id]={time:seconds,clip:clip,fade:0.6,requested:false}
+  end
+  def recover(id,clip:'Idle',fade:0.6)
+    play(id,clip,loop:false,fade:fade);ragdoll(id,enabled:false);@recoveries[id]={time:0,clip:clip,fade:fade,requested:true}
+  end
+  def secondary(id,name,bones:,stiffness:15,damping:5,radius:0.035)
+    @entities.fetch(id);name!(name);raise 'Secondary chain needs 2..32 bones' unless bones.is_a?(Array)&&bones.size.between?(2,32);bones.each { |bone| name!(bone) };raise 'Invalid secondary parameters' unless [[stiffness,0,500],[damping,0,100],[radius,0.005,0.3]].all? { |v,lo,hi| v.is_a?(Numeric)&&v.finite?&&v.between?(lo,hi) };@commands<<['SECONDARY',id,name,stiffness,damping,radius,bones.size,*bones]
+  end
+  def remove_secondary(id,name);@commands<<['SECONDARY_REMOVE',id,name!(name)];end
+  def ik(id,name,root:,middle:,tip:,target:[0,0,0],pole:[0,0,1],weight:1,ground:false,plant:true,sole:0.04,reach:0.6)
+    @entities.fetch(id);[name,root,middle,tip].each { |v| name!(v) };raise 'Invalid IK target / pole' unless [target,pole].all? { |a| a.is_a?(Array)&&a.size==3&&a.all? { |v| v.is_a?(Numeric)&&v.finite?&&v.abs<=100000 } };raise 'Invalid IK tuning' unless [[weight,0,1],[sole,0,0.5],[reach,0.05,2]].all? { |v,lo,hi| v.is_a?(Numeric)&&v.finite?&&v.between?(lo,hi) };@commands<<['CHAR_IK',id,name,root,middle,tip,*target,*pole,weight,ground ? 1 : 0,plant ? 1 : 0,sole,reach]
+  end
+  def remove_ik(id,name);@commands<<['IK_REMOVE',id,name!(name)];end
+  def blend(id,clip,weight,mask:nil)
+    @entities.fetch(id);name!(clip);raise 'Blend weight must be 0..1' unless weight.is_a?(Numeric)&&weight.finite?&&weight.between?(0,1);name!(mask) if mask;@commands<<['SKELETAL_BLEND',id,clip,weight,mask||'']
+  end
+  def blink(id,morph:'Blink',interval:4,duration:0.16);@entities.fetch(id);name!(morph);raise 'Invalid blink timing' unless interval.is_a?(Numeric)&&interval.finite?&&interval.between?(0.5,30)&&duration.is_a?(Numeric)&&duration.finite?&&duration.between?(0.06,0.5);@blink[id]={name:morph,time:0,interval:interval,duration:duration,next:interval};end
+  def lips(id,weight,morph:'MouthOpen');morph(id,morph,weight);end
+  def lips_from_audio(id,voice,morph:'MouthOpen',gain:3,attack:0.03,release:0.1)
+    @entities.fetch(id);name!(morph);raise 'Audio lips require audio and finite tuning' unless @audio&&[[gain,0.1,20],[attack,0.005,1],[release,0.005,2]].all? { |v,lo,hi| v.is_a?(Numeric)&&v.finite?&&v.between?(lo,hi) };@lip_audio[id]={voice:voice,morph:morph,gain:gain,attack:attack,release:release,value:0}
+  end
+  def visemes(id,voice,cues:)
+    @entities.fetch(id);raise 'Visemes need 1..10000 timed morph maps and audio' unless @audio&&cues.is_a?(Array)&&cues.size.between?(1,10000);previous=-1;cues.each { |time,weights| raise 'Invalid viseme cue' unless time.is_a?(Numeric)&&time.finite?&&time>=0&&time>previous&&weights.is_a?(Hash)&&weights.size<=12;previous=time;weights.each { |key,value| name!(key);raise 'Invalid viseme weight' unless value.is_a?(Numeric)&&value.finite?&&value.between?(-2,2) } };@visemes[id]={voice:voice,cues:cues,names:cues.flat_map { |cue| cue[1].keys }.uniq}
+  end
+  def stop_blink(id);@blink.delete(id);end
+  def events(id,clip,duration:,markers:,loop:true,speed:1,&block)
+    raise 'Events need a callback, positive duration and valid markers' unless block&&duration.is_a?(Numeric)&&duration.finite?&&duration>0&&speed.is_a?(Numeric)&&speed.finite?&&speed>0&&markers.is_a?(Array)&&markers.size<=128
+    markers.each { |m| raise 'Invalid event marker' unless m.is_a?(Array)&&m.size==2&&m[0].is_a?(Numeric)&&m[0].finite?&&m[0].between?(0,duration)&&m[1].is_a?(String) }
+    @tracks[id]={clip:clip,duration:duration,markers:markers.sort_by(&:first),loop:loop,speed:speed,time:0,callback:block}
+  end
+  def tree(id,samples:,value:,fade:0.15)
+    raise 'A 1D blend tree needs sorted numeric thresholds / clip names' unless samples.is_a?(Array)&&samples.size.between?(2,16)&&samples.all? { |pair| pair.is_a?(Array)&&pair.size==2&&pair[0].is_a?(Numeric)&&pair[0].finite?&&pair[1].is_a?(String) }&&samples.each_cons(2).all? { |a,b| a[0]<b[0] }&&value.is_a?(Numeric)&&value.finite?
+    lower=samples.each_cons(2).find { |a,b| value<=b[0] }||samples.last(2);a,b=lower;weight=((value-a[0])/(b[0]-a[0])).clamp(0,1);play(id,a[1],fade:fade) if @trees[id]!=a[1];@trees[id]=a[1];blend(id,b[1],weight)
+  end
+  def update(dt)
+    @recoveries.keys.each do |id|
+      recovery=@recoveries[id];recovery[:time]-=dt;next if recovery[:time]>0
+      if recovery[:requested]&&!ragdoll_active?(id);@recoveries.delete(id)
+      else play(id,recovery[:clip],loop:false,fade:recovery[:fade]) unless recovery[:requested];recovery[:requested]=true;ragdoll(id,enabled:false);end
+    end
+    @lip_audio.each do |id,lip|
+      target=@audio.playing?(lip[:voice]) ? (@audio.level(lip[:voice])*lip[:gain]).clamp(0,1) : 0;rate=target>lip[:value] ? lip[:attack] : lip[:release];lip[:value]+=(target-lip[:value])*(1-Math.exp(-dt/rate));morph(id,lip[:morph],lip[:value])
+    end
+    @visemes.each do |id,track|
+      time=@audio.seconds(track[:voice]);cues=track[:cues];upper=cues.index { |cue| cue[0]>time };before=upper ? upper==0 ? [0,{}] : cues[upper-1] : cues[-1];after=upper ? cues[upper] : before;factor=after[0]>before[0] ? ((time-before[0])/(after[0]-before[0])).clamp(0,1) : 0
+      track[:names].each { |key| value=@audio.playing?(track[:voice]) ? before[1].fetch(key,0)*(1-factor)+after[1].fetch(key,0)*factor : 0;morph(id,key,value) }
+    end
+    @tracks.each do |id,track|
+      old=track[:time];current=old+dt*track[:speed];duration=track[:duration];current=[current,duration].min unless track[:loop]
+      (old/duration).floor.upto((current/duration).floor) { |cycle| track[:markers].each { |at,name| absolute=cycle*duration+at;track[:callback].call(name,id) if absolute>old&&absolute<=current&&(track[:loop]||cycle==0) } };track[:time]=current
+    end
+    @blink.each do |id,blink|
+      blink[:time]+=dt;time=blink[:time];value=0
+      if time>=blink[:next];phase=(time-blink[:next])/blink[:duration];if phase>=1;blink[:next]=time+blink[:interval]*(0.8+rand*0.4);else value=Math.sin(phase*Math::PI)**2;end;end
+      morph(id,blink[:name],value) if @entities.key?(id)
+    end
+  end
+  def stop(id,fade:0.15);@tracks.delete(id);@trees.delete(id);play(id,'',fade:fade);end
+end
+class StudioMotionMachine
+  attr_reader :state
+  def initialize(skeletal,id,states:,initial:)
+    @skeletal=skeletal;@id=id;@states=states;@transitions=[];@state=nil;change(initial)
+  end
+  def transition(from,to,&condition);raise 'Transition needs a condition and valid states' unless condition&&@states.key?(from)&&@states.key?(to);@transitions<<[from,to,condition];self;end
+  def change(name);settings=@states.fetch(name);@state=name;@skeletal.play(@id,settings.fetch(:clip),loop:settings.fetch(:loop,true),speed:settings.fetch(:speed,1),fade:settings.fetch(:fade,0.15));end
+  def update;@transitions.each { |from,to,condition| if from==@state&&condition.call;change(to);break;end };end
+end
+class StudioBehaviour
+  attr_reader :entity, :graphics, :physics, :input, :camera, :scene, :debug, :state, :audio, :ui, :animation, :skeletal, :gameplay
+  def initialize(entity,graphics=nil,physics=nil,input=nil,camera=nil,scene=nil,debug=nil,state=nil,audio=nil,ui=nil,animation=nil,skeletal=nil,gameplay=nil); @gameplay=gameplay;@entity=entity; @graphics=graphics; @physics=physics;@input=input;@camera=camera;@scene=scene;@debug=debug;@state=state;@audio=audio;@ui=ui;@animation=animation;@skeletal=skeletal; end
+  def character(speed: 4,jump: 5,radius:0.35,height:1.8,step:0.3,slope:50);physics.body(entity.id,type: :dynamic,mass:80,friction:0,restitution:0) if entity;physics.capsule(entity.id,radius:radius,height:height,step:step,slope:slope) if entity;raise 'Character script needs an entity' unless entity;StudioCharacter.new(entity.id,physics,input,speed: speed,jump: jump);end
+  def configure_graphics; end
+  def start; end
+  def update(dt); end
+  def on_collision(*ids); end
+end
+entities={}; behaviours={}; logs=[]; graphics=StudioGraphics.new; config=nil; physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio)
+$stdout=StudioOutput.new(logs)
+escape=->(value){value.to_s.gsub(/[\\\t\n\r]/) { |c| {"\\"=>"\\\\", "\t"=>"\\t", "\n"=>"\\n", "\r"=>""}[c] }}
+while (line=STDIN.gets)
+  command, *fields = line.chomp.split("\t")
+  begin
+    case command
+    when 'RESET'
+      entities={};behaviours={};logs.clear;graphics=StudioGraphics.new;config=nil;physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio)
+    when 'SERVICES'
+      state=StudioState.new(fields[0],fields[1]);state.load;gameplay=StudioGameplay.new(entities,physics,input,scene,state,ui,skeletal)
+    when 'STATE_RESTORE'
+      state.restore(fields.join("\t"));gameplay&.restore_state
+    when 'RAY_RESULT'
+      physics.cast_result(fields)
+    when 'RAGDOLL_STATES'
+      skeletal.ragdoll_states(fields)
+    when 'GROUND'
+      physics.grounds(fields)
+    when 'UI_EVENTS'
+      ui.events(fields)
+    when 'AUDIO_LEVELS'
+      audio.levels(fields)
+    when 'AUDIO_FINISHED'
+      fields.each { |id| audio.finished(Integer(id)) }
+    when 'SCENE_NAME'
+      scene.current=fields[0]
+    when 'REMOVE'
+      id=Integer(fields[0]);entities.delete(id);behaviours.delete(id);camera.removed(id);skeletal.removed(id);gameplay&.removed(id)
+    when 'SPAWNED'
+      scene.resolve(Integer(fields[0]),Integer(fields[1]))
+    when 'WORLD'
+      entities.fetch(Integer(fields[0])).world_position=fields.drop(1).map { |v| Float(v) }
+    when 'INPUT'
+      input.assign(fields)
+    when 'ENTITY'
+      id=fields.shift.to_i; values=fields.map { |v| Float(v) }
+      if entities[id]; entities[id].assign(values); else entities[id]=StudioEntity.new(id,values); end
+    when 'PREVIEW_CONFIG'
+      PreviewGraphics.load(fields[0],graphics)
+      graphics.preview_scope=fields[1]=='2' ? :rt : fields[1]=='1' ? :raster : nil
+    when 'CONFIG'
+      path=fields[0]; config=StudioBehaviour.new(nil,graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay)
+      config.instance_eval(File.read(path,encoding:'BOM|UTF-8'),path,1); config.configure_graphics; config.start
+    when 'SCRIPT' 
+      id=fields[0].to_i; path=fields[1]
+      behaviour=StudioBehaviour.new(entities.fetch(id),graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay)
+      behaviour.instance_eval(File.read(path,encoding:'UTF-8'),path,1)
+      behaviour.start
+      behaviours[id]=behaviour
+    when 'CONTACT'
+      a=Integer(fields[0]); b=Integer(fields[1]); config&.on_collision(a,b); behaviours[a]&.on_collision(b); behaviours[b]&.on_collision(a)
+    when 'TICK'
+      dt=Float(fields[0]);gameplay&.update(dt); config&.update(dt); behaviours.each_value { |b| b.update(dt) }
+      animation.update(dt);skeletal.update(dt);camera.update(dt);camera.commands.each { |command| protocol.puts(command.join("\t")) };camera.commands.clear
+      entities.each_value { |e| protocol.puts(['ENTITY',e.id,*e.validate].join("\t")) }
+      unless logs.empty?; protocol.puts("LOG\t#{escape.call(logs.join)}"); end; logs.clear
+      graphics.drain.each { |key,value| protocol.puts(['GRAPHICS',key,value].join("\t")) }
+      physics.commands.each { |command| protocol.puts(command.join("\t")) }; physics.commands.clear
+      scene.commands.each { |command| protocol.puts(command.join("\t")) };scene.commands.clear
+      debug.values.each { |name,value| protocol.puts("WATCH\t#{escape.call(name)}\t#{escape.call(value)}") }
+      skeletal.commands.each { |command| protocol.puts(command.join("\t")) };skeletal.commands.clear
+      audio.commands.each { |command| protocol.puts(command.join("\t")) };audio.commands.clear
+      if state&&(json=state.packet);protocol.puts("STATE_DATA\t#{json}");end
+      protocol.puts('UI_BEGIN')
+      ui.nodes.each_with_index { |(id,node),order| kind,text,rect,color,value,visible=node;protocol.puts(['UI',id,kind,order,*rect,*color,value,visible ? 1 : 0,escape.call(text)].join("\t")) }
+      protocol.puts('UI_END');ui.end_frame
+      protocol.puts('DONE');protocol.flush
+    when 'EXIT' 
+      break
+    end
+  rescue Exception => error
+    protocol.puts("ERROR\t#{escape.call("#{error.class}: #{error.message}\n#{error.backtrace&.first(6)&.join("\n")}")}")
+    protocol.puts('DONE');protocol.flush
+  end
+end
+
+
+
+

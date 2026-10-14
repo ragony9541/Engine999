@@ -1,0 +1,82 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace e999
+{
+    constexpr unsigned MaxMorphTargets=12;
+    struct AssetVertex
+    {
+        std::array<std::uint32_t,4> joints{};std::array<float,4> weights{};
+        std::array<float, 3> position{};
+        std::array<float, 3> normal{ 0, 1, 0 };
+        std::array<float, 4> tangent{ 1, 0, 0, 1 };
+        std::array<float, 2> uv{};
+        std::array<float, 4> color{ 1, 1, 1, 1 };
+    };
+
+    struct AssetMorph {std::string name;float weight=0;std::vector<std::array<float,3>> positions,normals;};
+    struct AssetMesh
+    {
+        std::string name;
+        std::vector<AssetVertex> vertices;
+        std::vector<std::uint32_t> indices;std::vector<AssetMorph> morphs;std::uint32_t morphNode=0;
+    };
+
+    struct AssetMaterial
+    {
+        std::string name;unsigned characterType=0;float scatter=.5f,wetness=.4f,anisotropy=.8f;
+        std::array<float, 4> baseColor{ 1, 1, 1, 1 };
+        std::array<float, 2> uvScale{ 1, 1 };
+        float roughness = 0.5f;
+        float metallic = 0;
+        float normalStrength = 1;
+        float alphaCutoff = 0.5f;
+        float indexOfRefraction = 1.5f;
+        float transmission = 0.96f;
+        float thickness = 0.35f;
+        bool alphaMasked = false;
+        bool doubleSided = false;
+        bool glass = false;
+        std::string albedoTexture;
+        std::string normalTexture;
+        std::string roughnessTexture;
+        std::string metallicTexture;
+    };
+
+    struct AssetObject
+    {
+        std::string name;
+        std::uint32_t mesh = 0;
+        std::uint32_t material = 0;
+        std::array<float, 3> position{};
+        std::array<float, 3> rotation{};
+        std::array<float, 3> scale{ 1, 1, 1 };
+        bool castsShadow = true;
+    };
+
+    struct AssetBone {std::string name;int parent=-1;std::array<float,3> position{},scale{1,1,1};std::array<float,4> rotation{0,0,0,1};std::array<float,16> inverseBind{};};
+    struct AssetKey {float time=0;std::array<float,MaxMorphTargets> value{};};
+    struct AssetTrack {std::uint32_t bone=0,channel=0;bool step=false;std::vector<AssetKey> keys;};
+    struct AssetClip {std::string name;float duration=0;std::vector<AssetTrack> tracks;};
+    struct ModelAsset
+    {
+        std::vector<AssetBone> bones;std::vector<AssetClip> clips;
+        std::vector<AssetMesh> meshes;
+        std::vector<AssetMaterial> materials;
+        std::vector<AssetObject> objects;
+    };
+
+    class E999File
+    {
+    public:
+        static constexpr std::uint32_t Version = 4;
+        static void Save(const std::filesystem::path& path, const ModelAsset& asset);
+        static ModelAsset Load(const std::filesystem::path& path);
+        static void Validate(const ModelAsset& asset);
+    };
+}

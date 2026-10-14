@@ -1,0 +1,378 @@
+#include "Converter.h"
+#include "ImageCodec.h"
+#include "Engine/assets/E999File.h"
+#include "cgltf.h"
+#include <DirectXMath.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <cwctype>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <memory>
+#include <numeric>
+#include <random>
+#include <set>
+#include <stdexcept>
+
+namespace e999
+{
+    namespace
+    {
+        using namespace DirectX;
+        namespace fs = std::filesystem;
+        void Require(bool value, const std::string& message)
+        {
+            if (!value) throw std::runtime_error(message);
+        }
+        std::vector<unsigned char> Read(const fs::path& path)
+        {
+            std::ifstream file(path, std::ios::binary | std::ios::ate);
+            Require(static_cast<bool>(file), "Cannot open input GLB.");
+            const auto size = file.tellg();
+            Require(size >= 20 && size <= 128 * 1024 * 1024, "Input must be a GLB of at most 128 MiB.");
+            std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
+            file.seekg(0); file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+            Require(static_cast<bool>(file), "Cannot read input GLB.");
+            return bytes;
+        }
+        std::uint32_t U32(const unsigned char* p)
+        {
+            return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) | (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24);
+        }
+        std::vector<float> Attribute(const cgltf_primitive& p, cgltf_attribute_type kind,
+            cgltf_type type, std::size_t count, bool required = false)
+        {
+            const cgltf_accessor* accessor = nullptr;
+            for (cgltf_size i = 0; i < p.attributes_count; ++i)
+                if (p.attributes[i].type == kind && p.attributes[i].index == 0)
+                {
+                    Require(!accessor, "Duplicate vertex attribute.");
+                    accessor = p.attributes[i].data;
+                }
+            if (!accessor) { Require(!required, "Missing POSITION attribute."); return {}; }
+            const bool color3 = kind == cgltf_attribute_type_color && accessor->type == cgltf_type_vec3;
+            Require(accessor->type == type || color3, "Unexpected vertex attribute shape.");
+            Require(accessor->count == count && !accessor->is_sparse, "Mismatched or sparse vertex attribute is unsupported.");
+            const auto components = cgltf_num_components(accessor->type);
+            std::vector<float> values(count * components);
+            Require(cgltf_accessor_unpack_floats(accessor, values.data(), values.size()) == values.size(), "Cannot decode vertex attribute.");
+            for (float v : values) Require(std::isfinite(v), "Non-finite vertex attribute.");
+            if (color3)
+            {
+                std::vector<float> rgba(count * 4, 1);
+                for (std::size_t i = 0; i < count; ++i) std::copy_n(values.data() + i * 3, 3, rgba.data() + i * 4);
+                return rgba;
+            }
+            return values;
+        }
+        XMVECTOR Vec(const std::array<float, 3>& a) { return XMVectorSet(a[0], a[1], a[2], 0); }
+        std::array<float, 3> Store(FXMVECTOR v)
+        {
+            XMFLOAT3 a; XMStoreFloat3(&a, v); return {a.x, a.y, a.z};
+        }
+        XMVECTOR Normalize(FXMVECTOR v)
+        {
+            const float length = XMVectorGetX(XMVector3LengthSq(v));
+            Require(std::isfinite(length) && length > 1e-16f, "Degenerate normal or tangent.");
+            return XMVector3Normalize(v);
+        }
+        struct ImageOutput { std::string name; ConverterImage image; };
+        struct Importer
+        {
+            ModelAsset asset;
+            ConversionResult result;
+            std::vector<ImageOutput> images;
+            std::map<std::pair<const cgltf_image*, int>, std::string> imagePaths;
+            std::map<const cgltf_material*, std::uint32_t> materials;
+            std::string textureFolder;
+            std::size_t outputBytes = 32, imageBytes = 0;std::map<const cgltf_node*,unsigned> boneIndices;
+
+            std::string Texture(const cgltf_texture_view& view, int channel)
+            {
+                if (!view.texture) return {};
+                Require(view.texcoord == 0 && !view.has_transform, "Only TEXCOORD_0 without texture transforms is supported.");
+                const auto& t = *view.texture;
+                Require(!t.has_basisu && !t.has_webp && t.image, "Only embedded PNG/JPEG textures are supported.");
+                if (t.sampler)
+                {
+                    Require(t.sampler->wrap_s == cgltf_wrap_mode_repeat && t.sampler->wrap_t == cgltf_wrap_mode_repeat,
+                        "Only REPEAT texture wrapping is supported by the renderer.");
+                    if (t.sampler->min_filter != cgltf_filter_type_undefined || t.sampler->mag_filter != cgltf_filter_type_undefined)
+                        result.warnings.push_back("Texture filtering uses the engine's anisotropic sampler.");
+                }
+                auto key = std::make_pair(t.image, channel);
+                if (const auto found = imagePaths.find(key); found != imagePaths.end()) return found->second;
+                const auto& image = *t.image;
+                Require(!image.uri && image.buffer_view && image.mime_type, "Export textures embedded in GLB, not external URI/data URI images.");
+                Require(std::strcmp(image.mime_type, "image/png") == 0 || std::strcmp(image.mime_type, "image/jpeg") == 0,
+                    "Only PNG/JPEG images are supported.");
+                const auto* data = cgltf_buffer_view_data(image.buffer_view);
+                auto decoded = DecodeImage(data, image.buffer_view->size);
+                imageBytes += decoded.pixels.size();
+                Require(imageBytes <= 512 * 1024 * 1024, "Decoded texture budget exceeds 512 MiB.");
+                if (channel >= 0)
+                    for (std::size_t i = 0; i < decoded.pixels.size(); i += 4)
+                    {
+                        const auto v = decoded.pixels[i + channel];
+                        decoded.pixels[i] = decoded.pixels[i+1] = decoded.pixels[i+2] = v;
+                        decoded.pixels[i+3] = 255;
+                    }
+                const auto name = "texture_" + std::to_string(images.size()) + ".png";
+                const auto relative = textureFolder + "/" + name;
+                images.push_back({name, std::move(decoded)});
+                imagePaths.emplace(key, relative);
+                return relative;
+            }
+            std::uint32_t Material(const cgltf_material* source)
+            {
+                if (const auto found = materials.find(source); found != materials.end()) return found->second;
+                AssetMaterial m;
+                m.name = source && source->name ? source->name : "Default";
+                m.roughness = m.metallic = 1;
+                if (source)
+                {
+                    const auto& s = *source;
+                    Require(s.alpha_mode != cgltf_alpha_mode_blend, "Alpha BLEND materials are not supported; use OPAQUE or MASK.");
+                    Require(!s.has_pbr_specular_glossiness && !s.has_clearcoat && !s.has_transmission && !s.has_volume
+                        && !s.has_specular && !s.has_sheen && !s.has_iridescence && !s.has_diffuse_transmission
+                        && !s.has_anisotropy && !s.has_dispersion && !s.unlit && s.extensions_count == 0,
+                        "Unsupported material extension. Export a basic metallic-roughness material.");
+                    if (s.has_ior) Require(s.ior.ior == 1.5f, "Custom material IOR is not supported by the opaque renderer.");
+                    Require(!s.emissive_texture.texture && s.emissive_factor[0] == 0 && s.emissive_factor[1] == 0 && s.emissive_factor[2] == 0,
+                        "Emissive materials are not supported yet.");
+                    if (s.occlusion_texture.texture) result.warnings.push_back("Occlusion texture omitted: the current renderer has no material AO input.");
+                    if (s.has_pbr_metallic_roughness)
+                    {
+                        const auto& p = s.pbr_metallic_roughness;
+                        std::copy_n(p.base_color_factor, 4, m.baseColor.begin());
+                        m.roughness = p.roughness_factor; m.metallic = p.metallic_factor;
+                        m.albedoTexture = Texture(p.base_color_texture, -1);
+                        m.roughnessTexture = Texture(p.metallic_roughness_texture, 1);
+                        m.metallicTexture = Texture(p.metallic_roughness_texture, 2);
+                    }
+                    m.normalTexture = Texture(s.normal_texture, -1);
+                    if (s.normal_texture.texture) m.normalStrength = s.normal_texture.scale;
+                    m.alphaMasked = s.alpha_mode == cgltf_alpha_mode_mask;
+                    m.alphaCutoff = s.alpha_cutoff; m.doubleSided = s.double_sided != 0;
+                    if (!m.alphaMasked) m.baseColor[3] = 1;
+                }
+                Require(asset.materials.size() < 10000, "Too many materials.");
+                const auto index = static_cast<std::uint32_t>(asset.materials.size());
+                asset.materials.push_back(std::move(m)); materials.emplace(source, index);
+                return index;
+            }
+            void Primitive(const cgltf_primitive& p, FXMMATRIX world, const std::string& name,const cgltf_skin* skin=nullptr,const cgltf_node* attachment=nullptr)
+            {
+                Require(p.type == cgltf_primitive_type_triangles && !p.has_draco_mesh_compression && p.targets_count <= MaxMorphTargets,
+                    "Only uncompressed TRIANGLES and up to twelve morph targets per part are supported.");
+                Require(p.extensions_count == 0 && p.mappings_count == 0, "Primitive extensions/material variants are unsupported.");
+                std::size_t count = 0;
+                for (cgltf_size i = 0; i < p.attributes_count; ++i)
+                {
+                    const auto& a = p.attributes[i];
+                    Require((a.type!=cgltf_attribute_type_joints&&a.type!=cgltf_attribute_type_weights)||a.index==0,"Only four joint influences are supported.");
+                    if (a.type == cgltf_attribute_type_position && a.index == 0) count = a.data->count;
+                }
+                Require(count > 0 && count <= 500000, "Missing positions or vertex count exceeds 500000.");
+                auto positions = Attribute(p, cgltf_attribute_type_position, cgltf_type_vec3, count, true);
+                auto normals = Attribute(p, cgltf_attribute_type_normal, cgltf_type_vec3, count);
+                auto uvs = Attribute(p, cgltf_attribute_type_texcoord, cgltf_type_vec2, count);
+                auto colors = Attribute(p, cgltf_attribute_type_color, cgltf_type_vec4, count);
+                auto tangents = Attribute(p, cgltf_attribute_type_tangent, cgltf_type_vec4, count);
+                auto joints=Attribute(p,cgltf_attribute_type_joints,cgltf_type_vec4,count);auto weights=Attribute(p,cgltf_attribute_type_weights,cgltf_type_vec4,count);Require(!skin||(!joints.empty()&&!weights.empty()),"Skin needs JOINTS_0 / WEIGHTS_0.");AssetMesh mesh; mesh.name = name;
+                const auto indexCount = p.indices ? p.indices->count : count;
+                Require(indexCount && indexCount <= 3000000 && indexCount % 3 == 0, "Invalid triangle index count.");
+                mesh.indices.resize(indexCount);
+                if (p.indices)
+                {
+                    Require(p.indices->type == cgltf_type_scalar && !p.indices->is_sparse
+                        && (p.indices->component_type == cgltf_component_type_r_8u || p.indices->component_type == cgltf_component_type_r_16u
+                            || p.indices->component_type == cgltf_component_type_r_32u), "Unsupported index accessor.");
+                    Require(cgltf_accessor_unpack_indices(p.indices, mesh.indices.data(), 4, indexCount) == indexCount, "Cannot read indices.");
+                }
+                else std::iota(mesh.indices.begin(), mesh.indices.end(), 0u);
+                for (auto index : mesh.indices) Require(index < count, "Index exceeds vertex count.");
+                const auto material = Material(p.material);
+                const auto& m = asset.materials[material];
+                Require(!uvs.empty() || (m.albedoTexture.empty() && m.normalTexture.empty() && m.roughnessTexture.empty() && m.metallicTexture.empty()),
+                    "Textured primitive is missing TEXCOORD_0.");
+                mesh.vertices.resize(count);
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    auto& v = mesh.vertices[i];if(skin){float total=0;for(unsigned j=0;j<4;++j){auto index=joints[i*4+j];Require(index>=0&&index<skin->joints_count&&std::floor(index)==index,"Invalid skin joint.");v.joints[j]=boneIndices.at(skin->joints[unsigned(index)]);v.weights[j]=weights[i*4+j];Require(v.weights[j]>=0,"Negative skin weight.");total+=v.weights[j];}Require(total>0,"Zero skin weights.");for(auto& weight:v.weights)weight/=total;}
+                    std::copy_n(positions.data() + i*3, 3, v.position.begin());
+                    if (!normals.empty()) std::copy_n(normals.data() + i*3, 3, v.normal.begin());
+                    if (!uvs.empty()) std::copy_n(uvs.data() + i*2, 2, v.uv.begin());
+                    if (!colors.empty()) std::copy_n(colors.data() + i*4, 4, v.color.begin());
+                    if (!tangents.empty()) std::copy_n(tangents.data() + i*4, 4, v.tangent.begin());
+                }
+                if (normals.empty())
+                {
+                    Require(indexCount <= 500000, "Flat normal generation exceeds vertex limit.");
+                    std::vector<AssetVertex> flat;
+                    flat.reserve(indexCount);
+                    for (std::size_t i = 0; i < indexCount; i += 3)
+                    {
+                        auto a = mesh.vertices[mesh.indices[i]], b = mesh.vertices[mesh.indices[i+1]], c = mesh.vertices[mesh.indices[i+2]];
+                        const auto n = Store(Normalize(XMVector3Cross(Vec(b.position) - Vec(a.position), Vec(c.position) - Vec(a.position))));
+                        a.normal = b.normal = c.normal = n;
+                        flat.push_back(a); flat.push_back(b); flat.push_back(c);
+                    }
+                    mesh.vertices = std::move(flat);
+                    std::iota(mesh.indices.begin(), mesh.indices.end(), 0u);
+                }
+                const auto transform = (skin?XMMatrixIdentity():world) * XMMatrixScaling(1,1,-1);
+                const float determinant = XMVectorGetX(XMMatrixDeterminant(transform));
+                Require(std::isfinite(determinant) && std::abs(determinant) > 1e-12f, "Singular or invalid node transform.");
+                const auto normalMatrix = XMMatrixTranspose(XMMatrixInverse(nullptr, transform));
+                for (auto& v : mesh.vertices)
+                {
+                    v.position = Store(XMVector3TransformCoord(Vec(v.position), transform));
+                    const auto normal = Normalize(XMVector3TransformNormal(Vec(v.normal), normalMatrix));
+                    v.normal = Store(normal);
+                    XMVECTOR tangent;
+                    if (!tangents.empty())
+                    {
+                        tangent = XMVector3TransformNormal(XMVectorSet(v.tangent[0],v.tangent[1],v.tangent[2],0), transform);
+                        tangent = Normalize(tangent - normal * XMVector3Dot(tangent, normal));
+                        v.tangent[3] *= determinant < 0 ? -1.0f : 1.0f;
+                    }
+                    else
+                    {
+                        const auto axis = std::abs(v.normal[1]) < .99f ? XMVectorSet(0,1,0,0) : XMVectorSet(1,0,0,0);
+                        tangent = Normalize(XMVector3Cross(axis, normal));
+                    }
+                    const auto t = Store(tangent);
+                    std::copy(t.begin(), t.end(), v.tangent.begin());
+                }
+                if(!skin&&!asset.bones.empty()){for(auto& v:mesh.vertices){v.joints={boneIndices.at(attachment),0,0,0};v.weights={1,0,0,0};}}
+                if (determinant < 0)
+                    for (std::size_t i = 0; i < indexCount; i += 3) std::swap(mesh.indices[i+1], mesh.indices[i+2]);
+                if(p.targets_count){Require(!normals.empty(),"Morph mesh needs exported normals.");mesh.morphNode=boneIndices.at(attachment);for(cgltf_size m=0;m<p.targets_count;++m){cgltf_primitive target{};target.attributes=p.targets[m].attributes;target.attributes_count=p.targets[m].attributes_count;auto deltas=Attribute(target,cgltf_attribute_type_position,cgltf_type_vec3,count);auto normalDeltas=Attribute(target,cgltf_attribute_type_normal,cgltf_type_vec3,count);AssetMorph morph;morph.name=attachment->mesh->target_names_count>m&&attachment->mesh->target_names[m]?attachment->mesh->target_names[m]:"Morph_"+std::to_string(m);if(attachment->weights_count>m)morph.weight=attachment->weights[m];else if(attachment->mesh->weights_count>m)morph.weight=attachment->mesh->weights[m];for(size_t v=0;v<count;++v){auto position=deltas.empty()?XMVectorZero():XMVectorSet(deltas[v*3],deltas[v*3+1],deltas[v*3+2],0);auto n=normalDeltas.empty()?XMVectorZero():XMVectorSet(normalDeltas[v*3],normalDeltas[v*3+1],normalDeltas[v*3+2],0);morph.positions.push_back(Store(XMVector3TransformNormal(position,transform)));morph.normals.push_back(Store(XMVector3TransformNormal(n,normalMatrix)));}mesh.morphs.push_back(std::move(morph));}}
+                outputBytes += mesh.vertices.size()*64 + mesh.indices.size()*4 + name.size() + 64;
+                Require(outputBytes <= 64*1024*1024 && asset.meshes.size() < 10000, "Converted model exceeds E999 limits.");
+                AssetObject object; object.name = name;
+                object.mesh = static_cast<std::uint32_t>(asset.meshes.size()); object.material = material;
+                asset.meshes.push_back(std::move(mesh)); asset.objects.push_back(std::move(object));
+            }
+        };
+        void WriteOutput(const fs::path& output, const Importer& importer)
+        {
+            const auto parent = output.parent_path();
+            const auto textures = parent / fs::u8path(importer.textureFolder);
+            Require(!fs::exists(output) && !fs::exists(textures), "Output model or texture folder already exists; choose a new output name.");
+            fs::create_directories(parent);
+            std::random_device random;
+            fs::path stage;
+            for (int i = 0; i < 32; ++i)
+            {
+                stage = parent / (".e999-stage-" + std::to_string(random()));
+                if (fs::create_directory(stage)) break;
+                stage.clear();
+            }
+            Require(!stage.empty(), "Cannot create staging folder.");
+            const auto stagedTextures = stage / "textures";
+            std::vector<fs::path> stagedFiles;
+            bool movedTextures = false;
+            const auto cleanup = [&]
+            {
+                std::error_code ignored;
+                for (const auto& path : stagedFiles) fs::remove(path, ignored);
+                fs::remove(stagedTextures, ignored); fs::remove(stage, ignored);
+            };
+            try
+            {
+                const auto stagedModel = stage / "model.E999";
+                stagedFiles.push_back(stagedModel);
+                E999File::Save(stagedModel, importer.asset);
+                if (!importer.images.empty())
+                {
+                    fs::create_directory(stagedTextures);
+                    for (const auto& image : importer.images)
+                    {
+                        const auto target = stagedTextures / image.name;
+                        stagedFiles.push_back(target); SavePng(target, image.image);
+                    }
+                    fs::rename(stagedTextures, textures); movedTextures = true;
+                }
+                fs::rename(stagedModel, output);
+                cleanup();
+            }
+            catch (...)
+            {
+                if (movedTextures)
+                {
+                    std::error_code ignored;
+                    fs::rename(textures, stagedTextures, ignored);
+                }
+                cleanup(); throw;
+            }
+        }
+    }
+    ConversionResult ConvertGlb(const std::filesystem::path& input, const std::filesystem::path& outputPath)
+    {
+        auto bytes = Read(input);
+        Require(U32(bytes.data()) == 0x46546c67 && U32(bytes.data()+4) == 2 && U32(bytes.data()+8) == bytes.size(), "Invalid GLB 2.0 header/length.");
+        const auto output = fs::absolute(outputPath).lexically_normal();
+        auto extension = output.extension().wstring();
+        std::transform(extension.begin(), extension.end(), extension.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towupper(c)); });
+        Require(extension == L".E999", "Output extension must be .E999.");
+        cgltf_options options{}; options.type = cgltf_file_type_glb;
+        cgltf_data* raw = nullptr;
+        const auto parsed = cgltf_parse(&options, bytes.data(), bytes.size(), &raw);
+        Require(parsed == cgltf_result_success, "Cannot parse GLB (cgltf error " + std::to_string(parsed) + ").");
+        std::unique_ptr<cgltf_data, decltype(&cgltf_free)> data(raw, cgltf_free);
+        Require(data->buffers_count == 1 && !data->buffers[0].uri && data->bin, "Use a self-contained GLB with one embedded buffer.");
+        Require(data->buffers[0].size <= data->bin_size, "Truncated GLB binary chunk.");
+        data->buffers[0].data = const_cast<void*>(data->bin);
+        Require(data->skins_count<=1,"Import one skeleton per GLB.");
+        Require(data->nodes_count <= 10000 && data->accessors_count <= 100000, "GLB scene is too large.");
+        for (cgltf_size i = 0; i < data->extensions_required_count; ++i)
+            Require(std::strcmp(data->extensions_required[i], "KHR_materials_ior") == 0,
+                std::string("Unsupported required extension: ") + data->extensions_required[i]);
+        for (cgltf_size i = 0; i < data->buffer_views_count; ++i)
+            Require(!data->buffer_views[i].has_meshopt_compression, "Meshopt compression is unsupported.");
+        Require(cgltf_validate(data.get()) == cgltf_result_success, "GLB structure/accessor validation failed.");
+        Importer importer;
+        bool animated=data->skins_count||data->animations_count;for(cgltf_size i=0;i<data->meshes_count;++i)for(cgltf_size j=0;j<data->meshes[i].primitives_count;++j)animated=animated||data->meshes[i].primitives[j].targets_count>0;if(animated){Require(data->nodes_count<=128,"Skeleton asset supports at most 128 nodes including helpers.");std::set<const cgltf_node*> visiting;std::function<void(const cgltf_node*)> bone=[&](const cgltf_node* node){if(importer.boneIndices.count(node))return;Require(visiting.insert(node).second,"Cyclic rig hierarchy.");if(node->parent)bone(node->parent);AssetBone b;b.name=node->name?node->name:"Bone";b.parent=node->parent?int(importer.boneIndices.at(node->parent)):-1;float values[16];cgltf_node_transform_local(node,values);XMFLOAT4X4 source;std::memcpy(&source,values,64);auto h=XMMatrixScaling(1,1,-1);XMVECTOR scale,rotation,position;Require(XMMatrixDecompose(&scale,&rotation,&position,h*XMLoadFloat4x4(&source)*h),"Bone matrix cannot be decomposed.");b.position=Store(position);b.scale=Store(scale);XMFLOAT4 q;XMStoreFloat4(&q,rotation);b.rotation={q.x,q.y,q.z,q.w};float worldValues[16];cgltf_node_transform_world(node,worldValues);XMFLOAT4X4 world,identity;std::memcpy(&world,worldValues,64);XMStoreFloat4x4(&identity,XMMatrixInverse(nullptr,h*XMLoadFloat4x4(&world)*h));std::memcpy(b.inverseBind.data(),&identity,64);importer.boneIndices[node]=unsigned(importer.asset.bones.size());importer.asset.bones.push_back(b);visiting.erase(node);};for(cgltf_size i=0;i<data->nodes_count;++i)bone(&data->nodes[i]);if(data->skins_count){auto& skin=data->skins[0];for(cgltf_size j=0;j<skin.joints_count;++j){float values[16];if(skin.inverse_bind_matrices){Require(cgltf_accessor_read_float(skin.inverse_bind_matrices,j,values,16),"Cannot read inverse bind matrix.");}else {XMFLOAT4X4 identity;XMStoreFloat4x4(&identity,XMMatrixIdentity());std::memcpy(values,&identity,64);}XMFLOAT4X4 source,target;std::memcpy(&source,values,64);auto h=XMMatrixScaling(1,1,-1);XMStoreFloat4x4(&target,h*XMLoadFloat4x4(&source)*h);std::memcpy(importer.asset.bones[importer.boneIndices.at(skin.joints[j])].inverseBind.data(),&target,64);}}
+        for(cgltf_size i=0;i<data->animations_count;++i){const auto& source=data->animations[i];AssetClip clip;clip.name=source.name?source.name:"Clip_"+std::to_string(i);for(cgltf_size j=0;j<source.channels_count;++j){const auto& channel=source.channels[j];const auto& sampler=*channel.sampler;Require(sampler.interpolation!=cgltf_interpolation_type_cubic_spline,"Export LINEAR or STEP animation (bake cubic curves).");AssetTrack track;track.bone=importer.boneIndices.at(channel.target_node);track.channel=channel.target_path==cgltf_animation_path_type_translation?0:channel.target_path==cgltf_animation_path_type_rotation?1:channel.target_path==cgltf_animation_path_type_scale?2:3;track.step=sampler.interpolation==cgltf_interpolation_type_step;Require(track.channel!=3||(channel.target_node->mesh&&channel.target_node->mesh->primitives_count),"Morph animation requires a mesh node.");unsigned components=track.channel==3?unsigned(channel.target_node->mesh->primitives[0].targets_count):1;Require(components>0&&components<=MaxMorphTargets&&sampler.input->count*components==sampler.output->count&&sampler.input->count<=10000,"Invalid animation sampler.");for(cgltf_size k=0;k<sampler.input->count;++k){AssetKey key;Require(cgltf_accessor_read_float(sampler.input,k,&key.time,1),"Cannot decode key time.");if(track.channel==3){for(unsigned m=0;m<components;++m)Require(cgltf_accessor_read_float(sampler.output,k*components+m,&key.value[m],1),"Cannot decode morph weight.");}else Require(cgltf_accessor_read_float(sampler.output,k,key.value.data(),track.channel==1?4:3),"Cannot decode animation key.");if(track.channel==0)key.value[2]*=-1;else if(track.channel==1){key.value[0]*=-1;key.value[1]*=-1;}clip.duration=std::max(clip.duration,key.time);track.keys.push_back(key);}clip.tracks.push_back(std::move(track));}clip.duration=std::max(clip.duration,1.f/60);importer.asset.clips.push_back(std::move(clip));}}
+        else Require(data->animations_count==0,"Animation-only GLB requires an embedded skin/model.");
+        importer.textureFolder = output.stem().u8string() + "_textures";
+        std::set<const cgltf_node*> seen;
+        std::function<void(const cgltf_node*, const XMMATRIX&, unsigned)> visit;
+        visit = [&](const cgltf_node* node, const XMMATRIX& parent, unsigned depth)
+        {
+            Require(depth < 256 && seen.insert(node).second, "Cyclic, repeated or excessively deep scene node.");
+            Require(!node->has_mesh_gpu_instancing && node->extensions_count == 0, "Unsupported node extension.");
+            float values[16]; cgltf_node_transform_local(node, values);
+            for (float value : values) Require(std::isfinite(value), "Invalid transform value.");
+            Require(values[3] == 0 && values[7] == 0 && values[11] == 0 && values[15] == 1, "Node matrix must be affine.");
+            XMFLOAT4X4 local; std::memcpy(&local, values, sizeof(local));
+            const auto world = XMLoadFloat4x4(&local) * parent;
+            if (node->camera || node->light) importer.result.warnings.push_back("Camera/light omitted; only model geometry is converted.");
+            if (node->mesh)
+                for (cgltf_size i = 0; i < node->mesh->primitives_count; ++i)
+                    importer.Primitive(node->mesh->primitives[i], world,
+                        std::string(node->name ? node->name : "Object") + "_" + std::to_string(i),node->skin,node);
+            for (cgltf_size i = 0; i < node->children_count; ++i) visit(node->children[i], world, depth+1);
+        };
+        const auto* scene = data->scene ? data->scene : (data->scenes_count ? &data->scenes[0] : nullptr);
+        if (scene)
+            for (cgltf_size i = 0; i < scene->nodes_count; ++i) visit(scene->nodes[i], XMMatrixIdentity(), 0);
+        else
+            for (cgltf_size i = 0; i < data->nodes_count; ++i)
+                if (!data->nodes[i].parent) visit(&data->nodes[i], XMMatrixIdentity(), 0);
+        Require(!importer.asset.objects.empty(), "Selected scene contains no mesh objects.");
+        E999File::Validate(importer.asset);
+        WriteOutput(output, importer);
+        importer.result.meshes = importer.asset.meshes.size();
+        importer.result.materials = importer.asset.materials.size();
+        importer.result.objects = importer.asset.objects.size();
+        auto& warnings = importer.result.warnings;
+        std::sort(warnings.begin(), warnings.end()); warnings.erase(std::unique(warnings.begin(), warnings.end()), warnings.end());
+        return importer.result;
+    }
+}
+

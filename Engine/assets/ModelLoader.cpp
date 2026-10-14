@@ -1,0 +1,101 @@
+#include "ModelLoader.h"
+#include "E999File.h"
+#include "HairCurves.h"
+#include "Engine/renderer/resources/Mesh.h"
+#include "Engine/renderer/resources/Texture.h"
+#include <algorithm>
+#include <map>
+#include <tuple>
+#include <utility>
+#include <cmath>
+
+namespace e999
+{
+    Scene ModelLoader::Load(const D3D12Device& device, D3D12CommandContext& context,
+        const std::filesystem::path& path)
+    {
+        const auto asset = E999File::Load(path);
+        auto skeleton=asset.bones.empty()?std::shared_ptr<SkeletonPose>{}:std::make_shared<SkeletonPose>(std::make_shared<ModelAsset>(asset));
+        const auto directory = std::filesystem::absolute(path).parent_path();
+        HairCurveData nativeCurves;const auto curveSource=HairCurveSidecar(path);
+        if(std::filesystem::is_regular_file(curveSource)){
+            if(asset.meshes.size()!=1||asset.materials.size()!=1||asset.materials[0].characterType!=3||!asset.bones.empty()||!asset.meshes[0].morphs.empty())throw std::runtime_error("Curve companion requires a single unskinned hair mesh.");
+            nativeCurves=ReadHairCurveData(curveSource);
+        }
+        std::vector<std::shared_ptr<const Mesh>> meshes;
+        for (const auto& source : asset.meshes)
+        {
+            std::vector<MeshVertex> vertices;
+            vertices.reserve(source.vertices.size());
+            for (const auto& input : source.vertices)
+            {
+                MeshVertex vertex{};
+                std::copy(input.position.begin(), input.position.end(), vertex.position);
+                std::copy(input.normal.begin(), input.normal.end(), vertex.normal);
+                std::copy(input.color.begin(), input.color.end(), vertex.color);
+                std::copy(input.uv.begin(), input.uv.end(), vertex.uv);std::copy(input.joints.begin(),input.joints.end(),vertex.joints);std::copy(input.weights.begin(),input.weights.end(),vertex.weights);
+                vertices.push_back(vertex);
+            }
+            auto mesh=std::make_shared<Mesh>(device,context,vertices,source.indices);if(skeleton){auto bounds=vertices;for(size_t i=0;i<bounds.size();++i){auto position=SkinPosition(source.vertices[i],*skeleton);std::copy(position.begin(),position.end(),bounds[i].position);}mesh->SetBounds(bounds);}if(!source.morphs.empty()){std::vector<MorphVertex> morphVertices(vertices.size());for(size_t i=0;i<vertices.size();++i)for(size_t j=0;j<source.morphs.size();++j){std::copy(source.morphs[j].positions[i].begin(),source.morphs[j].positions[i].end(),morphVertices[i].position[j]);std::copy(source.morphs[j].normals[i].begin(),source.morphs[j].normals[i].end(),morphVertices[i].normal[j]);}mesh->SetMorphs(device,context,morphVertices);}
+            if(!nativeCurves.endpoints.empty()){
+                std::vector<MeshVertex> endpoints(nativeCurves.endpoints.size());
+                for(std::size_t segment=0;segment<endpoints.size()/2;++segment){const auto& a=nativeCurves.endpoints[segment*2];const auto& b=nativeCurves.endpoints[segment*2+1];float length=0;for(unsigned axis=0;axis<3;++axis)length+=(b.position[axis]-a.position[axis])*(b.position[axis]-a.position[axis]);length=std::sqrt(length);
+                    for(unsigned end=0;end<2;++end){auto& endpoint=endpoints[segment*2+end];const auto& original=nativeCurves.endpoints[segment*2+end];std::copy(original.position.begin(),original.position.end(),endpoint.position);for(unsigned axis=0;axis<3;++axis)endpoint.normal[axis]=(b.position[axis]-a.position[axis])/length;endpoint.color[0]=endpoint.color[1]=endpoint.color[2]=endpoint.color[3]=1;endpoint.uv[0]=float(end);endpoint.uv[1]=original.radius;}
+                }
+                mesh->SetNativeCurveVertices(device,context,endpoints);
+            }
+            meshes.push_back(mesh);
+        }
+        using TextureKey = std::tuple<std::string, TextureColorSpace, float>;
+        std::map<TextureKey, std::shared_ptr<const Texture>> textures;
+        const auto loadTexture = [&](const std::string& relativePath, TextureColorSpace space, float cutoff = 0.0f)
+            -> std::shared_ptr<const Texture>
+        {
+            if (relativePath.empty()) return {};
+            const TextureKey key{ relativePath, space, cutoff };
+            const auto found = textures.find(key);
+            if (found != textures.end()) return found->second;
+            auto texture = Texture::LoadFromFile(device, context,
+                directory / std::filesystem::u8path(relativePath), space, cutoff);
+            textures.emplace(key, texture);
+            return texture;
+        };
+        std::vector<Material> materials;
+        for (const auto& source : asset.materials)
+        {
+            Material material;material.name=source.name;material.characterType=source.characterType;material.scatter=source.scatter;material.wetness=source.wetness;material.anisotropy=source.anisotropy;
+            if(source.characterType==1){material.subsurfaceStrength=source.scatter;material.subsurfaceColor={1,.45f,.3f};}
+            material.baseColor = { source.baseColor[0], source.baseColor[1], source.baseColor[2], source.baseColor[3] };
+            material.uvScale = { source.uvScale[0], source.uvScale[1] };
+            material.roughness = source.roughness;
+            material.metallic = source.metallic;
+            material.normalStrength = source.normalStrength;
+            material.alphaCutoff = source.alphaCutoff;
+            material.alphaMasked = source.alphaMasked;
+            material.doubleSided = source.doubleSided;
+            material.glass = source.glass;
+            material.indexOfRefraction = source.indexOfRefraction;
+            material.transmission = source.transmission;
+            material.thickness = source.thickness;
+            material.albedoTexture = loadTexture(source.albedoTexture, TextureColorSpace::SRGB,
+                source.alphaMasked ? source.alphaCutoff : 0.0f);
+            material.normalTexture = loadTexture(source.normalTexture, TextureColorSpace::Linear);
+            material.roughnessTexture = loadTexture(source.roughnessTexture, TextureColorSpace::Linear);
+            material.metallicTexture = loadTexture(source.metallicTexture, TextureColorSpace::Linear);
+            materials.push_back(std::move(material));
+        }
+        Scene scene;
+        for (const auto& source : asset.objects)
+        {
+            SceneObject object;object.skeleton=skeleton;
+            object.mesh = meshes.at(source.mesh);auto& meshSource=asset.meshes.at(source.mesh);object.morphNode=meshSource.morphNode;for(size_t i=0;i<meshSource.morphs.size();++i){object.morphNames[i]=meshSource.morphs[i].name;object.morphDefaults[i]=meshSource.morphs[i].weight;}
+            object.material = materials.at(source.material);
+            object.transform.position = { source.position[0], source.position[1], source.position[2] };
+            object.transform.rotation = { source.rotation[0], source.rotation[1], source.rotation[2] };
+            object.transform.scale = { source.scale[0], source.scale[1], source.scale[2] };
+            object.castsShadow = source.castsShadow;
+            scene.Add(std::move(object));
+        }
+        return scene;
+    }
+}

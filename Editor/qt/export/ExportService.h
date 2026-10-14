@@ -1,0 +1,11 @@
+#pragma once
+#include "Tools/packaging/GamePackage.h"
+namespace e999 {
+struct ExportReport { std::size_t files=0;std::uint64_t bytes=0; };
+class ExportService {
+public:
+ static ExportReport Game(const std::filesystem::path& runtime,const std::filesystem::path& project,const std::filesystem::path& output,const package::Progress& progress={});
+ static ExportReport EditorKit(const std::filesystem::path& runtime,const std::filesystem::path& output,const package::Progress& progress={});
+ static ExportReport EditorZip(const std::filesystem::path& runtime,const std::filesystem::path& output,const package::Progress& progress={});
+};
+}

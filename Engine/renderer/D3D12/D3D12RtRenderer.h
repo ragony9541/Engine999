@@ -1,0 +1,171 @@
+#pragma once
+#include <stdexcept>
+#include <cmath>
+#include "D3D12RaytracingScene.h"
+#include <DirectXMath.h>
+#include <array>
+#include <vector>
+
+namespace e999 {
+class D3D12Nrd;
+class D3D12Nrc;
+class D3D12Ser;
+class D3D12RtRenderer {
+public:
+    explicit D3D12RtRenderer(const D3D12Device& device,bool omm=false,UINT ommLevel=6);
+    bool OmmEnabled()const{return m_Omm;}UINT OmmLevel()const{return m_OmmLevel;}
+    UINT OpacityMicromaps()const{return m_Acceleration.OpacityMicromaps();}
+    bool NeedsPrepare(const Scene& scene)const{return !m_Acceleration.CanUpdate(scene,true,m_MegaGeometry,m_Omm,m_OmmLevel,m_NativeHair);}
+    UINT PtMotionHistoryFrames()const{return m_PtMotionRing-1;}
+    ID3D12Resource* PtRcMotionBuffer()const{return m_PtRcPrevious.Get();}
+    ~D3D12RtRenderer();
+    void SetNrdEnabled(D3D12CommandContext&,bool enabled);
+    void SetNrcEnabled(D3D12CommandContext&,bool enabled,float bounds=1024.f,float threshold=.1f,unsigned iterations=4,float learningRate=.01f);
+    void Submitted(ID3D12CommandQueue*);
+    UINT64 NrcFrames()const;
+    ID3D12Resource* NrcCounters()const;
+    ID3D12Resource* NrcQueryPaths()const;
+    void SetSerEnabled(D3D12CommandContext&,bool);
+    UINT64 SerDispatches()const;
+    void SetSharcEnabled(D3D12CommandContext&,bool enabled,float sceneScale=64.f);
+    bool SharcEnabled()const{return m_Sharc;}
+    UINT64 SharcDispatchCount()const{return m_SharcDispatches;}
+    UINT64 SharcResetCount()const{return m_SharcResets;}
+    ID3D12Resource* RadianceImage()const{return m_Radiance.Get();} // Diagnostic readback; caller must drain.
+    ID3D12Resource* MotionImage()const{return m_Motion.Get();} // Diagnostic readback; caller must drain.
+    ID3D12Resource* ResolvedImage()const{return m_Upscaled.Get();} // Diagnostic readback; caller must drain.
+    ID3D12Resource* SharcStatsBuffer()const{return m_SharcBuffers[4].Get();} // Drain before diagnostic readback.
+    UINT64 NrdDispatchCount()const;
+    // All replacement operations require the calling context to drain first.
+    void Prepare(const D3D12Device& device,D3D12CommandContext& context,const Scene& scene);
+    void Resize(UINT width,UINT height);
+    void Record(ID3D12GraphicsCommandList* list,ID3D12Resource* back,const Scene& scene,
+        const DirectX::XMFLOAT4X4& vp,const DirectX::XMFLOAT3& eye,UINT slot);
+    const Scene* Source() const { return m_Source; }
+    UINT64 GetDispatchCount() const { return m_DispatchCount; }
+    UINT GetInstanceCount() const { return m_Acceleration.GetInstanceCount(); }
+    double GetGpuMilliseconds() const { return m_GpuMilliseconds; }
+    void Complete(UINT slot);
+    void SetAccumulationEnabled(bool enabled) { if(m_Accumulate!=enabled) { m_Accumulate=enabled; m_HasHistory=false; } }
+    void SetExposureEV(float ev);
+    void AdvanceWind(float seconds);
+    void SetWindEnabled(bool enabled){if(m_WindEnabled!=enabled){m_WindEnabled=enabled;m_HasHistory=false;}}
+    void SetBloom(bool enabled,float strength);
+    void SetFog(bool enabled,float density,float start);
+    void SetReStirEnabled(const D3D12Device&,D3D12CommandContext&,bool enabled);
+    void SetAdvancedGlass(bool enabled,float dispersion);
+    void SetAdvancedVolume(bool enabled,float heightFalloff,float noiseAmount,float anisotropy,unsigned bounces);
+    void SetDepthOfField(bool enabled,float focusDistance,float lensRadius);
+    void SetMotionBlur(D3D12CommandContext&,bool enabled,float shutterFraction);
+    void SetMegaGeometryEnabled(D3D12CommandContext&,bool);
+    UINT MegaGeometryClusters()const{return m_Acceleration.MegaGeometryClusters();}
+    void SetReStirPtEnabled(D3D12CommandContext&,bool);
+    UINT64 ReStirPtDispatchCount()const{return m_PtDispatches;}
+    ID3D12Resource* PtReservoirBuffer()const{return m_PtReservoirs.Get();}
+    UINT PtReservoirSide()const{return UINT((m_Serial-1)%2);}
+    void SetReGirEnabled(D3D12CommandContext&,bool);
+    UINT64 ReGirDispatchCount()const{return m_ReGirDispatches;}
+    ID3D12Resource* ReGirBuffer()const{return m_ReGirRis.Get();}
+    void SetReStirGiEnabled(D3D12CommandContext&,bool enabled);
+    ID3D12Resource* GiReservoirBuffer()const{return m_GiReservoirs.Get();} // Optional diagnostic readback; caller must drain.
+    UINT GiReservoirSide()const{return UINT((m_Serial-1)%2);}
+    bool ReStirGiEnabled()const{return m_ReStirGi;}
+    bool ReStirEnabled()const{return m_ReStir;}
+    std::array<DirectX::XMFLOAT4,4> ProbeHistorySurface(D3D12CommandContext&); // Synchronous diagnostic of actual current/previous shading.
+    void SetGiPtTemporalEnabled(bool enabled){if(m_GiPtTemporal!=enabled){m_GiPtTemporal=enabled;m_HasHistory=false;m_Samples=0;}}
+    void SetNativeHairEnabled(D3D12CommandContext&,bool);
+    void SetNtcEnabled(D3D12CommandContext&,bool);
+    UINT NtcTextures()const{return m_NtcTextures;}
+    UINT64 NtcFrames()const{return m_NtcFrames;}
+    std::array<UINT,4> ReadNtcStats(D3D12CommandContext&);
+    void EnableNtcDiagnostics(bool enabled){m_NtcDiagnostics=enabled;}
+    void SetHairReconstruction(D3D12CommandContext&,bool);
+    UINT64 HairResolveDispatches()const{return m_HairResolveDispatches;}
+    bool HairReconstructionActive()const{return m_NativeHair&&m_HairReconstruction;}
+    UINT NativeHairSegments()const{return m_Acceleration.NativeCurveSegments();}
+    void SetCharacterEnabled(bool enabled){if(m_Character!=enabled){m_Character=enabled;m_HasHistory=false;m_Samples=0;}}
+    void SetSkinRandomWalk(bool enabled,float meanFreePath=.003f,float anisotropy=0,unsigned steps=128){
+        if(enabled&&m_ReStirPt)throw std::invalid_argument("Skin random walk requires ReSTIR PT disabled.");
+        if(!std::isfinite(meanFreePath)||meanFreePath<.0001f||meanFreePath>1||!std::isfinite(anisotropy)||anisotropy<-.9f||anisotropy>.9f||steps<16||steps>256)throw std::invalid_argument("Invalid skin random walk settings");
+        if(m_SkinRandomWalk!=enabled||m_SkinMeanFreePath!=meanFreePath||m_SkinAnisotropy!=anisotropy||m_SkinSteps!=steps){m_SkinRandomWalk=enabled;m_SkinMeanFreePath=meanFreePath;m_SkinAnisotropy=anisotropy;m_SkinSteps=steps;m_HasHistory=false;m_Samples=0;}
+    }
+    void SetCtfEnabled(bool enabled){if(m_Ctf!=enabled){m_Ctf=enabled;m_HasHistory=false;m_Samples=0;}}
+    void SetTextureFilter(unsigned filter){if(filter>3)throw std::invalid_argument("RT texture filter must be 0..3.");if(m_TextureFilter!=filter){m_TextureFilter=filter;m_HasHistory=false;m_Samples=0;}}
+    void SetGiMotionSpatialEnabled(bool enabled){if(m_GiMotionSpatial!=enabled){m_GiMotionSpatial=enabled;m_HasHistory=false;m_Samples=0;}}
+    UINT64 GiMotionSpatialDispatchCount()const{return m_GiSpatialDispatches;}
+    void SetPathOptions(bool diffuseGi,unsigned bounces,bool denoise=true);
+    void SetDlssOptions(const D3D12Device&,D3D12CommandContext&,unsigned quality,unsigned model,unsigned multiplier,bool reconstruction=false);
+    void TagGeneration(ID3D12GraphicsCommandList*,ID3D12Resource*,bool preserveAspect);
+    D3D12Dlss* Dlss()const{return m_Dlss;}UINT InputWidth()const{return m_InputWidth;}UINT InputHeight()const{return m_InputHeight;}unsigned DlssQuality()const{return m_ActiveQuality;}
+private:
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_PtMotionPaths,m_PtRcPrevious;
+    UINT m_PtMotionRing=2;
+    bool m_Omm=false;UINT m_OmmLevel=6;
+    std::unique_ptr<D3D12Ser> m_Ser;
+    Microsoft::WRL::ComPtr<ID3DBlob> m_RootBlob;
+    std::unique_ptr<D3D12Nrc> m_Nrc;
+    std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>,3> m_NrcStates;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_NrcFrames;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_NrcFactors;
+    float m_NrcBounds=1024.f,m_NrcThreshold=.1f,m_NrcLearningRate=.01f;unsigned m_NrcIterations=4;
+    UINT m_LastRecordedSlot=0;
+    bool m_NativeHair=false;
+    bool m_NtcEnabled=false,m_NtcDiagnostics=false;UINT m_NtcTextures=0;UINT64 m_NtcFrames=0;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_NtcStats,m_NtcStatsZero;
+    bool m_SkinRandomWalk=false;float m_SkinMeanFreePath=.003f,m_SkinAnisotropy=0;unsigned m_SkinSteps=128;
+    bool m_Character=true,m_Ctf=false;unsigned m_TextureFilter=0;
+    bool m_GiPtTemporal=true,m_GiMotionSpatial=true;UINT64 m_GiSpatialDispatches=0;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> m_GiSpatialState;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_GiWeights;
+    bool m_Sharc=false;float m_SharcScale=64.f;
+    static constexpr UINT SharcCapacity=262144;
+    UINT64 m_SharcDispatches=0,m_SharcResets=0;
+    std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>,4> m_SharcStates;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,5> m_SharcBuffers;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_SharcFrames;
+    Microsoft::WRL::ComPtr<ID3D12Device> m_Device;
+    Microsoft::WRL::ComPtr<ID3D12RootSignature> m_Root;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> m_State,m_NtcState,m_ToneState,m_DenoiseState,m_BloomState,m_NrdCompositeState,m_ReGirState,m_MotionBlurState;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_MotionBlurImage;
+    bool m_AdvancedGlass=false;float m_GlassDispersion=0;
+    bool m_AdvancedVolume=false;float m_VolumeHeightFalloff=.1f,m_VolumeNoise=.4f,m_VolumeAnisotropy=.3f;unsigned m_VolumeBounces=3;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_VolumeHistory;
+    bool m_Dof=false,m_MotionBlur=false;float m_FocusDistance=6,m_LensRadius=.03f,m_ShutterFraction=.5f;
+    std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>,4> m_PtStates;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_PtReservoirs;bool m_ReStirPt=false,m_MegaGeometry=false;UINT64 m_PtDispatches=0;
+    std::unique_ptr<D3D12Nrd> m_Nrd;bool m_UseNrd=false;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,6> m_NrdTextures;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,6> m_BloomLevels;bool m_Bloom=false;float m_BloomStrength=.09f;
+    bool m_Fog=false;float m_FogDensity=.0008f,m_FogStart=6.f;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_Radiance,m_Depth,m_Motion,m_Upscaled,m_NormalId,m_Filtered;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> m_HairResolveState;
+    bool m_HairReconstruction=false;UINT64 m_HairResolveDispatches=0;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,4> m_RrGuides;bool m_RrRead=false,m_Reconstruction=false;
+    D3D12Dlss* m_Dlss=nullptr;UINT m_InputWidth=0,m_InputHeight=0;unsigned m_Quality=0,m_Model=0,m_Multiplier=1,m_ActiveQuality=0;
+    DirectX::XMFLOAT3 m_PreviousEye{};bool m_GuideRead=false,m_FilterRead=false;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_Heap;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_Output,m_History,m_EmissiveObjects,m_MeshStrides;UINT m_EmissiveCount=0,m_EmissiveTriangleCount=0;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_DiReservoirs,m_DiSurfaces,m_DiNeighbors,m_EmissiveTriangles;bool m_ReStir=false,m_ReStirGi=false;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_GiReservoirs,m_ReGirRis;bool m_ReGir=false;UINT64 m_ReGirDispatches=0;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_Objects;std::vector<unsigned char> m_ObjectData;std::vector<DirectX::XMFLOAT4X4> m_PreviousTransforms;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_Frames,m_Times;
+    // Per frame slot: up to RT_MAX_LIGHTS current / previous local lights (root SRVs 24/25).
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_LightBuffers,m_PreviousLightBuffers;
+    std::array<bool,2> m_Pending{};
+    Microsoft::WRL::ComPtr<ID3D12QueryHeap> m_Queries;
+    D3D12RaytracingScene m_Acceleration;
+    const Scene* m_Source=nullptr;
+    UINT m_Width=0,m_Height=0,m_Stride=0,m_Samples=0;
+    UINT64 m_Serial=0,m_DispatchCount=0,m_Frequency=0;
+    double m_GpuMilliseconds=0;
+    DirectX::XMFLOAT4X4 m_LastVp{};
+    std::vector<DirectX::XMFLOAT4> m_LastLights; // four float4 per light, as uploaded
+    bool m_HasHistory=false;
+    bool m_Accumulate=true;
+    bool m_WindEnabled=true;float m_WindTime=0;float m_ExposureEV=0;bool m_DiffuseGi=true,m_Denoise=true;unsigned m_Bounces=3;
+};
+}
+
+
+
+

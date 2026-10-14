@@ -1,0 +1,1 @@
+64x64 Engine999 gradient/checker fixture, the same source pixels as NtcGradient.md. Trained with pinned RTXNTC0.10.0 beta,2000steps,seed42 and an explicit isSRGB:true single Albedo RGB channel group. This tiny correctness fixture is not a compression benchmark. Metadata reports7mips/GenericInt8 weights; source alpha is retained by the RT material path.

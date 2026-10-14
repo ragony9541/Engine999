@@ -1,0 +1,73 @@
+// RT local-light capacity: up to RT_MAX_LIGHTS lights in structured buffers.
+// 1) Unbiasedness: 4 lights (exact loop) vs the same 4 + 1000 out-of-range lights
+//    (RIS path) must converge to the same accumulated radiance.
+// 2) 1024 active lights render finite results with and without ReSTIR DI.
+// 3) Scene rejects light 1025; raster keeps the 8 most important for a viewpoint.
+#include "Engine/renderer/D3D12/D3D12RtRenderer.h"
+#include "Engine/renderer/D3D12/D3D12CommandContext.h"
+#include "Engine/renderer/resources/CubeMesh.h"
+#include "Engine/world/Scene.h"
+#include <DirectXPackedVector.h>
+#include <d3d12sdklayers.h>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <cmath>
+using namespace e999;
+using Microsoft::WRL::ComPtr;
+using namespace DirectX;
+static void Check(HRESULT hr){if(FAILED(hr))throw std::runtime_error("Many-light test D3D12 operation failed");}
+static void Need(bool ok,const std::string& message){if(!ok)throw std::runtime_error(message);}
+static double Energy(D3D12Device& device,D3D12CommandContext& context,D3D12RtRenderer& renderer){
+    context.WaitForGpu();auto* image=renderer.RadianceImage();auto desc=image->GetDesc();D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};UINT64 bytes=0;
+    device.GetDevice()->GetCopyableFootprints(&desc,0,1,0,&layout,nullptr,nullptr,&bytes);
+    D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_READBACK;D3D12_RESOURCE_DESC buffer{};buffer.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;buffer.Width=bytes;
+    buffer.Height=buffer.DepthOrArraySize=buffer.MipLevels=buffer.SampleDesc.Count=1;buffer.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> readback;Check(device.GetDevice()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&buffer,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&readback)));
+    context.ExecuteCompute([&](ID3D12GraphicsCommandList* list){D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition={image,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE};list->ResourceBarrier(1,&b);
+        D3D12_TEXTURE_COPY_LOCATION dst{};dst.pResource=readback.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;dst.PlacedFootprint=layout;
+        D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=image;src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
+        std::swap(b.Transition.StateBefore,b.Transition.StateAfter);list->ResourceBarrier(1,&b);});
+    void* mapped=nullptr;D3D12_RANGE read{0,SIZE_T(bytes)};Check(readback->Map(0,&read,&mapped));double sum=0;
+    for(UINT y=0;y<desc.Height;++y){auto* row=reinterpret_cast<const PackedVector::HALF*>(static_cast<const unsigned char*>(mapped)+layout.Offset+y*layout.Footprint.RowPitch);
+        for(UINT x=0;x<desc.Width;++x)for(UINT c=0;c<3;++c){float f=PackedVector::XMConvertHalfToFloat(row[x*4+c]);Need(std::isfinite(f)&&f>=0,"Nonfinite/negative radiance");sum+=f;}}
+    D3D12_RANGE none{0,0};readback->Unmap(0,&none);return sum/(double(desc.Width)*desc.Height*3);
+}
+int main(int argc,char** argv){try{
+    bool quick=false;for(int i=1;i<argc;++i)quick|=std::string(argv[i])=="--quick";std::cout.setf(std::ios::unitbuf);
+    ComPtr<ID3D12Debug> debug;Check(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)));debug->EnableDebugLayer();ComPtr<ID3D12Debug1> validation;Check(debug.As(&validation));validation->SetEnableGPUBasedValidation(quick?FALSE:TRUE);
+    D3D12Device device;if(device.GetRaytracingTier()<D3D12_RAYTRACING_TIER_1_1)return 77;ComPtr<ID3D12InfoQueue> messages;Check(device.GetDevice()->QueryInterface(IID_PPV_ARGS(&messages)));D3D12CommandContext context(device);
+    auto cube=std::make_shared<Mesh>(device,context,std::vector<MeshVertex>(CubeMesh::Vertices.begin(),CubeMesh::Vertices.end()),std::vector<std::uint16_t>(CubeMesh::Indices.begin(),CubeMesh::Indices.end()));
+    auto makeScene=[&](unsigned farLights){Scene s;SceneObject o;o.mesh=cube;o.material.baseColor={.7f,.6f,.5f,1};o.material.roughness=.5f;s.Add(o);
+        const XMFLOAT3 nearby[4]={{1.2f,1,-2},{-1.4f,.6f,-1.8f},{0,1.8f,-1.5f},{.8f,-1.2f,-2.2f}};
+        for(unsigned i=0;i<4;++i){Light l;l.position=nearby[i];l.range=12;l.intensity=6+3.f*i;l.color={1,.9f-.1f*i,.8f+.05f*i};s.AddLight(l);}
+        // Far lights: out of range of everything visible, so they add no energy.
+        for(unsigned i=0;i<farLights;++i){Light l;l.position={200.f+float(i%32)*3,200,200.f+float(i/32)*3};l.range=5;l.intensity=50;s.AddLight(l);}
+        return s;};
+    D3D12RtRenderer renderer(device);renderer.Resize(96,96);renderer.SetAccumulationEnabled(true);renderer.SetPathOptions(false,1,false);
+    XMFLOAT3 eye{0,0,-3.2f};XMFLOAT4X4 vp;XMStoreFloat4x4(&vp,XMMatrixLookAtLH(XMLoadFloat3(&eye),XMVectorSet(0,0,0,1),XMVectorSet(0,1,0,0))*XMMatrixPerspectiveFovLH(1,1,.1f,300));
+    D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC td{};td.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;td.Width=td.Height=96;td.DepthOrArraySize=td.MipLevels=td.SampleDesc.Count=1;td.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    ComPtr<ID3D12Resource> target;Check(device.GetDevice()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&td,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&target)));
+    // Average independent frames in double precision on the CPU. The renderer's FP16
+    // progressive history rounds tiny 1/N updates and biases sparse, high-variance input.
+    auto accumulate=[&](Scene& s,unsigned frames){context.WaitForGpu();renderer.SetAccumulationEnabled(false);renderer.Prepare(device,context,s);double sum=0;for(unsigned i=0;i<frames;++i){context.RenderRt(target.Get(),renderer,s,vp,eye,false);sum+=Energy(device,context,renderer);}return sum/frames;};
+    const unsigned frames=quick?512:1024;
+    Scene exact=makeScene(0);double reference=accumulate(exact,frames);
+    Scene sampled=makeScene(1000);Need(sampled.GetLights().size()==1004,"Scene did not keep 1004 lights");double stochastic=accumulate(sampled,frames);
+    const double error=std::abs(stochastic-reference)/std::max(reference,1e-6);
+    std::cout<<"Exact 4 lights="<<reference<<" RIS 1004 lights="<<stochastic<<" relative error="<<error<<'\n';
+    Need(reference>.001,"Reference scene is unlit");Need(error<.03,"RIS light sampling is biased against the exact loop");
+    // The renderer's own progressive accumulation must reach the same mean (FP32 history).
+    {context.WaitForGpu();renderer.SetAccumulationEnabled(true);renderer.Prepare(device,context,sampled);for(unsigned i=0;i<768;++i)context.RenderRt(target.Get(),renderer,sampled,vp,eye,false);
+     const double accumulated=Energy(device,context,renderer),drift=std::abs(accumulated-stochastic)/stochastic;
+     std::cout<<"Engine accumulation 768 frames="<<accumulated<<" relative to CPU mean="<<drift<<'\n';Need(drift<.01,"Progressive accumulation drifts from the sample mean");renderer.SetAccumulationEnabled(false);}
+    // 1024 active lights spread around the object; with and without ReSTIR DI.
+    Scene full;{SceneObject o;o.mesh=cube;o.material.baseColor={.7f,.7f,.7f,1};full.Add(o);for(unsigned i=0;i<1024;++i){float a=float(i)*2.39996323f,r=1.6f+float(i%7)*.15f;Light l;l.position={r*std::cos(a),-1.5f+3.f*float(i)/1024,-1.6f+r*std::sin(a)*.3f};l.range=6;l.intensity=.08f;l.color={.5f+.5f*std::sin(a),.7f,.5f+.5f*std::cos(a)};l.castsShadow=(i%3)==0;full.AddLight(l);}}
+    double plain=accumulate(full,64);renderer.SetReStirEnabled(device,context,true);double reused=accumulate(full,64);renderer.SetReStirEnabled(device,context,false);
+    std::cout<<"1024 lights energy direct="<<plain<<" ReSTIR DI="<<reused<<'\n';Need(plain>.001&&reused>.001,"1024-light scene rendered no light");
+    bool rejected=false;try{full.AddLight(Light{});}catch(const std::length_error&){rejected=true;}Need(rejected,"Light 1025 was accepted");
+    auto raster=SelectImportantLights(full.GetLights(),eye,Scene::MaxRasterLights);Need(raster.size()==Scene::MaxRasterLights,"Raster light selection size");
+    context.WaitForGpu();for(UINT64 i=0;i<messages->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T size=0;messages->GetMessage(i,nullptr,&size);std::vector<unsigned char> storage(size);auto* message=reinterpret_cast<D3D12_MESSAGE*>(storage.data());Check(messages->GetMessage(i,message,&size));if(message->Severity<=D3D12_MESSAGE_SEVERITY_ERROR)throw std::runtime_error(message->pDescription);}
+    std::cout<<"RT 1024-light buffers, unbiased RIS light loop, ReSTIR DI, light limit and raster top-8 "<<(quick?"debug layer":"GPU validation")<<" passed.\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

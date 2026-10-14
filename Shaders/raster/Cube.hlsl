@@ -1,0 +1,1191 @@
+cbuffer Transform : register(b0)
+{
+    row_major float4x4 worldViewProjection;
+    row_major float4x4 normalTransform;
+    row_major float4x4 worldLightViewProjection;
+    row_major float4x4 world;
+    float4 baseColor;
+    float4 textureSettings;
+    float4 materialSettings;
+    float4 cameraPosition;
+    float4 glassSettings;
+    row_major float4x4 sceneViewProjection;
+    float4 emissive;
+    row_major float4x4 previousWorldViewProjection;
+    float4 subsurface;
+    float4 wind;
+    float4 characterSettings,morphWeights[3],previousMorphWeights[3];float4 characterPadding[9];
+    row_major float4x4 bones[128],previousBones[128],boneNormals[128];
+};
+
+Texture2DArray<float> shadowMap : register(t0);
+SamplerComparisonState shadowSampler : register(s0);
+Texture2D<float4> albedoTexture : register(t1);
+Texture2D<float4> normalTexture : register(t2);
+Texture2D<float4> roughnessTexture : register(t3);
+Texture2D<float4> metallicTexture : register(t4);
+SamplerState albedoSampler : register(s1);
+TextureCube<float4> environmentMap : register(t5);
+TextureCube<float4> irradianceMap : register(t6);
+Texture2D<float4> brdfLut : register(t7);
+Texture2D<float4> sceneColor : register(t8);
+Texture2D<float> sceneDepth : register(t9);
+Texture2DArray<float> localShadowMap : register(t10);
+Texture2D<float4> halfFog : register(t11);
+Texture2D<float4> aoGeometry : register(t12);
+Texture2D<float> aoRaw : register(t13);
+Texture2D<float> aoFiltered : register(t14);
+SamplerState environmentSampler : register(s2);
+
+cbuffer SkyTransform : register(b1)
+{
+    row_major float4x4 inverseViewProjection;
+    float4 skyCameraPosition;
+};
+
+struct LocalLight
+{
+    float4 positionRange;
+    float4 colorIntensity;
+    float4 directionInner;
+    float4 outerType;
+};
+struct ProjectedDecal
+{
+    row_major float4x4 worldToDecal;
+    float4 color;
+    float4 settings;
+};
+
+cbuffer Lighting : register(b2)
+{
+    float4 lightCount;
+    LocalLight localLights[8];
+    row_major float4x4 localShadowMatrices[48];
+    row_major float4x4 cascadeMatrices[4];
+    float4 cascadeSplits;
+    float4 cascadeOptions;
+    float4 fogColorDensity;
+    float4 fogHeight;
+    float4 fogDistance;
+    row_major float4x4 frameViewProjection;
+    float4 probePosition;
+    float4 probeMinimum;
+    float4 probeMaximum;
+    float4 aoKernelOptions;
+    float4 aoKernel[64];
+    float4 decalCount;
+    ProjectedDecal decals[16];
+};
+
+float SampleLocalShadow(LocalLight light, float3 position, float3 normal, bool volume, bool softShadow)
+{
+    if (light.outerType.w < 0.5) return 1;
+    uint face = 0;
+    if (light.outerType.w > 1)
+    {
+        float3 delta = position - light.positionRange.xyz;
+        float3 a = abs(delta);
+        if (a.x >= a.y && a.x >= a.z) face = delta.x >= 0 ? 0 : 1;
+        else if (a.y >= a.z) face = delta.y >= 0 ? 2 : 3;
+        else face = delta.z >= 0 ? 4 : 5;
+    }
+    uint slice = (uint)light.outerType.z + face;
+    float4 projected = mul(float4(position + normal * 0.0025, 1), localShadowMatrices[slice]);
+    if (projected.w <= 0) return 1;
+    float3 ndc = projected.xyz / projected.w;
+    float2 uv = ndc.xy * float2(0.5,-0.5) + 0.5;
+    if (ndc.z <= 0 || ndc.z >= 1 || any(uv < 0) || any(uv > 1)) return 1;
+    if (volume) return localShadowMap.SampleCmpLevelZero(shadowSampler,float3(uv,slice),ndc.z);
+    uint width, height, layers;
+    localShadowMap.GetDimensions(width, height, layers);
+    // Small finite emitter approximation. Keep point-light face seams on the
+    // fixed filter; spotlights can search blockers within one projection.
+    float filterRadius = 1;
+    if (softShadow && aoKernelOptions.y >= 32 && light.outerType.y > 0.5 && light.outerType.w < 1.5)
+    {
+        float nearPlane = min(0.05, light.positionRange.w * 0.01);
+        float farPlane = light.positionRange.w;
+        float receiverDistance = nearPlane*farPlane / max(farPlane-ndc.z*(farPlane-nearPlane),0.00001);
+        float tanHalfAngle = sqrt(max(1-light.outerType.x*light.outerType.x,0.00001)) / max(light.outerType.x,0.01);
+        float emitterUv = 0.08 / (2*tanHalfAngle);
+        float searchRadius = clamp(emitterUv*(receiverDistance-nearPlane)/max(receiverDistance*nearPlane,0.00001),2.0/width,12.0/width);
+        float blockerSum = 0, blockerCount = 0;
+        [unroll] for (int by=-1; by<=1; ++by)
+        [unroll] for (int bx=-1; bx<=1; ++bx)
+        {
+            float2 q = clamp(uv+float2(bx,by)*searchRadius,0.5/float2(width,height),1-0.5/float2(width,height));
+            float depth = localShadowMap.Load(int4(int2(q*float2(width,height)),slice,0));
+            if (depth < ndc.z-0.00005)
+            {
+                blockerSum += nearPlane*farPlane / max(farPlane-depth*(farPlane-nearPlane),0.00001);
+                blockerCount += 1;
+            }
+        }
+        if (blockerCount > 0)
+        {
+            float blockerDistance = blockerSum/blockerCount;
+            float penumbraUv = emitterUv*(receiverDistance-blockerDistance)/max(blockerDistance*receiverDistance,0.00001);
+            filterRadius = clamp(penumbraUv*width*0.5,1,4);
+        }
+    }
+    float visibility = 0;
+    [unroll]
+    for (int y = -2; y <= 2; ++y)
+    {
+        [unroll]
+        for (int x = -2; x <= 2; ++x)
+        {
+            float2 sampleUv = clamp(uv + float2(x,y) * filterRadius / float2(width,height),
+                0.5 / float2(width,height), 1 - 0.5 / float2(width,height));
+            float weight = (3-abs(x))*(3-abs(y));
+            visibility += weight*localShadowMap.SampleCmpLevelZero(shadowSampler, float3(sampleUv,slice), ndc.z - 0.00005);
+        }
+    }
+    return visibility / 81;
+}
+
+float LocalShadowVisibility(LocalLight light, float3 position, float3 normal, bool softShadow)
+{
+    return SampleLocalShadow(light,position,normal,false,softShadow);
+}
+
+float3 EvaluateDirect(float3 color, float roughness, float metallic, float3 n, float3 v, float3 l, float dielectric)
+{
+    float3 halfVector = v + l;
+    float3 h = halfVector * rsqrt(max(dot(halfVector, halfVector), 0.00000001));
+    float ndl = saturate(dot(n,l)), ndv = saturate(dot(n,v));
+    float ndh = saturate(dot(n,h)), vdh = saturate(dot(v,h));
+    float alpha2 = roughness * roughness * roughness * roughness;
+    float denominator = ndh * ndh * (alpha2 - 1) + 1;
+    float distribution = alpha2 / max(3.14159265 * denominator * denominator, 0.00000001);
+    float visibility = 0.5 / max(ndl * sqrt(ndv*ndv*(1-alpha2)+alpha2)
+        + ndv * sqrt(ndl*ndl*(1-alpha2)+alpha2), 0.00001);
+    float3 f0 = lerp(dielectric.xxx, color, metallic);
+    float3 fresnel = f0 + (1-f0) * pow(1-vdh,5);
+    return ((1-fresnel)*(1-metallic)*color/3.14159265 + distribution*visibility*fresnel)*ndl;
+}
+
+float3 EvaluateCharacter(float3 color,float roughness,float metallic,float3 n,float3 v,float3 l,float dielectric,uint kind,float scatter)
+{
+ float3 lighting=EvaluateDirect(color,roughness,metallic,n,v,l,dielectric);
+ if(kind==1){float3 broad=EvaluateDirect(color,max(roughness,.5),0,n,v,l,dielectric);lighting=lerp(lighting,broad,.35);float ndl=dot(n,l);float wrapped=saturate((ndl+.3)/1.3)/1.3;lighting+=color*float3(1,.45,.3)*scatter*max(0,wrapped-saturate(ndl))/3.14159265;}
+ return lighting;
+}
+
+float3 StoreHDR(float3 color)
+{
+    return clamp(color, 0, 65504);
+}
+
+struct SkyInput
+{
+    float4 position : SV_POSITION;
+    float2 ndc : TEXCOORD0;
+};
+
+SkyInput SkyVS(uint id : SV_VertexID)
+{
+    float2 uv = float2((id << 1) & 2, id & 2);
+    SkyInput output;
+    output.ndc = uv * float2(2, -2) + float2(-1, 1);
+    output.position = float4(output.ndc, 1, 1);
+    return output;
+}
+
+float4 SkyPS(SkyInput input) : SV_TARGET
+{
+    float4 position = mul(float4(input.ndc, 1, 1), inverseViewProjection);
+    float3 direction = normalize(position.xyz / position.w - skyCameraPosition.xyz);
+    return float4(StoreHDR(environmentMap.SampleLevel(environmentSampler, direction, 0).rgb), 1);
+}
+
+// Dynamic reflection filtering reads a completed six-face capture, never the
+// currently published cubemap. Each output mip approximates a GGX lobe.
+float4 ProbeFilterPS(SkyInput input) : SV_TARGET
+{
+    float4 p=mul(float4(input.ndc,1,1),inverseViewProjection);
+    float3 n=normalize(p.xyz/p.w);
+    float3 up=abs(n.y)<.99?float3(0,1,0):float3(1,0,0);
+    float3 tangent=normalize(cross(up,n)),bitangent=cross(n,tangent);
+    float roughness=skyCameraPosition.w;
+    float a=roughness*roughness;
+    float3 sum=0; float total=0;
+    [unroll] for(uint sample=0;sample<32;++sample)
+    {
+        float2 xi=float2((sample+.5)/32,reversebits(sample)*2.3283064365386963e-10);
+        float phi=xi.x*6.28318531;
+        float cosTheta=sqrt((1-xi.y)/(1+(a*a-1)*xi.y));
+        float sinTheta=sqrt(saturate(1-cosTheta*cosTheta));
+        float3 h=tangent*(cos(phi)*sinTheta)+bitangent*(sin(phi)*sinTheta)+n*cosTheta;
+        float3 l=reflect(-n,h);
+        float weight=saturate(dot(n,l));
+        sum+=environmentMap.SampleLevel(environmentSampler,l,0).rgb*weight; total+=weight;
+    }
+    return float4(StoreHDR(sum/max(total,.00001)),1);
+}
+
+struct VertexInput
+{
+    float3 position : POSITION;
+    float4 color : COLOR;
+    float3 normal : NORMAL;
+    float2 uv : TEXCOORD0;
+    uint4 joints : BLENDINDICES;float4 weights : BLENDWEIGHT;
+    float3 morphPosition[12] : MORPHPOS;
+    float3 morphNormal[12] : MORPHNORMAL;
+};
+
+struct PixelInput
+{
+    float4 position : SV_POSITION;
+    float4 color : COLOR;
+    float3 normal : NORMAL;
+    float4 shadowPosition : TEXCOORD0;
+    float2 uv : TEXCOORD1;
+    float3 worldPosition : TEXCOORD2;
+    float4 previousPosition : TEXCOORD3;
+    float4 currentPosition : TEXCOORD4;
+};
+
+float2 LeafBend(float height, float time)
+{
+    float h = max(height + 0.5,0);
+    float phase = time * 1.7 + wind.w + h * 0.8;
+    float wave = sin(phase) + 0.25 * sin(time * 4.3 + wind.w * 1.9);
+    return wind.z * float2(h*h*wave, 2*h*wave + h*h*0.8*cos(phase));
+}
+
+float3 WindPosition(float3 position, float time)
+{
+    float bend = LeafBend(position.y,time).x;
+    return position + float3(0.35*bend,0,bend);
+}
+
+PixelInput VSMain(VertexInput input)
+{
+    PixelInput output;
+    float3 position = WindPosition(input.position,wind.x);
+    float3 previous = WindPosition(input.position,wind.y);
+    float3 normal = input.normal;
+    [branch]if(dot(input.weights,float4(1,1,1,1))>0){[unroll]for(uint m=0;m<12;++m){float weight=morphWeights[m/4][m%4];position+=input.morphPosition[m]*weight;previous+=input.morphPosition[m]*previousMorphWeights[m/4][m%4];normal+=input.morphNormal[m]*weight;}}
+
+    normal.y -= LeafBend(input.position.y,wind.x).y * (0.35*normal.x + normal.z);
+    [branch] if(dot(input.weights,float4(1,1,1,1))>0){float3 skinned=0,old=0,n=0;[unroll]for(uint i=0;i<4;++i){if(input.weights[i]<=0)continue;skinned+=mul(float4(position,1),bones[input.joints[i]]).xyz*input.weights[i];old+=mul(float4(previous,1),previousBones[input.joints[i]]).xyz*input.weights[i];n+=mul(float4(normal,0),boneNormals[input.joints[i]]).xyz*input.weights[i];}position=skinned;previous=old;normal=dot(n,n)>1e-10?n*rsqrt(dot(n,n)):input.normal;}
+    output.position = mul(float4(position,1), worldViewProjection);
+    output.currentPosition = output.position;
+    output.previousPosition = mul(float4(previous,1), previousWorldViewProjection);
+    output.color = baseColor;
+    output.uv = input.uv * textureSettings.xy;
+    output.worldPosition = mul(float4(position,1),world).xyz;
+    output.normal = mul(float4(normal,0),normalTransform).xyz;
+    output.shadowPosition = mul(float4(position,1),worldLightViewProjection);
+    return output;
+}
+
+float CascadeVisibility(float3 position, uint cascade)
+{
+    float4 shadowPosition = mul(float4(position,1), cascadeMatrices[cascade]);
+    const float3 projected = shadowPosition.xyz / shadowPosition.w;
+    const float2 uv = projected.xy * float2(0.5f, -0.5f) + 0.5f;
+    if (projected.z <= 0 || projected.z >= 1 || any(uv < 0) || any(uv > 1))
+        return 1;
+    uint width, height;
+    uint layers;
+    shadowMap.GetDimensions(width, height, layers);
+    const float2 texel = 1.0f / float2(width, height);
+    float visibility = 0;
+    [unroll]
+    for (int y = -2; y <= 2; ++y)
+    {
+        [unroll]
+        for (int x = -2; x <= 2; ++x)
+            visibility += (3-abs(x))*(3-abs(y))*shadowMap.SampleCmpLevelZero(shadowSampler, float3(uv + float2(x, y) * texel,cascade), projected.z - 0.00004f);
+    }
+    return visibility / 81.0f;
+}
+
+uint CascadeIndex(float depth)
+{
+    return min((uint)(depth > cascadeSplits.x) + (uint)(depth > cascadeSplits.y) + (uint)(depth > cascadeSplits.z), 3u);
+}
+
+float ShadowVisibility(float3 position)
+{
+    float depth = mul(float4(position,1),sceneViewProjection).w;
+    if (depth >= cascadeSplits.w) return 1;
+    uint cascade = CascadeIndex(depth);
+    float start = cascade == 0 ? 0.1 : cascadeSplits[cascade-1];
+    float blend = smoothstep(lerp(start,cascadeSplits[cascade],0.85),cascadeSplits[cascade],depth);
+    float current = CascadeVisibility(position,cascade);
+    if (blend <= 0) return current;
+    float next = cascade == 3 ? 1 : CascadeVisibility(position,min(cascade+1,3u));
+    return lerp(current,next,blend);
+}
+
+float3 SurfaceNormal(PixelInput input, uint flags)
+{
+    float3 n = normalize(input.normal);
+    if ((flags & 2u) == 0 || materialSettings.z <= 0) return n;
+    float3 dpdx = ddx(input.worldPosition);
+    float3 dpdy = ddy(input.worldPosition);
+    float2 duvdx = ddx(input.uv);
+    float2 duvdy = ddy(input.uv);
+    float determinant = duvdx.x * duvdy.y - duvdx.y * duvdy.x;
+    if (abs(determinant) < 0.00000001f) return n;
+    float3 tangent = (dpdx * duvdy.y - dpdy * duvdx.y) / determinant;
+    float3 bitangent = (dpdy * duvdx.x - dpdx * duvdy.x) / determinant;
+    tangent -= n * dot(n, tangent);
+    if (dot(tangent, tangent) < 0.00000001f) return n;
+    tangent = normalize(tangent);
+    bitangent = normalize(cross(n, tangent)) * (dot(cross(n, tangent), bitangent) < 0 ? -1 : 1);
+    float3 mapped = normalTexture.Sample(albedoSampler, input.uv).xyz * 2 - 1;
+    mapped.xy *= materialSettings.z;
+    float3 result = tangent * mapped.x + bitangent * mapped.y + n * mapped.z;
+    return dot(result, result) > 0.00000001f ? normalize(result) : n;
+}
+
+void ShadowPS(PixelInput input)
+{
+    uint flags = (uint)textureSettings.z;
+    if ((flags & 16u) != 0)
+    {
+        float alpha = input.color.a;
+        if ((flags & 1u) != 0) alpha *= albedoTexture.Sample(albedoSampler, input.uv).a;
+        clip(alpha - materialSettings.w);
+    }
+}
+
+float2 EncodeGeometryNormal(float3 n)
+{
+    n/=abs(n.x)+abs(n.y)+abs(n.z);
+    return n.z>=0 ? n.xy : (1-abs(n.yx))*float2(n.x>=0 ? 1 : -1,n.y>=0 ? 1 : -1);
+}
+float3 DecodeGeometryNormal(float2 p)
+{
+    float3 n=float3(p,1-abs(p.x)-abs(p.y));
+    float t=saturate(-n.z);
+    n.xy+=float2(n.x>=0 ? -t : t,n.y>=0 ? -t : t);
+    return normalize(n);
+}
+float4 NormalDepthPS(PixelInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
+{
+    ShadowPS(input);
+    return float4(EncodeGeometryNormal(normalize(input.normal)*(frontFace ? 1 : -1)),input.currentPosition.w,abs(emissive.w));
+}
+
+float ComputeAmbientVisibility(float3 position, float3 n)
+{
+    uint width, height;
+    sceneDepth.GetDimensions(width, height);
+    float3 axis = abs(n.y) < 0.95 ? float3(0, 1, 0) : float3(1, 0, 0);
+    float3 tangent = normalize(cross(axis, n));
+    float3 bitangent = cross(n, tangent);
+    float blocked = 0;
+    const float radius = 0.45;
+    const uint sampleCount = (uint)aoKernelOptions.y;
+    [loop]
+    for (uint i = 0; i < sampleCount; ++i)
+    {
+        float4 kernel = aoKernel[i*(64/sampleCount)];
+        [branch] if (aoKernelOptions.x < 0.5)
+        {
+            uint index=i*(64/sampleCount);
+            float fraction = (index + 0.5) / 64.0;
+            float angle = index * 2.39996323;
+            float z = 0.15 + 0.85 * frac((index + 0.5) * 0.754877666);
+            float r = sqrt(1 - z * z);
+            kernel = float4(cos(angle)*r, sin(angle)*r, z, 0.15+0.85*sqrt(fraction));
+        }
+        float3 direction = tangent * kernel.x + bitangent * kernel.y + n * kernel.z;
+        float3 samplePosition = position + n * 0.025 + direction * radius * kernel.w;
+        float4 projected = mul(float4(samplePosition, 1), frameViewProjection);
+        if (projected.w <= 0) continue;
+        float3 ndc = projected.xyz / projected.w;
+        float2 uv = ndc.xy * float2(0.5, -0.5) + 0.5;
+        if (any(uv <= 0) || any(uv >= 1) || ndc.z <= 0 || ndc.z >= 1) continue;
+        int2 pixel = min(int2(uv * float2(width, height)), int2(width - 1, height - 1));
+        float depth = sceneDepth.Load(int3(pixel, 0));
+        if (depth >= 1) continue;
+        float2 sampleNdc = (float2(pixel) + 0.5) / float2(width, height) * float2(2, -2) + float2(-1, 1);
+        float4 reconstructed = mul(float4(sampleNdc, depth, 1), inverseViewProjection);
+        float3 delta = reconstructed.xyz / reconstructed.w - position;
+        float distanceToSurface = length(delta);
+        float hemisphere = smoothstep(0.025, 0.08, dot(delta, n));
+        float3 sampleRay = normalize(samplePosition - skyCameraPosition.xyz);
+        float separation = dot(samplePosition - reconstructed.xyz / reconstructed.w, sampleRay);
+        float occlusion = smoothstep(0.01, 0.08, separation);
+        blocked += occlusion * hemisphere * (1 - smoothstep(radius * 0.35, radius, distanceToSurface));
+    }
+    return saturate(1 - blocked / sampleCount * 1.5);
+}
+
+float GtaoVisibility(float3 p, float3 normal, int2 pixel, uint2 size, float depth)
+{
+    float3 view = normalize(skyCameraPosition.xyz-p);
+    uint slices=aoKernelOptions.y>=32 ? 4 : 2;
+    uint steps=aoKernelOptions.y>=64 ? 8 : 4;
+    float visibility=0;
+    const float radius=.65;
+    float2 centerNdc=(float2(pixel)+.5)/float2(size)*float2(2,-2)+float2(-1,1);
+    [loop] for (uint slice=0;slice<slices;++slice)
+    {
+        float2 screenDirection=aoKernel[slice].xy;
+        float4 q=mul(float4(centerNdc+screenDirection/float2(size)*float2(2,-2),depth,1),inverseViewProjection);
+        float3 direction=normalize(q.xyz/q.w-p);
+        float3 axis=normalize(cross(direction,view));
+        float3 tangent=normalize(cross(view,axis));
+        float3 projectedNormal=normal-axis*dot(normal,axis);
+        float normalLength=length(projectedNormal);
+        float normalSin=dot(projectedNormal,tangent);
+        float normalCos=dot(projectedNormal,view);
+        float2 low=float2(-normalSin,normalSin)/max(normalLength,0.00001);
+        float2 horizon=low;
+        float4 offsetClip=mul(float4(p+tangent*radius,1),frameViewProjection);
+        float2 offsetNdc=offsetClip.xy/max(offsetClip.w,.001)-centerNdc;
+        float radiusPixels=clamp(length(offsetNdc*float2(size)*.5),2,96);
+        [loop] for (uint step=0;step<steps;++step)
+        {
+            float fraction=(step+aoKernel[slice].z)/steps;
+            float2 offset=screenDirection*max(1.0,radiusPixels*fraction*fraction);
+            [unroll] for (uint side=0;side<2;++side)
+            {
+                int2 samplePixel=int2(round(float2(pixel)+offset*(side==0?1:-1)));
+                if (any(samplePixel<0) || any(samplePixel>=int2(size))) continue;
+                float sampleDepth=sceneDepth.Load(int3(samplePixel,0));
+                if (sampleDepth>=1) continue;
+                float2 ndc=(float2(samplePixel)+.5)/float2(size)*float2(2,-2)+float2(-1,1);
+                float4 reconstructed=mul(float4(ndc,sampleDepth,1),inverseViewProjection);
+                float3 delta=reconstructed.xyz/reconstructed.w-p;
+                float distance=length(delta);
+                float falloff=1-smoothstep(radius*.25,radius,distance);
+                float cosine=dot(delta,view)/max(distance,.0001);
+                // Fade distant horizons toward the unoccluded hemisphere.
+                if(side==0) horizon.x=max(horizon.x,lerp(low.x,cosine,falloff));
+                else horizon.y=max(horizon.y,lerp(low.y,cosine,falloff));
+            }
+        }
+        [branch] if(normalCos>=0)
+        {
+            float2 c=clamp(horizon,-1,1);
+            float h0=-acos(c.y), h1=acos(c.x);
+            float2 s=sqrt(max(1-c*c,0));
+            float sumCos2=2*dot(c,c)-2;
+            float sumSin2=2*(c.x*s.x-c.y*s.y);
+            visibility+=(2*normalCos+2*(h0+h1)*normalSin-sumCos2*normalCos-sumSin2*normalSin)*.25;
+        }
+        else
+        {
+            float normalAngle=atan2(normalSin,normalCos);
+            float h0=normalAngle+clamp(-acos(clamp(horizon.y,-1,1))-normalAngle,-1.57079633,1.57079633);
+            float h1=normalAngle+clamp(acos(clamp(horizon.x,-1,1))-normalAngle,-1.57079633,1.57079633);
+            float integral=(2*cos(normalAngle)+2*(h0+h1)*sin(normalAngle)-cos(2*h0-normalAngle)-cos(2*h1-normalAngle))*.25;
+            visibility+=normalLength*integral;
+        }
+    }
+    return saturate(visibility/slices);
+}
+
+float SsaoPS(SkyInput input) : SV_TARGET
+{
+    uint fullWidth,fullHeight;
+    sceneDepth.GetDimensions(fullWidth,fullHeight);
+    int2 pixel = min(int2(input.position.xy)*2+1,int2(fullWidth,fullHeight)-1);
+    float4 geometry = aoGeometry.Load(int3(pixel,0));
+    if (geometry.w <= 0) return 1;
+    uint width, height;
+    sceneDepth.GetDimensions(width,height);
+    float2 ndc = (float2(pixel)+0.5)/float2(width,height)*float2(2,-2)+float2(-1,1);
+    float4 position = mul(float4(ndc,sceneDepth.Load(int3(pixel,0)),1),inverseViewProjection);
+    float3 p=position.xyz/position.w,n=DecodeGeometryNormal(geometry.xy);
+    if (aoKernelOptions.w>.5) return GtaoVisibility(p,n,pixel,uint2(width,height),sceneDepth.Load(int3(pixel,0)));
+    return ComputeAmbientVisibility(p,n);
+}
+
+float SsaoBlurPS(SkyInput input) : SV_TARGET
+{
+    int2 pixel = int2(input.position.xy);
+    uint fullWidth,fullHeight;
+    aoGeometry.GetDimensions(fullWidth,fullHeight);
+    int2 fullLimit=int2(fullWidth,fullHeight)-1;
+    float4 center = aoGeometry.Load(int3(min(pixel*2+1,fullLimit),0));
+    if (center.w <= 0) return 1;
+    uint width,height;
+    aoRaw.GetDimensions(width,height);
+    float sum = 0, weightSum = 0;
+    [unroll] for (int y=-2;y<=2;++y)
+    [unroll] for (int x=-2;x<=2;++x)
+    {
+        if (aoKernelOptions.y <= 16 && (abs(x)>1 || abs(y)>1)) continue;
+        int2 q = clamp(pixel+int2(x,y),int2(0,0),int2(width-1,height-1));
+        float4 neighbor = aoGeometry.Load(int3(min(q*2+1,fullLimit),0));
+        float normalWeight=saturate(dot(DecodeGeometryNormal(center.xy),DecodeGeometryNormal(neighbor.xy)));
+        normalWeight*=normalWeight;
+        normalWeight*=normalWeight;
+        normalWeight*=normalWeight;
+        normalWeight*=normalWeight;
+        float weight = exp(-0.5*(x*x+y*y)) * exp(-abs(neighbor.z-center.z)/0.05)
+            * normalWeight * (neighbor.w > 0 ? 1 : 0);
+        sum += aoRaw.Load(int3(q,0))*weight;
+        weightSum += weight;
+    }
+    return sum/max(weightSum,0.00001);
+}
+
+float4 SsaoDebugPS(SkyInput input) : SV_TARGET
+{
+    float value = aoFiltered.Load(int3(int2(input.position.xy)/2,0));
+    return float4(value,value,value,1);
+}
+
+float AmbientVisibility(PixelInput input, float3 n)
+{
+    if (textureSettings.w < 0.5) return 1;
+    uint width,height,fullWidth,fullHeight;
+    aoFiltered.GetDimensions(width,height);
+    aoGeometry.GetDimensions(fullWidth,fullHeight);
+    float2 p=(input.position.xy-1.5)*0.5;
+    int2 base=int2(floor(p)); float2 blend=frac(p);
+    float sum=0,weightSum=0;
+    [unroll] for (int y=0;y<2;++y)
+    [unroll] for (int x=0;x<2;++x)
+    {
+        int2 q=clamp(base+int2(x,y),int2(0,0),int2(width,height)-1);
+        float4 geometry=aoGeometry.Load(int3(min(q*2+1,int2(fullWidth,fullHeight)-1),0));
+        float agreement=abs(geometry.z-input.currentPosition.w)/max(0.025,input.currentPosition.w*0.01);
+        float normalWeight=saturate(dot(DecodeGeometryNormal(geometry.xy),n));
+        normalWeight*=normalWeight;
+        normalWeight*=normalWeight;
+        float weight=(x ? blend.x : 1-blend.x)*(y ? blend.y : 1-blend.y)
+            * saturate(1-agreement) * normalWeight;
+        sum+=aoFiltered.Load(int3(q,0))*weight; weightSum+=weight;
+    }
+    return weightSum>0.01 ? sum/weightSum : 1;
+}
+
+bool SsrDepth(float4 projected, out float2 uv, out float gap)
+{
+    uv = projected.xy / max(projected.w, 0.0001) * float2(0.5,-0.5) + 0.5;
+    gap = 0;
+    if (projected.w <= 0 || projected.z <= 0 || projected.z >= projected.w || any(uv <= 0) || any(uv >= 1)) return false;
+    uint width, height;
+    sceneDepth.GetDimensions(width,height);
+    float2 samplePosition = uv * float2(width,height) - 0.5;
+    int2 basePixel = int2(floor(samplePosition));
+    float2 blend = frac(samplePosition);
+    int2 limit=int2(width-1,height-1);
+    float4 depths=float4(sceneDepth.Load(int3(clamp(basePixel,int2(0,0),limit),0)),
+        sceneDepth.Load(int3(clamp(basePixel+int2(1,0),int2(0,0),limit),0)),
+        sceneDepth.Load(int3(clamp(basePixel+int2(0,1),int2(0,0),limit),0)),
+        sceneDepth.Load(int3(clamp(basePixel+int2(1,1),int2(0,0),limit),0)));
+    float2 ndc = uv * float2(2,-2) + float2(-1,1);
+    float nearestDepth = blend.y>=0.5 ? (blend.x>=0.5 ? depths.w : depths.z) : (blend.x>=0.5 ? depths.y : depths.x);
+    if (nearestDepth >= 1) return false;
+    float minDepth=min(min(depths.x,depths.y),min(depths.z,depths.w));
+    float maxDepth=max(max(depths.x,depths.y),max(depths.z,depths.w));
+    // Projecting an inverse-projected point back gives clip W = 1 / world W.
+    // Only the inverse matrix's W column is needed for linear depth.
+    float baseW=ndc.x*inverseViewProjection[0][3]+ndc.y*inverseViewProjection[1][3]+inverseViewProjection[3][3];
+    float depthW=inverseViewProjection[2][3];
+    float nearZ=rcp(baseW+minDepth*depthW);
+    float farZ=rcp(baseW+maxDepth*depthW);
+    bool continuous=maxDepth<1 && abs(farZ-nearZ)<max(0.05,nearZ*0.005);
+    float depth=continuous ? lerp(lerp(depths.x,depths.y,blend.x),lerp(depths.z,depths.w,blend.x),blend.y) : nearestDepth;
+    gap = projected.w - rcp(baseW+depth*depthW);
+    return true;
+}
+
+float3 ReflectionSurfacePosition(int2 pixel, uint2 size)
+{
+    pixel = clamp(pixel,int2(0,0),int2(size)-1);
+    float depth = sceneDepth.Load(int3(pixel,0));
+    float2 ndc = (float2(pixel)+0.5)/float2(size)*float2(2,-2)+float2(-1,1);
+    float4 position = mul(float4(ndc,depth,1),inverseViewProjection);
+    return position.xyz/position.w;
+}
+
+float4 ScreenReflection(float3 position, float3 normal, float3 ray, float roughness, float surfaceFacing)
+{
+    float forwardConfidence = smoothstep(0.0, 0.2, dot(ray, normalize(position - cameraPosition.xyz)));
+    // This facing range is rejected by the final SSR blend as well.
+    // Reject before marching instead of doing a full search for zero weight.
+    if (roughness >= 0.65 || forwardConfidence <= 0 || surfaceFacing<=0.2) return 0;
+    float3 start = position + normal * 0.035;
+    float4 projectedStart=mul(float4(start,1),sceneViewProjection);
+    float4 projectedRay=mul(float4(ray,0),sceneViewProjection);
+    float previousDistance = 0.08;
+    float2 previousUv;
+    float previousGap;
+    bool previousValid = SsrDepth(projectedStart + projectedRay * previousDistance, previousUv, previousGap);
+    float distance = previousDistance;
+    [loop]
+    for (int step = 0; step < (int)aoKernelOptions.z; ++step)
+    {
+        distance += aoKernelOptions.z < 72 ? 0.08+distance*0.06 : 0.06+distance*0.045;
+        float2 uv;
+        float gap;
+        bool valid = SsrDepth(projectedStart + projectedRay * distance, uv, gap);
+        if (any(uv <= 0) || any(uv >= 1)) break;
+        float previousRayDepth = projectedStart.w+projectedRay.w*previousDistance;
+        float rayDepth = projectedStart.w+projectedRay.w*distance;
+        float surfaceJump = abs((rayDepth-gap)-(previousRayDepth-previousGap));
+        bool continuousSurface = surfaceJump < 0.04 + abs(rayDepth-previousRayDepth)*2;
+        if (valid && previousValid && continuousSurface && previousGap < 0 && gap >= 0)
+        {
+            float low = previousDistance, high = distance;
+            [unroll]
+            for (int refine = 0; refine < 5; ++refine)
+            {
+                float middle = (low + high) * 0.5;
+                float2 refineUv; float refineGap;
+                bool refineValid = SsrDepth(projectedStart + projectedRay * middle, refineUv, refineGap);
+                if (refineValid && refineGap >= 0) high = middle;
+                else low = middle;
+            }
+            float2 hitUv; float hitGap;
+            if (SsrDepth(projectedStart + projectedRay * high, hitUv, hitGap) && hitGap >= 0 && hitGap < 0.15 && high > 0.15)
+            {
+                float edge = min(min(hitUv.x,hitUv.y),min(1-hitUv.x,1-hitUv.y));
+                float confidence = forwardConfidence * smoothstep(0,0.15,edge) * (1-smoothstep(0.02,0.15,hitGap)) * (1-smoothstep(0.35,0.65,roughness))
+                    * (1-smoothstep(8,16,high));
+                uint width,height;
+                sceneColor.GetDimensions(width,height);
+                int2 hitPixel = min(int2(hitUv*float2(width,height)),int2(width-1,height-1));
+                float4 hitGeometry=aoGeometry.Load(int3(hitPixel,0));
+                float hitObject=hitGeometry.w;
+                if (emissive.w>0 && abs(hitObject-emissive.w)<0.5) return 0;
+                float3 surface = ReflectionSurfacePosition(hitPixel,uint2(width,height));
+                confidence *= smoothstep(0.02,0.08,dot(surface-position,normal));
+                // Use the rasterized surface normal instead of differencing
+                // depth across silhouettes and reconstructing four positions.
+                float3 hitNormal = DecodeGeometryNormal(hitGeometry.xy);
+                if (dot(hitNormal,cameraPosition.xyz-surface)<0) hitNormal=-hitNormal;
+                confidence *= smoothstep(0.05,0.3,-dot(hitNormal,ray));
+                float hitViewDepth=hitGeometry.z;
+                float projectionScale=length(float3(sceneViewProjection[0][0],sceneViewProjection[1][0],sceneViewProjection[2][0]));
+                float radius=clamp(roughness*roughness*high*projectionScale*width*0.5/max(hitViewDepth,0.1),0.75,32);
+                const float2 offsets[9]={float2(0,0),float2(1,0),float2(-1,0),float2(0,1),float2(0,-1),
+                    float2(0.707,0.707),float2(-0.707,0.707),float2(0.707,-0.707),float2(-0.707,-0.707)};
+                float3 color=0;
+                float acceptedWeight=0;
+                [unroll] for(int tap=0;tap<9;++tap)
+                {
+                    float2 sampleUv=hitUv+offsets[tap]*radius/float2(width,height);
+                    int2 pixel=clamp(int2(sampleUv*float2(width,height)),int2(0,0),int2(width-1,height-1));
+                    float3 tapPosition=ReflectionSurfacePosition(pixel,uint2(width,height));
+                    float weight=(tap==0 ? 2.0 : 1.0)*(1-smoothstep(0.03,0.15,abs(dot(tapPosition-surface,hitNormal))));
+                    weight*=all(sampleUv>0) && all(sampleUv<1) ? 1 : 0;
+                    // A moving/jittered ray should not jump between nearest texels.
+                    color+=sceneColor.SampleLevel(environmentSampler,saturate(sampleUv),0).rgb*weight;
+                    acceptedWeight+=weight;
+                }
+                color/=max(acceptedWeight,0.00001);
+                confidence*=smoothstep(0.3,0.95,acceptedWeight/10);
+                float centerZ=hitGeometry.z;
+                float depthStability=1;
+                [unroll] for(int axis=0;axis<2;++axis)
+                {
+                    int2 offset=axis==0 ? int2(1,0) : int2(0,1);
+                    int2 a=clamp(hitPixel+offset,int2(0,0),int2(width-1,height-1));
+                    int2 b=clamp(hitPixel-offset,int2(0,0),int2(width-1,height-1));
+                    float za=aoGeometry.Load(int3(a,0)).z;
+                    float zb=aoGeometry.Load(int3(b,0)).z;
+                    float discontinuity=max(abs(za-centerZ),abs(zb-centerZ));
+                    depthStability*=1-smoothstep(0.03,0.15,discontinuity);
+                }
+                confidence *= depthStability;
+                return float4(color,confidence);
+            }
+        }
+        previousDistance = distance; previousGap = gap; previousValid = valid;
+    }
+    return 0;
+}
+
+float3 ThinTransmission(float3 albedo, float metallic, float3 normal, float3 viewDirection, float3 lightDirection)
+{
+    float backLighting = saturate(dot(-normal,lightDirection));
+    float forwardScattering = 0.5 + 0.5 * pow(saturate(dot(-lightDirection,viewDirection)),4);
+    return albedo * subsurface.rgb * subsurface.a * (1-metallic) * backLighting * forwardScattering / 3.14159265;
+}
+
+float3 HairHighlight(float3 albedo,float roughness,float3 strand,float3 n,float3 v,float3 l,float strength)
+{
+ float3 halfVector=v+l;float3 h=halfVector*rsqrt(max(dot(halfVector,halfVector),1e-8));float exponent=clamp(2/max(roughness*roughness,.01),8,160);
+ float3 t1=normalize(strand+n*.15),t2=normalize(strand-n*.2);
+ float primary=pow(saturate(1-dot(t1,h)*dot(t1,h)),exponent)*sqrt(exponent/(2*3.14159265));
+ float secondary=pow(saturate(1-dot(t2,h)*dot(t2,h)),exponent*.4)*sqrt(exponent*.4/(2*3.14159265));
+ // Shifted reflection and tinted internal scattering, filtered by pixel roughness.
+ float rim=saturate(dot(-n,l));float forward=pow(saturate(dot(-l,v)),5);
+ float3 transmission=sqrt(saturate(albedo))*(.025*rim+.035*rim*forward);
+ return strength*((primary*.025+secondary*.04*sqrt(saturate(albedo)))*saturate(dot(n,l))+transmission);
+}
+
+float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool fastPass)
+{
+    // LESS_EQUAL reuses prepass depth; the prepass owner preserves strict
+    // first-surface behavior for exactly coplanar overlapping objects.
+    [branch] if (((uint)textureSettings.z & 512u)!=0)
+    {
+        if(abs(aoGeometry.Load(int3(int2(input.position.xy),0)).w-abs(emissive.w))>0.5) discard;
+    }
+    uint flags = (uint)textureSettings.z;
+    float4 color = input.color;
+    if ((flags & 1u) != 0) color *= albedoTexture.Sample(albedoSampler, input.uv);
+    if ((flags & 16u) != 0) clip(color.a - materialSettings.w);
+    float roughness = materialSettings.x;
+    float metallic = materialSettings.y;
+    if ((flags & 4u) != 0) roughness *= roughnessTexture.Sample(albedoSampler, input.uv).r;
+    if ((flags & 8u) != 0) metallic *= metallicTexture.Sample(albedoSampler, input.uv).r;
+    if ((flags & 128u)!=0)
+    {
+        float3 positionDx=ddx(input.worldPosition),positionDy=ddy(input.worldPosition);
+        [loop] for(uint decal=0;decal<(uint)decalCount.x;++decal)
+        {
+            ProjectedDecal d=decals[decal];
+            float3 p=mul(float4(input.worldPosition,1),d.worldToDecal).xyz;
+            if (any(abs(p)>.5)) continue;
+            float2 uv=p.xz;
+            float2 uvDx=mul(float4(positionDx,0),d.worldToDecal).xz;
+            float2 uvDy=mul(float4(positionDy,0),d.worldToDecal).xz;
+            float edge=max(dot(abs(uvDx)+abs(uvDy),float2(1,1)),.002);
+            float coverage=1;
+            if (d.settings.z<.5) coverage=1-smoothstep(.42-edge,.42+edge,length(uv));
+            else if (d.settings.z<1.5) coverage=1-smoothstep(.07-edge,.07+edge,abs(uv.x));
+            else coverage=1-smoothstep(.012-edge,.012+edge,abs(uv.x-.08*sin(uv.y*29)-.025*sin(uv.y*71)));
+            coverage*=saturate(dot(normalize(input.normal),normalize(d.worldToDecal._12_22_32)))*d.color.a;
+            color.rgb=lerp(color.rgb,d.color.rgb,saturate(coverage));
+            roughness=lerp(roughness,d.settings.x,saturate(coverage));
+            metallic=lerp(metallic,d.settings.y,saturate(coverage));
+        }
+    }
+    roughness = clamp(roughness, 0.045f, 1);
+    metallic = saturate(metallic);
+    if (reflectionPass && (roughness >= 0.65 || (flags & 64u) != 0)) discard;
+    float3 n = SurfaceNormal(input, flags);
+    if (!frontFace) n = -n;
+    float3 normalDx = ddx(n), normalDy = ddy(n);
+    // Filter the GGX slope variance (alpha squared = roughness to the fourth).
+    // Filtering perceptual roughness squared underestimates narrow highlights.
+    float normalVariance = 0.5 * (dot(normalDx,normalDx) + dot(normalDy,normalDy));
+    float filteredAlpha2 = min(2.0 * normalVariance, 0.04);
+    roughness = pow(saturate(pow(roughness,4) + filteredAlpha2),0.25);
+    float3 toCamera = cameraPosition.xyz - input.worldPosition;
+    float3 v = toCamera * rsqrt(max(dot(toCamera, toCamera), 0.00000001f));
+    float3 reflectionRay = reflect(-v,n);
+
+    float4 screen = 0;
+    if (reflectionPass)
+    {
+        screen=ScreenReflection(input.worldPosition,n,reflectionRay,roughness,dot(n,v));
+        screen.a*=smoothstep(0.2,0.65,dot(n,v));
+        if (screen.a <= 0) discard;
+    }
+    uint characterType=(flags&1024u)!=0?(uint)characterSettings.x:0;
+    float3 strand=0;[branch]if(characterType==3){float3 dpdx=ddx(input.worldPosition),dpdy=ddy(input.worldPosition);float2 duvdx=ddx(input.uv),duvdy=ddy(input.uv);strand=dpdy*duvdx.x-dpdx*duvdy.x;strand-=n*dot(strand,n);if(dot(strand,strand)<1e-8)strand=cross(n,abs(n.y)<.95?float3(0,1,0):float3(1,0,0));strand=normalize(strand);}
+    if(characterType==2){roughness=pow(saturate(lerp(pow(roughness,4),pow(.06,4),characterSettings.z)+filteredAlpha2),.25);metallic=0;}
+    if(characterType==1)metallic=0;
+    float3 l = normalize(float3(-0.5f, 1, -0.75f));
+    float ndv = saturate(dot(n, v));
+    float dielectric=characterType==2?.025:characterType==1?.028:.04;float3 f0 = lerp(float3(dielectric,dielectric,dielectric), color.rgb, metallic);
+    float3 geometricNormal = normalize(input.normal) * (frontFace ? 1 : -1);
+    float3 direct = 0;
+    if (!reflectionPass || cascadeOptions.x > 0)
+    {
+    [branch] if (!fastPass && cascadeOptions.z > 0)
+    {
+    direct = EvaluateCharacter(color.rgb, roughness, metallic, n, v, l,dielectric,characterType,characterType==1?characterSettings.y:0)
+        * 3.0 * cascadeOptions.z * ShadowVisibility(input.worldPosition);
+    if(characterType==3)direct+=HairHighlight(color.rgb,roughness,strand,n,v,l,characterSettings.w)*3.0*cascadeOptions.z*ShadowVisibility(input.worldPosition);
+    if (subsurface.a > 0)
+        direct += ThinTransmission(color.rgb, metallic, geometricNormal, v, l) * 3.0 * cascadeOptions.z
+            * ShadowVisibility(input.worldPosition + l * 0.015);
+    }
+    [loop]
+    for (uint i = 0; i < (uint)lightCount.x; ++i)
+    {
+        LocalLight light = localLights[i];
+        float3 delta = light.positionRange.xyz - input.worldPosition;
+        float distanceSquared = dot(delta, delta);
+        if (light.colorIntensity.w <= 0 || distanceSquared >= light.positionRange.w*light.positionRange.w) continue;
+        float distanceToLight = sqrt(distanceSquared);
+        float3 direction = delta / max(distanceToLight, 0.0001);
+        float rangeFade = saturate(1 - pow(distanceToLight / light.positionRange.w, 4));
+        float attenuation = rangeFade * rangeFade / max(distanceSquared, 0.04);
+        if (light.outerType.y > 0.5)
+        {
+            float angle = dot(-direction, light.directionInner.xyz);
+            attenuation *= smoothstep(light.outerType.x, light.directionInner.w, angle);
+        }
+        [branch] if (attenuation <= 0) continue;
+        // Broaden local highlights by an 8 cm emitter radius. The normalized
+        // GGX distribution retains its energy as the highlight grows.
+        float angularRadius = 0.08 / max(distanceToLight,0.08);
+        float lightRoughness = pow(saturate(pow(roughness,4)+angularRadius*angularRadius),0.25);
+        direct += EvaluateCharacter(color.rgb, lightRoughness, metallic, n, v, direction,dielectric,characterType,characterType==1?characterSettings.y:0)
+            * light.colorIntensity.rgb * light.colorIntensity.w * attenuation
+            * LocalShadowVisibility(light, input.worldPosition, n, !fastPass);
+        if(characterType==3)direct+=HairHighlight(color.rgb,lightRoughness,strand,n,v,direction,characterSettings.w)*light.colorIntensity.rgb*light.colorIntensity.w*attenuation*LocalShadowVisibility(light,input.worldPosition,n,!fastPass);
+        if (subsurface.a > 0)
+            direct += ThinTransmission(color.rgb, metallic, geometricNormal, v, direction)
+                * light.colorIntensity.rgb * light.colorIntensity.w * attenuation
+                * LocalShadowVisibility(light, input.worldPosition, direction, !fastPass);
+    }
+    }
+    float3 reflected = reflect(-v, n);
+    uint cubeWidth, cubeHeight, mipCount;
+    environmentMap.GetDimensions(0, cubeWidth, cubeHeight, mipCount);
+    float3 environmentDirection = reflected;
+    if (cascadeOptions.w > 0.5 && (flags & 64u) == 0 && all(input.worldPosition >= probeMinimum.xyz) && all(input.worldPosition <= probeMaximum.xyz))
+    {
+        float3 safeDirection = float3(abs(reflected.x)<0.00001 ? 0.00001 : reflected.x,
+            abs(reflected.y)<0.00001 ? 0.00001 : reflected.y,abs(reflected.z)<0.00001 ? 0.00001 : reflected.z);
+        float3 distances = max((probeMinimum.xyz-input.worldPosition)/safeDirection,
+            (probeMaximum.xyz-input.worldPosition)/safeDirection);
+        float distance = min(distances.x,min(distances.y,distances.z));
+        environmentDirection = input.worldPosition+reflected*distance-probePosition.xyz;
+    }
+    float3 radiance = environmentMap.SampleLevel(environmentSampler, environmentDirection, roughness * (mipCount - 1)).rgb
+        * (cascadeOptions.w > 0.5 ? 1 : cascadeOptions.y);
+    float3 baseRadiance = radiance;
+    if (reflectionPass)
+    {
+        radiance = lerp(radiance, screen.rgb, screen.a);
+    }
+    float2 integratedBrdf = brdfLut.SampleLevel(environmentSampler, float2(ndv, roughness), 0).rg;
+    if (reflectionPass && cascadeOptions.x <= 0)
+    {
+        float3 base = sceneColor.Load(int3(int2(input.position.xy),0)).rgb;
+        float ao = AmbientVisibility(input,geometricNormal);
+        return float4(StoreHDR(base+(radiance-baseRadiance)*(f0*integratedBrdf.x+integratedBrdf.y)*ao),color.a);
+    }
+    float3 indirectSpecular = radiance * (f0 * integratedBrdf.x + integratedBrdf.y);
+    float3 environmentFresnel = f0 + (max(float3(1-roughness, 1-roughness, 1-roughness), f0) - f0) * pow(1-ndv, 5);
+    float3 indirectDiffuse = irradianceMap.SampleLevel(environmentSampler, n, 0).rgb
+        * color.rgb * (1 - metallic) * (1 - environmentFresnel);
+    if (subsurface.a > 0)
+        indirectDiffuse += irradianceMap.SampleLevel(environmentSampler,-geometricNormal,0).rgb
+            * color.rgb * subsurface.rgb * subsurface.a * (1-metallic) * 0.25;
+    float ao = fastPass ? 1 : AmbientVisibility(input, geometricNormal);
+    float3 ambient = (indirectDiffuse * cascadeOptions.y + indirectSpecular) * ao;
+    float3 result = ambient + direct + max(emissive.rgb, 0);
+    if (cascadeOptions.x > 0)
+    {
+        float depth = mul(float4(input.worldPosition,1),sceneViewProjection).w;
+        const float3 colors[4] = {float3(1,0.15,0.15),float3(0.15,1,0.15),float3(0.15,0.35,1),float3(1,0.8,0.15)};
+        result = depth < cascadeSplits.w ? lerp(result,colors[CascadeIndex(depth)],0.7) : float3(0.3,0.3,0.3);
+    }
+    return float4(StoreHDR(result), color.a);
+}
+
+
+
+float4 PSMain(PixelInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
+{
+    return ShadeSurface(input,frontFace,false,false);
+}
+float4 SsrPS(PixelInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
+{
+    return ShadeSurface(input,frontFace,true,false);
+}
+float4 FastPS(PixelInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
+{
+    return ShadeSurface(input,frontFace,false,true);
+}
+float3 RefractedBackground(float2 uv,float2 size,float surfaceDepth,float3 fallback)
+{
+    float2 coordinate=uv*size-.5;
+    int2 base=int2(floor(coordinate));
+    float2 fraction=frac(coordinate);
+    float3 result=0;
+    float coverage=0;
+    [unroll] for(int y=0;y<2;++y)
+    [unroll] for(int x=0;x<2;++x)
+    {
+        int2 pixel=clamp(base+int2(x,y),int2(0,0),int2(size)-1);
+        float weight=(x?fraction.x:1-fraction.x)*(y?fraction.y:1-fraction.y);
+        // Validate the same texels being filtered. A nearest-depth binary UV
+        // fallback jumps across the image when a silhouette crosses one texel.
+        weight*=sceneDepth.Load(int3(pixel,0))>=surfaceDepth-.0001 ? 1 : 0;
+        result+=sceneColor.Load(int3(pixel,0)).rgb*weight;
+        coverage+=weight;
+    }
+    return result+fallback*(1-coverage);
+}
+
+float4 GlassPS(PixelInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
+{
+    uint flags = (uint)textureSettings.z;
+    float3 n = SurfaceNormal(input, flags);
+    if (!frontFace) n=-n;
+    float3 v = normalize(cameraPosition.xyz - input.worldPosition);
+    float ior = glassSettings.x;
+    float f0 = (ior - 1) / (ior + 1);
+    f0 *= f0;
+    float fresnel = f0 + (1 - f0) * pow(1 - saturate(dot(n, v)), 5);
+    float3 ray = refract(-v, n, frontFace ? 1 / ior : ior);
+    if (dot(ray,ray)<.00001) { fresnel=1; ray=-v; }
+    float pathLength=min(glassSettings.z/max(abs(dot(ray,-n)),.2),glassSettings.z*5);
+    float3 exitPosition = input.worldPosition + ray * pathLength;
+    float4 projected = mul(float4(exitPosition, 1), sceneViewProjection);
+    uint width, height;
+    sceneColor.GetDimensions(width, height);
+    float2 originalUv = input.position.xy / float2(width, height);
+    float2 refractedUv = projected.xy / max(projected.w, 0.0001f) * float2(0.5f, -0.5f) + 0.5f;
+    if (projected.w <= 0 || any(refractedUv < 0) || any(refractedUv > 1)) refractedUv = originalUv;
+    float3 original=sceneColor.SampleLevel(environmentSampler,originalUv,0).rgb;
+    // Integrate the refracted pixel footprint only where refraction minifies
+    // the source. Ordinary glass interiors retain the original sharp sample.
+    float2 dx=ddx(refractedUv),dy=ddy(refractedUv);
+    float footprint=max(length(dx*float2(width,height)),length(dy*float2(width,height)));
+    float3 background=RefractedBackground(refractedUv,float2(width,height),input.position.z,original);
+    [branch] if(footprint>1.1)
+    {
+        dx*=.25; dy*=.25;
+        float3 filtered=0;
+        filtered+=RefractedBackground(saturate(refractedUv-dx-dy),float2(width,height),input.position.z,original);
+        filtered+=RefractedBackground(saturate(refractedUv+dx-dy),float2(width,height),input.position.z,original);
+        filtered+=RefractedBackground(saturate(refractedUv-dx+dy),float2(width,height),input.position.z,original);
+        filtered+=RefractedBackground(saturate(refractedUv+dx+dy),float2(width,height),input.position.z,original);
+        background=lerp(background,filtered*.25,saturate((footprint-1.1)*2));
+    }
+
+    float3 tint = input.color.rgb;
+    if ((flags & 1u) != 0) tint *= albedoTexture.Sample(albedoSampler, input.uv).rgb;
+    float3 absorption = exp(log(clamp(tint,0.001,1))*pathLength);
+    float3 transmitted = background * absorption * glassSettings.y;
+    uint cubeWidth, cubeHeight, mipCount;
+    environmentMap.GetDimensions(0, cubeWidth, cubeHeight, mipCount);
+    float3 reflected = environmentMap.SampleLevel(environmentSampler, reflect(-v, n),
+        materialSettings.x * (mipCount - 1)).rgb;
+    return float4(StoreHDR(transmitted * (1 - fresnel) + reflected * fresnel), 1);
+}
+
+struct OitOutput { float4 accumulation : SV_TARGET0; float4 revealage : SV_TARGET1; };
+OitOutput GlassOitPS(PixelInput input, bool frontFace : SV_IsFrontFace)
+{
+    float3 n=SurfaceNormal(input,(uint)textureSettings.z)*(frontFace?1:-1);
+    float3 v=normalize(cameraPosition.xyz-input.worldPosition);
+    float f0=pow((glassSettings.x-1)/(glassSettings.x+1),2);
+    float fresnel=f0+(1-f0)*pow(1-saturate(dot(n,v)),5);
+    float alpha=clamp(1-glassSettings.y*(1-fresnel)*dot(clamp(input.color.rgb,0,1),float3(.2126,.7152,.0722)),.02,.98);
+    alpha*=saturate(input.color.a);
+    float weight=clamp(.03/(.001+pow(max(input.currentPosition.w,.1)*.1,4)),.001,1);
+    float3 color=GlassPS(input,frontFace).rgb;
+    OitOutput output;
+    output.accumulation=float4(min(color,1024)*alpha,alpha)*weight;
+    output.revealage=alpha.xxxx;
+    return output;
+}
+
+
+
+float4 MotionPS(PixelInput input) : SV_TARGET
+{
+    ShadowPS(input);
+    float2 currentUv = input.currentPosition.xy / max(input.currentPosition.w, 0.0001) * float2(0.5, -0.5) + 0.5;
+    float2 previousUv = input.previousPosition.xy / max(input.previousPosition.w, 0.0001) * float2(0.5, -0.5) + 0.5;
+    // -1 rejects a changed mesh; values below -2 mark valid transparent
+    // history with its previous surface depth. Refraction needs accumulation
+    // too, but uses a more responsive temporal weight than opaque surfaces.
+    float previousDepth = glassSettings.w > 1.5 ? -1 :
+        glassSettings.w > 0.5 ? -max(input.previousPosition.w,0)-2 : input.previousPosition.w;
+    return float4(previousUv - currentUv, previousDepth, input.currentPosition.w);
+}
+
+float FogOpticalDepth(float3 origin, float3 direction, float distance)
+{
+    float a = exp(clamp(-fogHeight.y*(origin.y-fogHeight.x),-80,20));
+    float b = exp(clamp(-fogHeight.y*(origin.y+direction.y*distance-fogHeight.x),-80,20));
+    float slope = fogHeight.y*direction.y*distance;
+    float average = abs(slope) < 0.001 ? (a+b)*0.5 : (a-b)/slope;
+    return min(fogColorDensity.w*distance*max(average,0),80);
+}
+
+float CameraFogOpticalDepth(float3 origin, float3 direction, float distance)
+{
+    // Leave the foreground clear, then ramp the medium in rather than
+    // applying a uniform veil to every surface. Light-to-sample attenuation
+    // still uses the physical height medium without this camera fade.
+    float start = fogDistance.x;
+    if (distance <= start) return 0;
+    float transition = max(fogDistance.y,0.0001);
+    float rampEnd = min(distance,start+transition);
+    float rampLength = rampEnd-start;
+    float opticalDepth = 0;
+    // Two-point Gauss-Legendre integrates the cubic density fade exactly for
+    // constant height density and avoids repeated segment exponentials.
+    [unroll] for (int i=0;i<2;++i)
+    {
+        float sampleDistance=start+rampLength*(i==0 ? 0.2113248654 : 0.7886751346);
+        float density=exp(clamp(-fogHeight.y*(origin.y+direction.y*sampleDistance-fogHeight.x),-80,20));
+        opticalDepth += fogColorDensity.w*density*rampLength*0.5
+            * smoothstep(start,start+transition,sampleDistance);
+    }
+    if (distance > rampEnd)
+        opticalDepth += FogOpticalDepth(origin+direction*rampEnd,direction,distance-rampEnd);
+    return min(opticalDepth,80);
+}
+
+float VolumeCascadeVisibility(float3 position, uint cascade)
+{
+    float4 projected = mul(float4(position,1),cascadeMatrices[cascade]);
+    float3 ndc = projected.xyz/projected.w;
+    float2 uv = ndc.xy*float2(0.5,-0.5)+0.5;
+    if (ndc.z <= 0 || ndc.z >= 1 || any(uv < 0) || any(uv > 1)) return 1;
+    return shadowMap.SampleCmpLevelZero(shadowSampler,float3(uv,cascade),ndc.z);
+}
+
+float VolumeVisibility(float3 position, float viewDepth)
+{
+    if (viewDepth >= cascadeSplits.w) return 1;
+    uint cascade = CascadeIndex(viewDepth);
+    float start = cascade == 0 ? 0.1 : cascadeSplits[cascade-1];
+    float blend = smoothstep(lerp(start,cascadeSplits[cascade],0.85),cascadeSplits[cascade],viewDepth);
+    float current = VolumeCascadeVisibility(position,cascade);
+    if (blend <= 0) return current;
+    float next = cascade == 3 ? 1 : VolumeCascadeVisibility(position,min(cascade+1,3u));
+    return lerp(current,next,blend);
+}
+
+float3 LocalVolumeLighting(float3 position, float3 viewRay)
+{
+    float3 result = 0;
+    [loop]
+    for (uint i = 0; i < (uint)lightCount.x; ++i)
+    {
+        LocalLight light = localLights[i];
+        float3 delta = light.positionRange.xyz-position;
+        float distanceSquared = dot(delta,delta);
+        if (light.colorIntensity.w <= 0 || distanceSquared >= light.positionRange.w*light.positionRange.w) continue;
+        float distance = sqrt(distanceSquared);
+        float3 direction = delta/max(distance,0.0001);
+        float cone = 1;
+        if (light.outerType.y > 0.5)
+            cone = smoothstep(light.outerType.x,light.directionInner.w,dot(-direction,light.directionInner.xyz));
+        if (cone <= 0) continue;
+        float rangeFade = saturate(1-pow(distance/light.positionRange.w,4));
+        float attenuation = rangeFade*rangeFade/max(distanceSquared,0.04);
+        float g = 0.2;
+        float phase = (1-g*g)/(12.5663706*pow(max(1+g*g-2*g*dot(viewRay,direction),0.001),1.5));
+        float visibility = SampleLocalShadow(light,position,float3(0,0,0),true,true);
+        float mediumTransmission = exp(-FogOpticalDepth(position,direction,distance));
+        result += light.colorIntensity.rgb*light.colorIntensity.w*attenuation*cone*phase*visibility*mediumTransmission;
+    }
+    return result;
+}
+
+float4 CalculateFog(int2 pixel, bool coefficients)
+{
+    uint width,height;
+    sceneDepth.GetDimensions(width,height);
+    float depth = sceneDepth.Load(int3(pixel,0));
+    float2 ndc = (float2(pixel)+0.5)/float2(width,height)*float2(2,-2)+float2(-1,1);
+    float4 worldPoint = mul(float4(ndc,depth,1),inverseViewProjection);
+    float3 delta = worldPoint.xyz/worldPoint.w - skyCameraPosition.xyz;
+    float rayLength = max(length(delta),0.0001);
+    float distance = min(rayLength,fogHeight.z);
+    float3 direction = delta/rayLength;
+    float transmittance = exp(-CameraFogOpticalDepth(skyCameraPosition.xyz,direction,distance));
+    if(distance<=fogDistance.x)
+        return coefficients ? float4(0,0,0,rayLength) : float4(0,0,0,1);
+    float3 result = fogColorDensity.rgb*(1-transmittance);
+    if (fogHeight.w > 0.5)
+    {
+        float4 forwardPoint = mul(float4(0,0,1,1),inverseViewProjection);
+        float3 forward = normalize(forwardPoint.xyz/forwardPoint.w-skyCameraPosition.xyz);
+        float3 sunDirection = normalize(float3(-0.5,1,-0.75));
+        float cosine = dot(direction,sunDirection);
+        float g = 0.35;
+        float phase = (1-g*g)/(12.5663706*pow(max(1+g*g-2*g*cosine,0.001),1.5));
+        uint volumeFlags = (uint)fogHeight.w;
+        float scattering = 0;
+        float3 localScattering = 0;
+        float previousDistance = min(distance,fogDistance.x);
+        float previousTransmission = 1;
+        [loop]
+        for (uint step = 0; step < 24; ++step)
+        {
+            float fraction = (step+1)/24.0;
+            float nextDistance = min(distance,fogDistance.x)+(distance-min(distance,fogDistance.x))*fraction*fraction;
+            float midpoint = (previousDistance+nextDistance)*0.5;
+            float3 samplePosition = skyCameraPosition.xyz+direction*midpoint;
+            float nextTransmission = exp(-CameraFogOpticalDepth(skyCameraPosition.xyz,direction,nextDistance));
+            float weight = max(previousTransmission-nextTransmission,0);
+            if ((volumeFlags & 1u) != 0 && cascadeOptions.z > 0)
+                scattering += weight*VolumeVisibility(samplePosition,midpoint*dot(direction,forward));
+            if ((volumeFlags & 2u) != 0 && weight > 0)
+                localScattering += weight*LocalVolumeLighting(samplePosition,direction);
+            previousTransmission = nextTransmission;
+            previousDistance = nextDistance;
+            if (nextTransmission < 0.001) break;
+        }
+        result += float3(1,0.96,0.88)*3.0*cascadeOptions.z*phase*scattering + localScattering;
+    }
+    // Full-resolution composition blends scattering + destination * T.
+    // No scene-color copy or sampled read of the destination is necessary.
+    return coefficients ? float4(StoreHDR(result),rayLength) : float4(StoreHDR(result),transmittance);
+}
+
+float4 FogPS(SkyInput input) : SV_TARGET
+{
+    return CalculateFog(int2(input.position.xy),false);
+}
+
+float4 FogHalfPS(SkyInput input) : SV_TARGET
+{
+    uint width,height;
+    sceneDepth.GetDimensions(width,height);
+    int scale=max(2,(int)fogDistance.z);
+    return CalculateFog(min(int2(input.position.xy)*scale+scale/2,int2(width,height)-1),true);
+}
+
+float4 FogComposePS(SkyInput input) : SV_TARGET
+{
+    int2 pixel = int2(input.position.xy);
+    uint width,height;
+    sceneDepth.GetDimensions(width,height);
+    float depth = sceneDepth.Load(int3(pixel,0));
+    float2 ndc = (float2(pixel)+0.5)/float2(width,height)*float2(2,-2)+float2(-1,1);
+    float4 worldPoint = mul(float4(ndc,depth,1),inverseViewProjection);
+    float3 delta = worldPoint.xyz/worldPoint.w-skyCameraPosition.xyz;
+    float distance = max(length(delta),0.0001);
+    int scale=max(2,(int)fogDistance.z);
+    float2 coordinate = (float2(pixel)-scale/2)/scale;
+    int2 base = int2(floor(coordinate));
+    float2 fraction = frac(coordinate);
+    uint halfWidth,halfHeight;
+    halfFog.GetDimensions(halfWidth,halfHeight);
+    halfWidth=(width+scale-1)/scale;
+    halfHeight=(height+scale-1)/scale;
+    float3 scattering = 0;
+    float weightSum = 0;
+    [unroll]
+    for (int y = 0; y < 2; ++y)
+        [unroll]
+        for (int x = 0; x < 2; ++x)
+        {
+            int2 samplePixel = clamp(base+int2(x,y),int2(0,0),int2(halfWidth,halfHeight)-1);
+            float4 value = halfFog.Load(int3(samplePixel,0));
+            float agreement = abs(value.a-distance)/max(0.05,distance*0.015);
+            float weight = (x ? fraction.x : 1-fraction.x)*(y ? fraction.y : 1-fraction.y)
+                * saturate(1-agreement);
+            scattering += value.rgb*weight;
+            weightSum += weight;
+        }
+    if (weightSum < 0.05) return CalculateFog(pixel,false);
+    float transmission = exp(-CameraFogOpticalDepth(skyCameraPosition.xyz,delta/distance,min(distance,fogHeight.z)));
+    return float4(StoreHDR(scattering/weightSum),transmission);
+}
+
+// Reference composition for GPU output comparisons with the original copy path.
+float4 FogReferencePS(SkyInput input) : SV_TARGET
+{
+    float4 fog=CalculateFog(int2(input.position.xy),false);
+    return float4(StoreHDR(fog.rgb+sceneColor.Load(int3(int2(input.position.xy),0)).rgb*fog.a),1);
+}
+float4 FogComposeReferencePS(SkyInput input) : SV_TARGET
+{
+    float4 fog=FogComposePS(input);
+    return float4(StoreHDR(fog.rgb+sceneColor.Load(int3(int2(input.position.xy),0)).rgb*fog.a),1);
+}

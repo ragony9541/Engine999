@@ -1,0 +1,32 @@
+# RT shader size budget in bytes (bin/Shaders/<name>). The build fails when a compiled
+# shader exceeds its budget: on 2026-10-13 an unnoticed 2x growth made driver PSO
+# compilation take hours. If growth is intentional, measure PSO creation time and raise
+# the number here deliberately. Budgets were set to current size + 15% on 2026-10-15.
+PureRt.cso 730453
+PureRtBloom.cso 7158
+PureRtDenoise.cso 6422
+PureRtGiSpatial.cso 78035
+PureRtHistorySurface.cso 35489
+PureRtMotionBlur.cso 8437
+PureRtNrcComposite.cso 9472
+PureRtNrcQuery.cso 737091
+PureRtNrcSer.cso 791941
+PureRtNrcUpdate.cso 490250
+PureRtNrdComposite.cso 5755
+PureRtNtc.cso 1481007
+PureRtPtFinal.cso 253336
+PureRtPtInitial.cso 128244
+PureRtPtSpatial.cso 985527
+PureRtPtTemporal.cso 992207
+PureRtReGir.cso 10488
+PureRtSer.cso 782911
+PureRtSharcClear.cso 6482
+PureRtSharcQuery.cso 733976
+PureRtSharcResolve.cso 8156
+PureRtSharcSer.cso 787847
+PureRtSharcUpdate.cso 477048
+PureRtTone.cso 7370
+RtClusterPack.cso 4329
+RtHairResolve.cso 4587
+RtHistoryProbe.cso 4154
+RtSkin.cso 9463

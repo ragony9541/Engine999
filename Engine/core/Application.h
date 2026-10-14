@@ -1,0 +1,37 @@
+#pragma once
+#include "Window.h"
+#include "EngineControls.h"
+#include "ViewportOverlay.h"
+#include "Engine/authoring/AuthoringSession.h"
+#include <functional>
+namespace e999 {
+class D3D12Device;
+struct ApplicationHost {
+ D3D12Device* renderDevice=nullptr; // Borrowed from editor across preview/play sessions.
+ HWND viewportParent=nullptr;
+ bool validateGpu=false;
+ bool previewOnly=false;
+ bool escapeQuits=true;
+ std::function<void()> escape;
+ std::function<bool(const MSG&)> filter;
+ std::function<bool(const MSG&)> pointer;
+ AuthoringSession* authoring=nullptr;
+ EngineControls* controls=nullptr;
+ std::function<void(HWND)> viewportReady;
+ std::function<void()> viewportClosing;
+ std::function<void(const EngineStatus&)> update;
+ std::function<void(const EngineStatus&)> frameReady;
+ std::function<ViewportOverlay(const EngineStatus&)> overlay;
+};
+class Application {
+public:
+ void Run(const ApplicationHost& host = {});
+ void Quit();
+private:
+ bool m_Running=false;
+};
+}
+
+
+
+

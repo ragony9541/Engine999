@@ -1,0 +1,60 @@
+require 'ripper'
+require 'tempfile'
+root=File.expand_path('..',__dir__)
+worker=File.read(root+'/Assets/Studio/Worker.rb',encoding:'UTF-8')
+first=worker.index('class StudioGraphicsGroup');last=worker.index('class StudioPhysicsHit',first)
+eval(worker[first...last],TOPLEVEL_BINDING,'Worker.rb')
+def need(ok,msg);raise msg unless ok;end
+template=File.read(root+'/Assets/Studio/Engine.rb',encoding:'UTF-8')
+# Every public graphics wire key must remain documented in the default script.
+covered=[]
+template.scan(/^\s*graphics\.(?:(raster|rt)\.)?(\w+)\s*=/).each do |scope,key|
+  key=key.to_sym
+  if scope
+    covered<<(scope=='rt' ? StudioGraphics::RT : StudioGraphics::RASTER).fetch(key)
+  else
+    covered.concat(key==:use_rt ? [:renderer] : key==:resolution ? [:width,:height] : [key])
+  end
+end
+need((StudioGraphics::KEYS-covered).empty?,"Template lacks: #{StudioGraphics::KEYS-covered}")
+bridge=File.read(root+'/Engine/scripting/RubyRunner.cpp')
+StudioGraphics::KEYS.each { |key| need(bridge.include?('key=="'+key.to_s+'"'),"Bridge lacks #{key}") }
+app=File.read(root+'/Editor/qt/QtStudioApplication.cpp')
+comparison=app[app.index('static bool SameGraphics')...app.index('static bool SameGraphics')+12000]
+bridge.scan(/[bt]=&c\.(\w+)/).flatten.uniq.each { |field| need(comparison.include?("a.#{field}==b.#{field}"),"Preview sync lacks #{field}") }
+# Preview must match actual Ruby execution for both profiles without running game code.
+[false,true].each do |rt|
+  script=template.sub(/graphics\.use_rt = (true|false)/,"graphics.use_rt = #{rt}")
+  runtime=StudioGraphics.new;context=Object.new;context.define_singleton_method(:graphics){runtime}
+  context.instance_eval(script);context.send(:configure_graphics)
+  Tempfile.create(['graphics','.rb']) do |f|
+    f.write("raise 'game code must not run'\n"+script);f.flush
+    preview=StudioGraphics.new;PreviewGraphics.load(f.path,preview)
+    need(preview.changes==runtime.changes,"Preview/runtime differ for #{rt}")
+  end
+  output=runtime.drain
+  need(output[:renderer]==(rt ? :rt : :raster),'Wrong renderer')
+  need(output[:bloom] && output[:fog],'Default effects missing')
+  need(runtime.drain.empty?,'Graphics retransmitted unchanged')
+  if rt
+    need(output[:rt_character] && !output[:rt_ctf] && !output[:rt_omm] && output[:rt_omm_level]==6 && output[:dlss_quality]==:quality && output[:frame_multiplier]==1 && output[:rt_texture_filter]==1,'Default RT feature aliases failed')
+  else
+    need(!output.key?(:rt_character),'Inactive RT profile applied')
+  end
+end
+g=StudioGraphics.new;g.raster.bloom=false;g.rt.bloom=true;g.rt.bloom_strength=0.7;g.rt.dlss=true;g.rt.dlss_quality=:balanced;g.rt.transformer_model=false;g.rt.frame_generation=true;g.rt.frame_multiplier=4;g.rt.texture_filtering=true;g.rt.texture_filter=3;g.rt.ctf=true
+need(!g.drain[:bloom],'RT contaminated raster')
+g.use_rt=true;out=g.drain
+need(out[:bloom] && out[:bloom_strength]==0.7 && out[:dlss_quality]==:balanced && out[:dlss_model]==:legacy && out[:frame_multiplier]==4 && out[:rt_texture_filter]==3 && out[:rt_ctf],'RT profile/enable switches failed')
+g.use_rt=false;need(!g.drain[:bloom],'Raster profile was lost')
+g.preview_scope=:rt;out=g.drain;need(out[:bloom] && !out.key?(:renderer),'Preview override changed Run renderer or ignored RT profile')
+g.preview_scope=:raster;need(!g.drain[:bloom],'Raster preview override ignored profile')
+[-> { g.rt.dlss=1 },-> { g.rt.omm=1 },-> { g.rt.ctf=1 },-> { g.raster.ssr=1 },-> { g.use_rt=:rt },-> { g.rt.unknown=true }].each do |fn|
+  rejected=false;begin;fn.call;rescue StandardError;rejected=true;end;need(rejected,'Invalid toggle accepted')
+end
+Tempfile.create(['invalid-graphics','.rb']) do |f|
+  f.write("def configure_graphics\n graphics.rt.bloom = system('echo unsafe')\nend\n");f.flush
+  rejected=false;begin;PreviewGraphics.load(f.path,StudioGraphics.new);rescue StandardError;rejected=true;end
+  need(rejected,'Preview allowed arbitrary expression')
+end
+puts 'Graphics template coverage, boolean toggles, renderer isolation, preview/runtime parity and history drain passed.'

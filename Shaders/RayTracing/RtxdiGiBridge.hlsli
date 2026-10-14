@@ -1,0 +1,43 @@
+// Engine-owned ReSTIR GI bridge; NVIDIA RTXDI algorithms remain unmodified.
+#include <Rtxdi/GI/ReSTIRGIParameters.h>
+RWStructuredBuffer<RTXDI_PackedGIReservoir> giReservoirs : register(u14);
+#define RTXDI_GI_RESERVOIR_BUFFER giReservoirs
+float3 RAB_GetSurfaceWorldPos(RAB_Surface surface){return surface.position;}
+float3 GiReflectedRadiance(float3 position,float3 radiance,RAB_Surface surface){
+    float3 delta=position-surface.position;float distanceSquared=dot(delta,delta);if(distanceSquared<1e-10||!RAB_IsSurfaceValid(surface))return 0;
+    float3 direction=delta*rsqrt(distanceSquared);float pdf;
+    return max(radiance*EvaluateBrdf(surface.normal,surface.view,direction,surface.color,surface.roughness,surface.metallic,pdf)*max(dot(surface.normal,direction),0),0);
+}
+float RAB_GetGISampleTargetPdfForSurface(float3 position,float3 radiance,RAB_Surface surface){return dot(GiReflectedRadiance(position,radiance,surface),float3(.2126,.7152,.0722));}
+bool RAB_ValidateGISampleWithJacobian(inout float jacobian){return isfinite(jacobian)&&jacobian>.1&&jacobian<10;}
+bool RAB_GetConservativeVisibility(RAB_Surface surface,float3 position){return (rtPreviousPath?PreviousVisibility(OffsetRayOrigin(surface.position,surface.normal),position,false):OpaqueVisibility(OffsetRayOrigin(surface.position,surface.normal),position))>0;}
+bool RAB_GetTemporalConservativeVisibility(RAB_Surface current,RAB_Surface previous,float3 position){return PreviousVisibility(OffsetRayOrigin(previous.position,previous.normal),position,false)>0;}
+#include <Rtxdi/GI/SpatioTemporalResampling.hlsli>
+float3 GiShade(RAB_Surface surface,RTXDI_GIReservoir reservoir){
+    if(!RTXDI_IsValidGIReservoir(reservoir)||reservoir.weightSum<=0||!any(reservoir.radiance>0))return 0;
+    return GiReflectedRadiance(reservoir.position,reservoir.radiance,surface)*reservoir.weightSum*ShadowTransmittance(OffsetRayOrigin(surface.position,surface.normal),reservoir.position);
+}
+float3 IndirectRtxdi(uint2 pixel,RAB_Surface surface,float3 previousPosition,float3 position,float3 normal,float3 radiance,float pdf,inout float specularDistance){
+    RTXDI_GIReservoir initial=RTXDI_MakeGIReservoir(position,normal,radiance,pdf),reservoir=initial;
+    RTXDI_RandomSamplerState rng=RTXDI_InitRandomSampler(pixel,uint(parameters.z),5);
+    uint side=uint(diOptions.z);RTXDI_ReservoirBufferParameters buffers=DiBufferParameters();
+    if(diOptions.y>.5&&giOptions.y<.5&&giOptions.w>.5){
+        float4 current=mul(float4(surface.position,1),currentVp),previous=mul(float4(previousPosition,1),previousVp);
+        float2 uv=current.xy/current.w*float2(.5,-.5)+.5,prevUv=previous.w>1e-6?previous.xy/previous.w*float2(.5,-.5)+.5:uv;
+        float3 motion=float3((prevUv-uv)*parameters.xy,length(previousPosition-previousEye.xyz)-surface.depth);
+        RTXDI_RuntimeParameters runtime=(RTXDI_RuntimeParameters)0;runtime.neighborOffsetMask=255;runtime.frameIndex=uint(parameters.z);
+        RTXDI_GISpatioTemporalResamplingParameters reuse=(RTXDI_GISpatioTemporalResamplingParameters)0;
+        reuse.depthThreshold=.02;reuse.normalThreshold=.95;reuse.biasCorrectionMode=RTXDI_BIAS_CORRECTION_RAY_TRACED;
+        reuse.numSamples=4;reuse.samplingRadius=8;reuse.maxHistoryLength=8;reuse.maxReservoirAge=8;
+        reservoir=RTXDI_GISpatioTemporalResampling(pixel,surface,side^1,motion,initial,rng,runtime,buffers,reuse);
+    }
+    RTXDI_StoreGIReservoir(reservoir,buffers,pixel,side);
+    if(giOptions.z>.5)RTXDI_StoreGIReservoir(initial,buffers,pixel,2);
+    // RR requires independently varying input; select either estimator rather than blending correlated history.
+    if(pathOptions.w>.5&&RTXDI_GetNextRandom(rng)<.5)reservoir=initial;
+    if(!RTXDI_IsValidGIReservoir(reservoir)||reservoir.weightSum<=0||!any(reservoir.radiance>0))return 0;
+    if(specularDistance>0)specularDistance=length(reservoir.position-surface.position);
+    return GiReflectedRadiance(reservoir.position,reservoir.radiance,surface)*reservoir.weightSum*ShadowTransmittance(OffsetRayOrigin(surface.position,surface.normal),reservoir.position);
+}
+
+

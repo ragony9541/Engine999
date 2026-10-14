@@ -1,0 +1,1788 @@
+#include "RasterShader.h"
+#include "D3D12Pipeline.h"
+#include "Engine/renderer/scene/Visibility.h"
+#include "Engine/renderer/resources/Mesh.h"
+#include "Engine/renderer/resources/Texture.h"
+#include "Engine/world/Scene.h"
+#include "Engine/renderer/scene/Camera.h"
+#include "Engine/core/Log.h"
+
+#include <DirectXMath.h>
+#include <d3dcompiler.h>
+#include <cstddef>
+#include <filesystem>
+#include <stdexcept>
+#include <string>
+#include <cstring>
+#include <algorithm>
+#include <cmath>
+#include <sstream>
+#include <iomanip>
+#include <array>
+
+namespace e999
+{
+    namespace
+    {
+        void Check(HRESULT result, const char* message)
+        {
+            if (FAILED(result))
+                throw std::runtime_error(message);
+        }
+
+        Microsoft::WRL::ComPtr<ID3DBlob> CompileShader(
+            const std::filesystem::path& path, const char* entry, const char* target)
+        {
+            return LoadRasterShader(path,entry,target);
+        }
+    }
+
+    void D3D12Pipeline::SetSceneLighting(float environment, float sun)
+    {
+        if (!std::isfinite(environment) || !std::isfinite(sun) || environment < 0 || sun < 0)
+            throw std::invalid_argument("Invalid scene light intensity.");
+        m_EnvironmentIntensity=environment;
+        m_SunIntensity=sun;
+        ResetTaaHistory();
+    }
+
+    D3D12Pipeline::D3D12Pipeline(const D3D12Device& device, UINT width, UINT height, const EnvironmentMap* sharedEnvironment)
+        : m_Environment(sharedEnvironment ? *sharedEnvironment : EnvironmentMap(device)), m_Device(device.GetDevice()), m_Width(width), m_Height(height)
+    {
+        if (width == 0 || height == 0)
+            throw std::invalid_argument("Invalid pipeline dimensions.");
+
+        wchar_t executable[32768]{};
+        const DWORD length = GetModuleFileNameW(nullptr, executable, 32768);
+        if (length == 0 || length >= 32768)
+            throw std::runtime_error("Executable path query failed.");
+        Check(device.GetCommandQueue()->GetTimestampFrequency(&m_TimestampFrequency), "GPU timestamp frequency unavailable.");
+        const auto shaderPath = std::filesystem::path(executable).parent_path() / L"Shaders" / L"Cube.hlsl";
+        const auto vs = CompileShader(shaderPath, "VSMain", "vs_5_1");
+        const auto ps = CompileShader(shaderPath, "PSMain", "ps_5_1");
+        const auto fastPs = CompileShader(shaderPath, "FastPS", "ps_5_1");
+        const auto ssrPs = CompileShader(shaderPath, "SsrPS", "ps_5_1");
+        const auto shadowPs = CompileShader(shaderPath, "ShadowPS", "ps_5_1");
+        const auto glassPs = CompileShader(shaderPath, "GlassPS", "ps_5_1");
+        const auto skyVs = CompileShader(shaderPath, "SkyVS", "vs_5_1");
+        const auto skyPs = CompileShader(shaderPath, "SkyPS", "ps_5_1");
+
+        D3D12_ROOT_PARAMETER parameter{};
+        parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+
+        parameter.Descriptor.ShaderRegister = 0;
+        parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        D3D12_ROOT_SIGNATURE_DESC root{};
+        D3D12_DESCRIPTOR_RANGE range{};
+        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        range.NumDescriptors = 1;
+        range.BaseShaderRegister = 0;
+        D3D12_ROOT_PARAMETER parameters[10] = { parameter };
+        parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        parameters[1].DescriptorTable.NumDescriptorRanges = 1;
+        parameters[1].DescriptorTable.pDescriptorRanges = &range;
+        parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_DESCRIPTOR_RANGE albedoRange = range;
+        albedoRange.BaseShaderRegister = 1;
+        albedoRange.NumDescriptors = 4;
+        parameters[2] = parameters[1];
+        parameters[2].DescriptorTable.pDescriptorRanges = &albedoRange;
+        D3D12_DESCRIPTOR_RANGE environmentRange = range;
+        environmentRange.BaseShaderRegister = 5;
+        environmentRange.NumDescriptors = 3;
+        parameters[3] = parameters[1];
+        parameters[3].DescriptorTable.pDescriptorRanges = &environmentRange;
+        parameters[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        parameters[4].Constants.ShaderRegister = 1;
+        parameters[4].Constants.Num32BitValues = 20;
+        parameters[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_DESCRIPTOR_RANGE sceneRange = range;
+        sceneRange.BaseShaderRegister = 8;
+        sceneRange.NumDescriptors = 2;
+        parameters[5] = parameters[1];
+        parameters[5].DescriptorTable.pDescriptorRanges = &sceneRange;
+        D3D12_STATIC_SAMPLER_DESC sampler{};
+        sampler.Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+        sampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+        sampler.AddressV = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+        sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+        sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+        sampler.BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE;
+        sampler.MaxLOD = D3D12_FLOAT32_MAX;
+        sampler.MaxAnisotropy = 1;
+        sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_STATIC_SAMPLER_DESC samplers[3] = { sampler, sampler, sampler };
+        samplers[1].Filter = D3D12_FILTER_ANISOTROPIC;
+        samplers[1].MaxAnisotropy = 16;
+        samplers[1].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        samplers[1].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        samplers[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        samplers[1].ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+        samplers[1].ShaderRegister = 1;
+        samplers[2].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        samplers[2].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        samplers[2].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        samplers[2].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        samplers[2].ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+        samplers[2].ShaderRegister = 2;
+        root.NumStaticSamplers = 3;
+        root.pStaticSamplers = samplers;
+        parameters[6] = parameter;
+        parameters[6].Descriptor.ShaderRegister = 2;
+        parameters[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_DESCRIPTOR_RANGE localShadowRange = range;
+        localShadowRange.BaseShaderRegister = 10;
+        parameters[7] = parameters[1];
+        parameters[7].DescriptorTable.pDescriptorRanges = &localShadowRange;
+        D3D12_DESCRIPTOR_RANGE fogRange = range;
+        fogRange.BaseShaderRegister = 11;
+        parameters[8] = parameters[1];
+        parameters[8].DescriptorTable.pDescriptorRanges = &fogRange;
+        D3D12_DESCRIPTOR_RANGE aoRange = range;
+        aoRange.BaseShaderRegister = 12;
+        aoRange.NumDescriptors = 3;
+        parameters[9] = parameters[1];
+        parameters[9].DescriptorTable.pDescriptorRanges = &aoRange;
+        root.NumParameters = 10;
+        root.pParameters = parameters;
+        root.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+        Microsoft::WRL::ComPtr<ID3DBlob> serialized;
+        Microsoft::WRL::ComPtr<ID3DBlob> errors;
+        Check(D3D12SerializeRootSignature(&root, D3D_ROOT_SIGNATURE_VERSION_1,
+            serialized.GetAddressOf(), errors.GetAddressOf()), "Root signature serialization failed.");
+        Check(device.GetDevice()->CreateRootSignature(0, serialized->GetBufferPointer(),
+            serialized->GetBufferSize(), IID_PPV_ARGS(m_RootSignature.GetAddressOf())),
+            "Root signature creation failed.");
+
+        const D3D12_INPUT_ELEMENT_DESC elements[] = {
+            { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, static_cast<UINT>(offsetof(MeshVertex, position)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+            { "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, static_cast<UINT>(offsetof(MeshVertex, color)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+            { "NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, static_cast<UINT>(offsetof(MeshVertex, normal)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+            { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, static_cast<UINT>(offsetof(MeshVertex, uv)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+            { "BLENDINDICES",0,DXGI_FORMAT_R32G32B32A32_UINT,0,static_cast<UINT>(offsetof(MeshVertex,joints)),D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0 },
+            { "BLENDWEIGHT",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,static_cast<UINT>(offsetof(MeshVertex,weights)),D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0 },
+        };
+        std::vector<D3D12_INPUT_ELEMENT_DESC> inputs(std::begin(elements),std::end(elements));
+        for(unsigned morph=0;morph<MaxMorphTargets;++morph){inputs.push_back({"MORPHPOS",morph,DXGI_FORMAT_R32G32B32_FLOAT,1,morph*12,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0});inputs.push_back({"MORPHNORMAL",morph,DXGI_FORMAT_R32G32B32_FLOAT,1,MaxMorphTargets*12+morph*12,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0});}
+
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline{};
+        pipeline.pRootSignature = m_RootSignature.Get();
+        pipeline.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
+        pipeline.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+        pipeline.InputLayout = { inputs.data(), static_cast<UINT>(inputs.size()) };
+        pipeline.SampleMask = UINT_MAX;
+        pipeline.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        pipeline.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
+        pipeline.RasterizerState.DepthClipEnable = TRUE;
+        auto& blend = pipeline.BlendState.RenderTarget[0];
+        blend.SrcBlend = D3D12_BLEND_ONE;
+        blend.DestBlend = D3D12_BLEND_ZERO;
+        blend.BlendOp = D3D12_BLEND_OP_ADD;
+        blend.SrcBlendAlpha = D3D12_BLEND_ONE;
+        blend.DestBlendAlpha = D3D12_BLEND_ZERO;
+        blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+        blend.LogicOp = D3D12_LOGIC_OP_NOOP;
+        blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        pipeline.DepthStencilState.DepthEnable = TRUE;
+        pipeline.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+        pipeline.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+        pipeline.DepthStencilState.StencilReadMask = D3D12_DEFAULT_STENCIL_READ_MASK;
+        pipeline.DepthStencilState.StencilWriteMask = D3D12_DEFAULT_STENCIL_WRITE_MASK;
+        pipeline.DepthStencilState.FrontFace = { D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_COMPARISON_FUNC_ALWAYS };
+        pipeline.DepthStencilState.BackFace = pipeline.DepthStencilState.FrontFace;
+        pipeline.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        pipeline.NumRenderTargets = 1;
+        pipeline.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        pipeline.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+        pipeline.SampleDesc.Count = 1;
+        Check(device.GetDevice()->CreateGraphicsPipelineState(&pipeline,
+            IID_PPV_ARGS(m_State.GetAddressOf())), "Cube pipeline creation failed.");
+        auto depthReusePipeline=pipeline;
+        depthReusePipeline.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_LESS_EQUAL;
+        depthReusePipeline.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ZERO;
+        Check(device.GetDevice()->CreateGraphicsPipelineState(&depthReusePipeline,IID_PPV_ARGS(&m_DepthReuseState)),"Depth reuse PSO failed.");
+        depthReusePipeline.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;
+        Check(device.GetDevice()->CreateGraphicsPipelineState(&depthReusePipeline,IID_PPV_ARGS(&m_DepthReuseDoubleSidedState)),"Double-sided depth reuse PSO failed.");
+
+        auto glassPipeline = pipeline;
+        glassPipeline.PS = { glassPs->GetBufferPointer(), glassPs->GetBufferSize() };
+        glassPipeline.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        Check(device.GetDevice()->CreateGraphicsPipelineState(&glassPipeline,
+            IID_PPV_ARGS(m_GlassState.GetAddressOf())), "Glass pipeline creation failed.");
+        const auto oitPs=CompileShader(shaderPath,"GlassOitPS","ps_5_1");
+        auto oitPipeline=glassPipeline;
+        oitPipeline.PS={oitPs->GetBufferPointer(),oitPs->GetBufferSize()};
+        oitPipeline.NumRenderTargets=2;
+        oitPipeline.RTVFormats[1]=DXGI_FORMAT_R16_FLOAT;
+        oitPipeline.BlendState.IndependentBlendEnable=TRUE;
+        auto& accumulation=oitPipeline.BlendState.RenderTarget[0];
+        accumulation.BlendEnable=TRUE;
+        accumulation.SrcBlend=accumulation.DestBlend=accumulation.SrcBlendAlpha=accumulation.DestBlendAlpha=D3D12_BLEND_ONE;
+        auto& revealage=oitPipeline.BlendState.RenderTarget[1];
+        revealage=accumulation;
+        revealage.SrcBlend=revealage.SrcBlendAlpha=D3D12_BLEND_ZERO;
+        revealage.DestBlend=revealage.DestBlendAlpha=D3D12_BLEND_INV_SRC_ALPHA;
+        Check(m_Device->CreateGraphicsPipelineState(&oitPipeline,IID_PPV_ARGS(m_OitState.GetAddressOf())),"OIT pipeline failed.");
+        oitPipeline.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;
+        Check(m_Device->CreateGraphicsPipelineState(&oitPipeline,IID_PPV_ARGS(m_OitDoubleSidedState.GetAddressOf())),"Two-sided OIT pipeline failed.");
+        auto doubleSidedPipeline = pipeline;
+        doubleSidedPipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        Check(device.GetDevice()->CreateGraphicsPipelineState(&doubleSidedPipeline,
+            IID_PPV_ARGS(m_DoubleSidedState.GetAddressOf())), "Double-sided pipeline creation failed.");
+        auto ssrPipeline = pipeline;
+        auto fastPipeline = pipeline;
+        fastPipeline.PS = {fastPs->GetBufferPointer(),fastPs->GetBufferSize()};
+        Check(device.GetDevice()->CreateGraphicsPipelineState(&fastPipeline,
+            IID_PPV_ARGS(m_FastState.GetAddressOf())), "Fast pipeline creation failed.");
+        fastPipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        Check(device.GetDevice()->CreateGraphicsPipelineState(&fastPipeline,
+            IID_PPV_ARGS(m_FastDoubleSidedState.GetAddressOf())), "Fast double-sided pipeline creation failed.");
+        ssrPipeline.PS = {ssrPs->GetBufferPointer(),ssrPs->GetBufferSize()};
+        ssrPipeline.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+        ssrPipeline.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        Check(m_Device->CreateGraphicsPipelineState(&ssrPipeline,
+            IID_PPV_ARGS(m_SsrState.GetAddressOf())), "SSR material pipeline failed.");
+        ssrPipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        Check(m_Device->CreateGraphicsPipelineState(&ssrPipeline,
+            IID_PPV_ARGS(m_SsrDoubleSidedState.GetAddressOf())), "SSR double-sided pipeline failed.");
+        auto skyPipeline = pipeline;
+        skyPipeline.VS = { skyVs->GetBufferPointer(), skyVs->GetBufferSize() };
+        skyPipeline.PS = { skyPs->GetBufferPointer(), skyPs->GetBufferSize() };
+        skyPipeline.InputLayout = { nullptr, 0 };
+        skyPipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        skyPipeline.DepthStencilState.DepthEnable = FALSE;
+        skyPipeline.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        Check(device.GetDevice()->CreateGraphicsPipelineState(&skyPipeline,
+            IID_PPV_ARGS(m_SkyState.GetAddressOf())), "Sky pipeline creation failed.");
+        const auto fogPs = CompileShader(shaderPath, "FogPS", "ps_5_1");
+        auto fogPipeline = skyPipeline;
+        auto& fogBlend=fogPipeline.BlendState.RenderTarget[0];
+        fogBlend.BlendEnable=TRUE;
+        fogBlend.SrcBlend=D3D12_BLEND_ONE; fogBlend.DestBlend=D3D12_BLEND_SRC_ALPHA;
+        fogBlend.BlendOp=D3D12_BLEND_OP_ADD;
+        fogBlend.SrcBlendAlpha=D3D12_BLEND_ZERO; fogBlend.DestBlendAlpha=D3D12_BLEND_ONE;
+        fogBlend.BlendOpAlpha=D3D12_BLEND_OP_ADD;
+        fogPipeline.PS = {fogPs->GetBufferPointer(),fogPs->GetBufferSize()};
+        Check(m_Device->CreateGraphicsPipelineState(&fogPipeline,
+            IID_PPV_ARGS(m_FogState.GetAddressOf())), "Fog pipeline creation failed.");
+        const auto fogHalfPs = CompileShader(shaderPath,"FogHalfPS","ps_5_1");
+        fogBlend.BlendEnable=FALSE;
+        fogPipeline.PS = {fogHalfPs->GetBufferPointer(),fogHalfPs->GetBufferSize()};
+        Check(m_Device->CreateGraphicsPipelineState(&fogPipeline,IID_PPV_ARGS(m_FogHalfState.GetAddressOf())),"Half fog PSO failed.");
+        const auto fogComposePs = CompileShader(shaderPath,"FogComposePS","ps_5_1");
+        fogBlend.BlendEnable=TRUE;
+        fogPipeline.PS = {fogComposePs->GetBufferPointer(),fogComposePs->GetBufferSize()};
+        Check(m_Device->CreateGraphicsPipelineState(&fogPipeline,IID_PPV_ARGS(m_FogComposeState.GetAddressOf())),"Fog compose PSO failed.");
+        fogBlend.BlendEnable=FALSE;
+        const auto fogReferencePs=CompileShader(shaderPath,"FogReferencePS","ps_5_1");
+        fogPipeline.PS={fogReferencePs->GetBufferPointer(),fogReferencePs->GetBufferSize()};
+        Check(m_Device->CreateGraphicsPipelineState(&fogPipeline,IID_PPV_ARGS(&m_FogReferenceState)),"Fog reference PSO failed.");
+        const auto fogComposeReferencePs=CompileShader(shaderPath,"FogComposeReferencePS","ps_5_1");
+        fogPipeline.PS={fogComposeReferencePs->GetBufferPointer(),fogComposeReferencePs->GetBufferSize()};
+        Check(m_Device->CreateGraphicsPipelineState(&fogPipeline,IID_PPV_ARGS(&m_FogComposeReferenceState)),"Fog compose reference PSO failed.");
+        auto aoPipeline = skyPipeline;
+        aoPipeline.DSVFormat = DXGI_FORMAT_UNKNOWN;
+        aoPipeline.RTVFormats[0] = DXGI_FORMAT_R16_FLOAT;
+        const auto aoPs = CompileShader(shaderPath,"SsaoPS","ps_5_1");
+        aoPipeline.PS = {aoPs->GetBufferPointer(),aoPs->GetBufferSize()};
+        Check(m_Device->CreateGraphicsPipelineState(&aoPipeline,IID_PPV_ARGS(m_AoState.GetAddressOf())),"AO PSO failed.");
+        const auto aoBlurPs = CompileShader(shaderPath,"SsaoBlurPS","ps_5_1");
+        aoPipeline.PS = {aoBlurPs->GetBufferPointer(),aoBlurPs->GetBufferSize()};
+        Check(m_Device->CreateGraphicsPipelineState(&aoPipeline,IID_PPV_ARGS(m_AoBlurState.GetAddressOf())),"AO blur PSO failed.");
+        const auto aoDebugPs = CompileShader(shaderPath,"SsaoDebugPS","ps_5_1");
+        aoPipeline.PS = {aoDebugPs->GetBufferPointer(),aoDebugPs->GetBufferSize()};
+        aoPipeline.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        Check(m_Device->CreateGraphicsPipelineState(&aoPipeline,IID_PPV_ARGS(m_AoDebugState.GetAddressOf())),"AO debug PSO failed.");
+        auto shadowPipeline = pipeline;
+        shadowPipeline.PS = { shadowPs->GetBufferPointer(), shadowPs->GetBufferSize() };
+        shadowPipeline.NumRenderTargets = 0;
+        shadowPipeline.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
+        shadowPipeline.RasterizerState.DepthBias = 500;
+        shadowPipeline.RasterizerState.SlopeScaledDepthBias = 1.0f;
+        Check(device.GetDevice()->CreateGraphicsPipelineState(&shadowPipeline,
+            IID_PPV_ARGS(m_ShadowState.GetAddressOf())), "Shadow pipeline creation failed.");
+
+        shadowPipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        Check(device.GetDevice()->CreateGraphicsPipelineState(&shadowPipeline,
+            IID_PPV_ARGS(m_DoubleSidedShadowState.GetAddressOf())), "Double-sided shadow pipeline creation failed.");
+
+        const auto normalDepthPs = CompileShader(shaderPath,"NormalDepthPS","ps_5_1");
+        shadowPipeline.PS = {normalDepthPs->GetBufferPointer(),normalDepthPs->GetBufferSize()};
+        shadowPipeline.NumRenderTargets = 1;
+        shadowPipeline.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        shadowPipeline.RasterizerState.DepthBias = 0;
+        shadowPipeline.RasterizerState.SlopeScaledDepthBias = 0;
+        Check(m_Device->CreateGraphicsPipelineState(&shadowPipeline,
+            IID_PPV_ARGS(m_PreDepthDoubleSidedState.GetAddressOf())), "Double-sided depth prepass failed.");
+        shadowPipeline.RasterizerState.CullMode = pipeline.RasterizerState.CullMode;
+        Check(m_Device->CreateGraphicsPipelineState(&shadowPipeline,
+            IID_PPV_ARGS(m_PreDepthState.GetAddressOf())), "Depth prepass failed.");
+
+        const auto motionPs = CompileShader(shaderPath, "MotionPS", "ps_5_1");
+        auto motionPipeline = shadowPipeline;
+        motionPipeline.NumRenderTargets = 1;
+        motionPipeline.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        motionPipeline.PS = {motionPs->GetBufferPointer(), motionPs->GetBufferSize()};
+        Check(m_Device->CreateGraphicsPipelineState(&motionPipeline,
+            IID_PPV_ARGS(m_MotionState.GetAddressOf())), "Motion pipeline failed.");
+        motionPipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        Check(m_Device->CreateGraphicsPipelineState(&motionPipeline,
+            IID_PPV_ARGS(m_MotionDoubleSidedState.GetAddressOf())), "Double-sided motion pipeline failed.");
+
+        D3D12_DESCRIPTOR_HEAP_DESC heap{};
+        heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+        heap.NumDescriptors = 1;
+        Check(device.GetDevice()->CreateDescriptorHeap(&heap,
+            IID_PPV_ARGS(m_DsvHeap.GetAddressOf())), "Depth descriptor heap creation failed.");
+        D3D12_HEAP_PROPERTIES properties{};
+        properties.Type = D3D12_HEAP_TYPE_DEFAULT;
+        properties.CreationNodeMask = 1;
+        properties.VisibleNodeMask = 1;
+        D3D12_RESOURCE_DESC depth{};
+        depth.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        depth.Width = width;
+        depth.Height = height;
+        depth.DepthOrArraySize = 1;
+        depth.MipLevels = 1;
+        depth.Format = DXGI_FORMAT_D32_FLOAT;
+        depth.SampleDesc.Count = 1;
+        depth.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+        D3D12_CLEAR_VALUE clear{};
+        clear.Format = depth.Format;
+        clear.DepthStencil.Depth = 1.0f;
+        Check(device.GetDevice()->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE,
+            &depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear,
+            IID_PPV_ARGS(m_Depth.GetAddressOf())), "Depth buffer creation failed.");
+        device.GetDevice()->CreateDepthStencilView(m_Depth.Get(), nullptr,
+            m_DsvHeap->GetCPUDescriptorHandleForHeapStart());
+        heap.NumDescriptors = 4;
+        Check(device.GetDevice()->CreateDescriptorHeap(&heap,
+            IID_PPV_ARGS(m_ShadowDsvHeap.GetAddressOf())), "Shadow depth heap creation failed.");
+        heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        Check(device.GetDevice()->CreateDescriptorHeap(&heap,
+            IID_PPV_ARGS(m_ShadowSrvHeap.GetAddressOf())), "Shadow shader heap creation failed.");
+        depth.DepthOrArraySize = 4;
+        depth.Width = ShadowSize;
+        depth.Height = ShadowSize;
+        depth.Format = DXGI_FORMAT_R32_TYPELESS;
+        Check(device.GetDevice()->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE,
+            &depth, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear,
+            IID_PPV_ARGS(m_ShadowMap.GetAddressOf())), "Shadow map creation failed.");
+        D3D12_DEPTH_STENCIL_VIEW_DESC shadowDsv{};
+        shadowDsv.Format = DXGI_FORMAT_D32_FLOAT;
+        shadowDsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+        shadowDsv.Texture2DArray.ArraySize = 1;
+        auto cascadeDsv = m_ShadowDsvHeap->GetCPUDescriptorHandleForHeapStart();
+        for (UINT cascade = 0; cascade < 4; ++cascade)
+        {
+            shadowDsv.Texture2DArray.FirstArraySlice = cascade;
+            m_Device->CreateDepthStencilView(m_ShadowMap.Get(), &shadowDsv, cascadeDsv);
+            cascadeDsv.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+        }
+        D3D12_SHADER_RESOURCE_VIEW_DESC shadowSrv{};
+        shadowSrv.Format = DXGI_FORMAT_R32_FLOAT;
+        shadowSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+        shadowSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        shadowSrv.Texture2DArray.MipLevels = 1;
+        shadowSrv.Texture2DArray.ArraySize = 4;
+        device.GetDevice()->CreateShaderResourceView(m_ShadowMap.Get(), &shadowSrv,
+            m_ShadowSrvHeap->GetCPUDescriptorHandleForHeapStart());
+        auto localDepth = depth;
+        localDepth.Width = localDepth.Height = LocalShadowSize;
+        localDepth.DepthOrArraySize = LocalShadowSlices;
+        Check(m_Device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE,
+            &localDepth, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear,
+            IID_PPV_ARGS(m_LocalShadowMap.GetAddressOf())), "Local shadow array failed.");
+        D3D12_DESCRIPTOR_HEAP_DESC localHeap{};
+        localHeap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+        localHeap.NumDescriptors = LocalShadowSlices;
+        Check(m_Device->CreateDescriptorHeap(&localHeap,
+            IID_PPV_ARGS(m_LocalShadowDsvHeap.GetAddressOf())), "Local shadow DSV heap failed.");
+        auto localHandle = m_LocalShadowDsvHeap->GetCPUDescriptorHandleForHeapStart();
+        for (UINT slice = 0; slice < LocalShadowSlices; ++slice)
+        {
+            D3D12_DEPTH_STENCIL_VIEW_DESC view{};
+            view.Format = DXGI_FORMAT_D32_FLOAT;
+            view.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+            view.Texture2DArray.FirstArraySlice = slice;
+            view.Texture2DArray.ArraySize = 1;
+            m_Device->CreateDepthStencilView(m_LocalShadowMap.Get(), &view, localHandle);
+            localHandle.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+        }
+        m_SrvDescriptorSize = device.GetDevice()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        D3D12_RESOURCE_DESC sceneCopy{};
+        sceneCopy.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        sceneCopy.Width = width;
+        sceneCopy.Height = height;
+        sceneCopy.DepthOrArraySize = sceneCopy.MipLevels = 1;
+        sceneCopy.SampleDesc.Count = 1;
+        sceneCopy.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        Check(device.GetDevice()->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE,
+            &sceneCopy, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+            IID_PPV_ARGS(m_SceneColor.GetAddressOf())), "Scene color copy creation failed.");
+        sceneCopy.Format = DXGI_FORMAT_R32_TYPELESS;
+        Check(device.GetDevice()->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE,
+            &sceneCopy, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+            IID_PPV_ARGS(m_SceneDepth.GetAddressOf())), "Scene depth copy creation failed.");
+        D3D12_RESOURCE_DESC hdr = sceneCopy;
+        hdr.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        hdr.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        Check(m_Device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE,
+            &hdr, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+            IID_PPV_ARGS(m_HdrColor.GetAddressOf())), "HDR color buffer creation failed.");
+        D3D12_DESCRIPTOR_HEAP_DESC hdrHeap{};
+        hdrHeap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        hdrHeap.NumDescriptors = 1;
+        Check(m_Device->CreateDescriptorHeap(&hdrHeap, IID_PPV_ARGS(m_HdrRtvHeap.GetAddressOf())), "HDR RTV heap creation failed.");
+        m_Device->CreateRenderTargetView(m_HdrColor.Get(), nullptr, m_HdrRtvHeap->GetCPUDescriptorHandleForHeapStart());
+        auto aoHeap = hdrHeap;
+        aoHeap.NumDescriptors = 3;
+        Check(m_Device->CreateDescriptorHeap(&aoHeap,IID_PPV_ARGS(m_AoRtv.GetAddressOf())),"AO RTV heap failed.");
+        auto aoRtv = m_AoRtv->GetCPUDescriptorHandleForHeapStart();
+        auto aoDesc = hdr;
+        aoDesc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        D3D12_CLEAR_VALUE aoClear{};
+        aoClear.Format = aoDesc.Format;
+        Check(m_Device->CreateCommittedResource(&properties,D3D12_HEAP_FLAG_NONE,&aoDesc,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,&aoClear,IID_PPV_ARGS(m_AoGeometry.GetAddressOf())),"AO geometry failed.");
+        m_Device->CreateRenderTargetView(m_AoGeometry.Get(),nullptr,aoRtv);
+        aoDesc.Format = DXGI_FORMAT_R16_FLOAT;
+        aoDesc.Width = (width+1)/2;
+        aoDesc.Height = (height+1)/2;
+        aoClear.Format = aoDesc.Format;
+        aoClear.Color[0] = 1;
+        for (auto& target : m_Ao)
+        {
+            aoRtv.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            Check(m_Device->CreateCommittedResource(&properties,D3D12_HEAP_FLAG_NONE,&aoDesc,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,&aoClear,IID_PPV_ARGS(target.GetAddressOf())),"AO target failed.");
+            m_Device->CreateRenderTargetView(target.Get(),nullptr,aoRtv);
+        }
+        auto halfDesc = hdr;
+        halfDesc.Width = (width+1)/2;
+        halfDesc.Height = (height+1)/2;
+        Check(m_Device->CreateCommittedResource(&properties,D3D12_HEAP_FLAG_NONE,&halfDesc,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,nullptr,IID_PPV_ARGS(m_HalfFogTexture.GetAddressOf())),"Half fog texture failed.");
+        Check(m_Device->CreateDescriptorHeap(&hdrHeap,IID_PPV_ARGS(m_HalfFogRtv.GetAddressOf())),"Half fog RTV failed.");
+        m_Device->CreateRenderTargetView(m_HalfFogTexture.Get(),nullptr,m_HalfFogRtv->GetCPUDescriptorHandleForHeapStart());
+        hdrHeap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        hdrHeap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        hdrHeap.NumDescriptors = 6;
+        Check(m_Device->CreateDescriptorHeap(&hdrHeap, IID_PPV_ARGS(m_PostSrvHeap.GetAddressOf())), "Post-process SRV heap creation failed.");
+        D3D12_SHADER_RESOURCE_VIEW_DESC hdrSrv{};
+        hdrSrv.Format = hdr.Format;
+        hdrSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        hdrSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        hdrSrv.Texture2D.MipLevels = 1;
+        m_Device->CreateShaderResourceView(m_HdrColor.Get(), &hdrSrv, m_PostSrvHeap->GetCPUDescriptorHandleForHeapStart());
+        D3D12_DESCRIPTOR_RANGE hdrRange{};
+        hdrRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        hdrRange.NumDescriptors = 1;
+        D3D12_ROOT_PARAMETER postParameters[5]{};
+        postParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        postParameters[0].DescriptorTable.NumDescriptorRanges = 1;
+        postParameters[0].DescriptorTable.pDescriptorRanges = &hdrRange;
+        postParameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        postParameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        postParameters[1].Constants.Num32BitValues = 12;
+        postParameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_ROOT_SIGNATURE_DESC postRoot{};
+        D3D12_DESCRIPTOR_RANGE bloomRange = hdrRange;
+        bloomRange.BaseShaderRegister = 1;
+        postParameters[2] = postParameters[0];
+        postParameters[2].DescriptorTable.pDescriptorRanges = &bloomRange;
+        D3D12_STATIC_SAMPLER_DESC postSampler{};
+        postSampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        postSampler.AddressU = postSampler.AddressV = postSampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        postSampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+        postSampler.MaxAnisotropy = 1;
+        postSampler.MaxLOD = D3D12_FLOAT32_MAX;
+        postSampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        postRoot.NumStaticSamplers = 1;
+        postRoot.pStaticSamplers = &postSampler;
+        D3D12_DESCRIPTOR_RANGE motionRange = hdrRange, historyRange = hdrRange;
+        motionRange.BaseShaderRegister = 2;
+        historyRange.BaseShaderRegister = 3;
+        postParameters[3] = postParameters[0];
+        postParameters[3].DescriptorTable.pDescriptorRanges = &motionRange;
+        postParameters[4] = postParameters[0];
+        postParameters[4].DescriptorTable.pDescriptorRanges = &historyRange;
+        postRoot.NumParameters = 5;
+        postRoot.pParameters = postParameters;
+        Check(D3D12SerializeRootSignature(&postRoot, D3D_ROOT_SIGNATURE_VERSION_1,
+            serialized.ReleaseAndGetAddressOf(), errors.ReleaseAndGetAddressOf()), "Post-process root serialization failed.");
+        Check(m_Device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
+            IID_PPV_ARGS(m_PostRootSignature.GetAddressOf())), "Post-process root creation failed.");
+        const auto postPath = shaderPath.parent_path() / L"PostProcess.hlsl";
+        const auto postVs = CompileShader(postPath, "PostVS", "vs_5_1");
+        const auto postPs = CompileShader(postPath, "PostPS", "ps_5_1");
+        auto postPipeline = skyPipeline;
+        postPipeline.pRootSignature = m_PostRootSignature.Get();
+        postPipeline.VS = {postVs->GetBufferPointer(), postVs->GetBufferSize()};
+        postPipeline.PS = {postPs->GetBufferPointer(), postPs->GetBufferSize()};
+        postPipeline.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        postPipeline.DSVFormat = DXGI_FORMAT_UNKNOWN;
+        Check(m_Device->CreateGraphicsPipelineState(&postPipeline, IID_PPV_ARGS(m_PostState.GetAddressOf())),
+            "Post-process pipeline creation failed.");
+        const auto extractPs = CompileShader(postPath, "BloomExtractPS", "ps_5_1");
+        const auto blurPs = CompileShader(postPath, "BloomBlurPS", "ps_5_1");
+        postPipeline.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        const auto oitComposePs=CompileShader(postPath,"OitComposePS","ps_5_1");
+        postPipeline.PS={oitComposePs->GetBufferPointer(),oitComposePs->GetBufferSize()};
+        Check(m_Device->CreateGraphicsPipelineState(&postPipeline,IID_PPV_ARGS(m_OitComposeState.GetAddressOf())),"OIT composition failed.");
+        postPipeline.PS = {extractPs->GetBufferPointer(), extractPs->GetBufferSize()};
+        Check(m_Device->CreateGraphicsPipelineState(&postPipeline, IID_PPV_ARGS(m_BloomExtractState.GetAddressOf())), "Bloom extraction pipeline failed.");
+        postPipeline.PS = {blurPs->GetBufferPointer(), blurPs->GetBufferSize()};
+        Check(m_Device->CreateGraphicsPipelineState(&postPipeline, IID_PPV_ARGS(m_BloomBlurState.GetAddressOf())), "Bloom blur pipeline failed.");
+        m_BloomWidth = std::max(1u, (width + 1) / 2);
+        m_BloomHeight = std::max(1u, (height + 1) / 2);
+        hdr.Width = m_BloomWidth; hdr.Height = m_BloomHeight;
+        hdrHeap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        hdrHeap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+        hdrHeap.NumDescriptors = 2;
+        Check(m_Device->CreateDescriptorHeap(&hdrHeap, IID_PPV_ARGS(m_BloomRtvHeap.GetAddressOf())), "Bloom RTV heap failed.");
+        auto bloomRtv = m_BloomRtvHeap->GetCPUDescriptorHandleForHeapStart();
+        auto bloomSrv = m_PostSrvHeap->GetCPUDescriptorHandleForHeapStart();
+        for (auto& resource : m_Bloom)
+        {
+            Check(m_Device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE,
+                &hdr, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+                IID_PPV_ARGS(resource.GetAddressOf())), "Bloom buffer creation failed.");
+            m_Device->CreateRenderTargetView(resource.Get(), nullptr, bloomRtv);
+            bloomSrv.ptr += m_SrvDescriptorSize;
+            m_Device->CreateShaderResourceView(resource.Get(), &hdrSrv, bloomSrv);
+            bloomRtv.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        }
+        const auto meterPs = CompileShader(postPath, "MeterPS", "ps_5_1");
+        postPipeline.RTVFormats[0] = DXGI_FORMAT_R32_FLOAT;
+        postPipeline.PS = {meterPs->GetBufferPointer(), meterPs->GetBufferSize()};
+        Check(m_Device->CreateGraphicsPipelineState(&postPipeline, IID_PPV_ARGS(m_MeterState.GetAddressOf())), "Exposure pipeline failed.");
+        hdr.Width = hdr.Height = 64;
+        hdr.Format = DXGI_FORMAT_R32_FLOAT;
+        Check(m_Device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE,
+            &hdr, D3D12_RESOURCE_STATE_COPY_SOURCE, nullptr,
+            IID_PPV_ARGS(m_Meter.GetAddressOf())), "Exposure meter failed.");
+        hdrHeap.NumDescriptors = 1;
+        Check(m_Device->CreateDescriptorHeap(&hdrHeap, IID_PPV_ARGS(m_MeterRtv.GetAddressOf())), "Exposure RTV failed.");
+        m_Device->CreateRenderTargetView(m_Meter.Get(), nullptr, m_MeterRtv->GetCPUDescriptorHandleForHeapStart());
+        m_Device->GetCopyableFootprints(&hdr, 0, 1, 0, &m_MeterFootprint, nullptr, nullptr, &m_MeterBytes);
+        D3D12_HEAP_PROPERTIES readbackHeap{};
+        readbackHeap.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC readback{};
+        readback.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        readback.Width = m_MeterBytes;
+        readback.Height = readback.DepthOrArraySize = readback.MipLevels = 1;
+        readback.SampleDesc.Count = 1;
+        readback.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        Check(m_Device->CreateCommittedResource(&readbackHeap, D3D12_HEAP_FLAG_NONE,
+            &readback, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+            IID_PPV_ARGS(m_MeterReadback.GetAddressOf())), "Exposure readback failed.");
+        const auto taaPs = CompileShader(postPath, "TaaPS", "ps_5_1");
+        postPipeline.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        postPipeline.PS = {taaPs->GetBufferPointer(), taaPs->GetBufferSize()};
+        Check(m_Device->CreateGraphicsPipelineState(&postPipeline,
+            IID_PPV_ARGS(m_TaaState.GetAddressOf())), "TAA pipeline failed.");
+        hdr.Width = width; hdr.Height = height;
+        hdr.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        hdrHeap.NumDescriptors = 3;
+        Check(m_Device->CreateDescriptorHeap(&hdrHeap, IID_PPV_ARGS(m_TaaRtvHeap.GetAddressOf())), "TAA RTV heap failed.");
+        Microsoft::WRL::ComPtr<ID3D12Resource>* taaResources[] = {&m_Motion, &m_TaaHistory[0], &m_TaaHistory[1]};
+        auto taaRtv = m_TaaRtvHeap->GetCPUDescriptorHandleForHeapStart();
+        auto taaSrv = m_PostSrvHeap->GetCPUDescriptorHandleForHeapStart();
+        taaSrv.ptr += static_cast<SIZE_T>(m_SrvDescriptorSize) * 3;
+        hdrSrv.Format = hdr.Format;
+        for (auto* resource : taaResources)
+        {
+            Check(m_Device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE,
+                &hdr, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+                IID_PPV_ARGS(resource->GetAddressOf())), "TAA buffer failed.");
+            m_Device->CreateRenderTargetView(resource->Get(), nullptr, taaRtv);
+            m_Device->CreateShaderResourceView(resource->Get(), &hdrSrv, taaSrv);
+            taaRtv.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            taaSrv.ptr += m_SrvDescriptorSize;
+        }
+        D3D12_HEAP_PROPERTIES lightHeap{};
+        lightHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_RESOURCE_DESC lightBuffer{};
+        lightBuffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        lightBuffer.Width = 6912;
+        lightBuffer.Height = lightBuffer.DepthOrArraySize = lightBuffer.MipLevels = 1;
+        lightBuffer.SampleDesc.Count = 1;
+        lightBuffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        Check(m_Device->CreateCommittedResource(&lightHeap, D3D12_HEAP_FLAG_NONE,
+            &lightBuffer, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+            IID_PPV_ARGS(m_LightConstants.GetAddressOf())), "Light constant buffer failed.");
+        Log::Info("TAA and per-object motion vectors ready.");
+        Log::Info("HDR and half-resolution Bloom ready.");
+    }
+
+    void D3D12Pipeline::SetGpuProfiling(bool enabled)
+    {
+        m_GpuProfiling = enabled;
+        m_ProfileFrames = 0;
+        m_GpuAccumulated.fill(0);
+        m_GpuTimes.fill(0);
+        m_ProfileStart = std::chrono::steady_clock::now();
+    }
+
+    void D3D12Pipeline::CompleteGpuProfile()
+    {
+        if (!m_ProfilePending) return;
+        m_ProfilePending = false;
+        void* mapped = nullptr;
+        D3D12_RANGE read{0,13*sizeof(UINT64)};
+        Check(m_TimestampReadback->Map(0,&read,&mapped), "GPU timings map failed.");
+        const auto* timestamps = static_cast<const UINT64*>(mapped);
+        for (size_t i = 0; i < m_GpuTimes.size(); ++i)
+        {
+            m_GpuTimes[i] = timestamps[i+1] >= timestamps[i] ?
+                static_cast<double>(timestamps[i+1]-timestamps[i])*1000.0/static_cast<double>(m_TimestampFrequency) : 0;
+            m_GpuAccumulated[i] += m_GpuTimes[i];
+        }
+        D3D12_RANGE written{0,0};
+        m_TimestampReadback->Unmap(0,&written);
+        if(!m_GpuProfiling) return;
+        ++m_ProfileFrames;
+        const auto now = std::chrono::steady_clock::now();
+        if (now-m_ProfileStart < std::chrono::seconds(1)) return;
+        const char* names[] = {"CSM","Local shadows","Motion","SSAO","Opaque","SSR","Glass","Fog","TAA","Exposure","Bloom","Tone map"};
+        std::ostringstream output;
+        output << std::fixed << std::setprecision(3) << "GPU ms (" << m_ProfileFrames << " frames): ";
+        double total = 0;
+        for (size_t i = 0; i < m_GpuTimes.size(); ++i)
+        {
+            const double average = m_GpuAccumulated[i]/m_ProfileFrames;
+            total += average;
+            output << names[i] << '=' << average << "  ";
+        }
+        output << "Total=" << total;
+        Log::Info(output.str().c_str());
+        m_GpuAccumulated.fill(0);
+        m_ProfileFrames = 0;
+        m_ProfileStart = now;
+    }
+
+    void D3D12Pipeline::SetFogDensity(float density)
+    {
+        if (!std::isfinite(density)) return;
+        m_FogDensity = std::clamp(density,0.0f,0.3f);
+        ResetTaaHistory();
+    }
+
+    void D3D12Pipeline::SetFogHeight(float height, float falloff)
+    {
+        if (!std::isfinite(height) || !std::isfinite(falloff)) return;
+        m_FogHeight = height;
+        m_FogFalloff = std::clamp(falloff,0.0f,4.0f);
+        ResetTaaHistory();
+    }
+
+    void D3D12Pipeline::SetFogDistance(float start, float transition)
+    {
+        if (!std::isfinite(start) || !std::isfinite(transition)) return;
+        m_FogStart = std::clamp(start,0.0f,200.0f);
+        m_FogTransition = std::clamp(transition,0.0f,200.0f);
+        ResetTaaHistory();
+    }
+
+    void D3D12Pipeline::SetFogColor(const DirectX::XMFLOAT3& color)
+    {
+        if (!std::isfinite(color.x) || !std::isfinite(color.y) || !std::isfinite(color.z)) return;
+        m_FogColor = {std::clamp(color.x,0.0f,16.0f),std::clamp(color.y,0.0f,16.0f),std::clamp(color.z,0.0f,16.0f)};
+        ResetTaaHistory();
+    }
+
+    void D3D12Pipeline::AdvanceWind(float seconds)
+    {
+        if (m_WindEnabled && std::isfinite(seconds))
+            m_WindTime = std::fmod(m_WindTime + std::clamp(seconds,0.0f,0.1f), 62.83185307179586);
+    }
+
+    void D3D12Pipeline::SetExposureDeltaTime(float seconds)
+    {
+        if (!std::isfinite(seconds)) throw std::invalid_argument("Exposure delta time must be finite.");
+        m_ExposureDeltaTime = std::clamp(seconds, 0.0f, 0.1f);
+    }
+
+    void D3D12Pipeline::CompleteExposure()
+    {
+        if (!m_MeterPending) return;
+        m_MeterPending = false;
+        unsigned char* data = nullptr;
+        D3D12_RANGE range{0, static_cast<SIZE_T>(m_MeterBytes)};
+        Check(m_MeterReadback->Map(0, &range, reinterpret_cast<void**>(&data)), "Exposure readback map failed.");
+        std::array<float, 4096> samples{};
+        size_t count = 0;
+        for (UINT y = 0; y < 64; ++y)
+            for (UINT x = 0; x < 64; ++x)
+            {
+                float value;
+                std::memcpy(&value, data + m_MeterFootprint.Offset + y * m_MeterFootprint.Footprint.RowPitch + x * sizeof(float), sizeof(float));
+                if (std::isfinite(value)) samples[count++] = value;
+            }
+        D3D12_RANGE written{0, 0};
+        m_MeterReadback->Unmap(0, &written);
+        if (!m_AutoExposure || count < 10) return;
+        const size_t first = count / 10, last = count * 9 / 10;
+        std::nth_element(samples.begin(),samples.begin()+first,samples.begin()+count);
+        std::nth_element(samples.begin()+first,samples.begin()+last,samples.begin()+count);
+        float sum = 0;
+        for (size_t i = first; i < last; ++i) sum += samples[i];
+        const float target = std::clamp(std::log2(0.18f) - sum / static_cast<float>(last - first), -6.0f, 6.0f);
+        const float speed = target < m_ExposureEV ? 3.0f : 1.0f;
+        m_ExposureEV += (target - m_ExposureEV) * (1.0f - std::exp(-speed * m_MeterDeltaTime));
+    }
+
+    void D3D12Pipeline::SetBloomStrength(float value)
+    {
+        if (!std::isfinite(value)) throw std::invalid_argument("Bloom strength must be finite.");
+        m_BloomStrength = std::clamp(value, 0.0f, 2.0f);
+    }
+
+    void D3D12Pipeline::SetExposureEV(float value)
+    {
+        if (!std::isfinite(value)) throw std::invalid_argument("Exposure must be finite.");
+        m_ExposureEV = std::clamp(value, -10.0f, 10.0f);
+        m_AutoExposure = false;
+    }
+
+    void D3D12Pipeline::SetExposureCompensation(float ev)
+    {
+        if (!std::isfinite(ev)) throw std::invalid_argument("Exposure compensation must be finite.");
+        m_ExposureCompensation=std::clamp(ev,-5.f,5.f);
+    }
+    void D3D12Pipeline::SetColorGrade(float temperature,float tint,float saturation,float contrast)
+    {
+        if (!std::isfinite(temperature) || !std::isfinite(tint) || !std::isfinite(saturation) || !std::isfinite(contrast))
+            throw std::invalid_argument("Color grade must be finite.");
+        m_ColorGrade={std::clamp(temperature,-1.f,1.f),std::clamp(tint,-1.f,1.f),std::clamp(saturation,0.f,2.f),std::clamp(contrast,.5f,2.f)};
+    }
+    void D3D12Pipeline::EnsureOitTargets()
+    {
+        if (m_OitAccumulation) return;
+        D3D12_HEAP_PROPERTIES heap{}; heap.Type=D3D12_HEAP_TYPE_DEFAULT;
+        auto desc=m_HdrColor->GetDesc();
+        Check(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,nullptr,
+            IID_PPV_ARGS(m_OitAccumulation.GetAddressOf())),"OIT accumulation allocation failed.");
+        desc.Format=DXGI_FORMAT_R16_FLOAT;
+        Check(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,nullptr,
+            IID_PPV_ARGS(m_OitRevealage.GetAddressOf())),"OIT revealage allocation failed.");
+        D3D12_DESCRIPTOR_HEAP_DESC descriptors{}; descriptors.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV; descriptors.NumDescriptors=2;
+        Check(m_Device->CreateDescriptorHeap(&descriptors,IID_PPV_ARGS(m_OitRtv.GetAddressOf())),"OIT RTV failed.");
+        auto rtv=m_OitRtv->GetCPUDescriptorHandleForHeapStart();
+        m_Device->CreateRenderTargetView(m_OitAccumulation.Get(),nullptr,rtv);
+        rtv.ptr+=m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        m_Device->CreateRenderTargetView(m_OitRevealage.Get(),nullptr,rtv);
+        descriptors.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; descriptors.NumDescriptors=3; descriptors.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        Check(m_Device->CreateDescriptorHeap(&descriptors,IID_PPV_ARGS(m_OitSrv.GetAddressOf())),"OIT SRV failed.");
+        auto srv=m_OitSrv->GetCPUDescriptorHandleForHeapStart();
+        m_Device->CreateShaderResourceView(m_SceneColor.Get(),nullptr,srv); srv.ptr+=m_SrvDescriptorSize;
+        m_Device->CreateShaderResourceView(m_OitAccumulation.Get(),nullptr,srv); srv.ptr+=m_SrvDescriptorSize;
+        m_Device->CreateShaderResourceView(m_OitRevealage.Get(),nullptr,srv);
+    }
+    void D3D12Pipeline::PrepareTextureDescriptors(const Scene& scene)
+    {
+        if (scene.GetObjects().size() > (D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 - 11 - m_ObjectProbes.size()*3) / 4)
+            throw std::runtime_error("Too many scene texture descriptors.");
+        std::vector<std::shared_ptr<const Texture>> descriptorTextures;
+        descriptorTextures.reserve(scene.GetObjects().size()*4);
+        for (const auto& object : scene.GetObjects())
+        {
+            descriptorTextures.push_back(object.material.albedoTexture);
+            descriptorTextures.push_back(object.material.normalTexture);
+            descriptorTextures.push_back(object.material.roughnessTexture);
+            descriptorTextures.push_back(object.material.metallicTexture);
+        }
+        const bool hdri = m_Environment.IsHdriEnabled();
+        if (m_TextureDescriptorsReady && m_CachedHdri == hdri && m_CachedTextures == descriptorTextures) return;
+        // SRV descriptors do not own their resources. Retain the exact probe
+        // versions until this frame slot's fence retires before rewriting them.
+        auto& environments=m_FrameEnvironments[m_ActiveFrame];
+        environments.clear();
+        environments.push_back(m_Environment);
+        for (const auto& probe:m_ObjectProbes) if(probe) environments.push_back(*probe);
+        const UINT required = static_cast<UINT>(scene.GetObjects().size()) * 4 + 11 + static_cast<UINT>(m_ObjectProbes.size())*3;
+        if (m_ShadowSrvHeap->GetDesc().NumDescriptors < required)
+        {
+    D3D12_DESCRIPTOR_HEAP_DESC heap{};
+            heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+            heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+            heap.NumDescriptors = required;
+            Check(m_Device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(m_ShadowSrvHeap.ReleaseAndGetAddressOf())),
+                "Scene texture descriptor heap creation failed.");
+        }
+        auto handle = m_ShadowSrvHeap->GetCPUDescriptorHandleForHeapStart();
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format = DXGI_FORMAT_R32_FLOAT;
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Texture2D.MipLevels = 1;
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+        srv.Texture2DArray.MipLevels = 1;
+        srv.Texture2DArray.ArraySize = 4;
+        m_Device->CreateShaderResourceView(m_ShadowMap.Get(), &srv, handle);
+        srv = {};
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Texture2D.MipLevels = 1;
+        handle.ptr += m_SrvDescriptorSize;
+        m_Environment.CreateViews(m_Device.Get(), handle, m_SrvDescriptorSize);
+        handle.ptr += static_cast<SIZE_T>(m_SrvDescriptorSize) * 3;
+        srv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        m_Device->CreateShaderResourceView(m_SceneColor.Get(), &srv, handle);
+        handle.ptr += m_SrvDescriptorSize;
+        srv.Format = DXGI_FORMAT_R32_FLOAT;
+        m_Device->CreateShaderResourceView(m_SceneDepth.Get(), &srv, handle);
+        srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        for (const auto& object : scene.GetObjects())
+        {
+            const std::shared_ptr<const Texture> textures[] = {
+                object.material.albedoTexture, object.material.normalTexture,
+                object.material.roughnessTexture, object.material.metallicTexture
+            };
+            for (UINT slot = 0; slot < 4; ++slot)
+            {
+                const auto& texture = textures[slot];
+                if (slot > 0 && texture && texture->GetViewFormat() != DXGI_FORMAT_R8G8B8A8_UNORM)
+                    throw std::invalid_argument("Normal, roughness and metallic textures must use Linear color space.");
+                handle.ptr += m_SrvDescriptorSize;
+                srv.Format = texture ? texture->GetViewFormat() : DXGI_FORMAT_R8G8B8A8_UNORM;
+                srv.Texture2D.MipLevels = texture ? texture->GetMipCount() : 1;
+                m_Device->CreateShaderResourceView(texture ? texture->GetResource() : nullptr, &srv, handle);
+            }
+        }
+        handle.ptr += m_SrvDescriptorSize;
+        D3D12_SHADER_RESOURCE_VIEW_DESC localSrv{};
+        localSrv.Format = DXGI_FORMAT_R32_FLOAT;
+        localSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+        localSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        localSrv.Texture2DArray.MipLevels = 1;
+        localSrv.Texture2DArray.ArraySize = LocalShadowSlices;
+        m_Device->CreateShaderResourceView(m_LocalShadowMap.Get(), &localSrv, handle);
+        handle.ptr += m_SrvDescriptorSize;
+        srv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        srv.Texture2D.MipLevels = 1;
+        m_Device->CreateShaderResourceView(m_HalfFogTexture.Get(),&srv,handle);
+        handle.ptr += m_SrvDescriptorSize;
+        srv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        m_Device->CreateShaderResourceView(m_AoGeometry.Get(),&srv,handle);
+        srv.Format = DXGI_FORMAT_R16_FLOAT;
+        for (const auto& target : m_Ao)
+        {
+            handle.ptr += m_SrvDescriptorSize;
+            m_Device->CreateShaderResourceView(target.Get(),&srv,handle);
+        }
+        for (const auto& probe : m_ObjectProbes)
+        {
+            handle.ptr += m_SrvDescriptorSize;
+            (probe ? *probe : m_Environment).CreateViews(m_Device.Get(),handle,m_SrvDescriptorSize);
+            handle.ptr += static_cast<SIZE_T>(m_SrvDescriptorSize)*2;
+        }
+        m_CachedTextures = std::move(descriptorTextures);
+        m_CachedHdri = hdri;
+        m_TextureDescriptorsReady = true;
+    }
+
+    void D3D12Pipeline::DrawScene(
+        ID3D12GraphicsCommandList* list, ID3D12Resource* backBuffer, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+        const Scene& scene, const DirectX::XMFLOAT4X4& unjitteredViewProjection, const DirectX::XMFLOAT3& cameraPosition,
+        const float (&clearColor)[4])
+    {
+        using namespace DirectX;
+        auto frameObjects = scene.GetObjects();
+        m_LodCount = m_OcclusionCulled = 0;
+        if (m_PreviousScene != &scene) m_LodHistory.clear();
+        m_LodHistory.resize(frameObjects.size());
+        for (size_t i=0;i<frameObjects.size();++i)
+        {
+            auto& object=frameObjects[i];
+            if (!m_LodEnabled || m_ProbeCapture || object.lods.empty()) continue;
+            const float diameter=VisibilityTiles::PixelDiameter(object,XMLoadFloat4x4(&unjitteredViewProjection),m_Width,m_Height);
+            unsigned selected=0;
+            float previousThreshold=std::numeric_limits<float>::infinity();
+            for (unsigned j=0;j<object.lods.size();++j)
+            {
+                const auto& lod=object.lods[j];
+                if (!lod.mesh || !std::isfinite(lod.maximumPixelDiameter) || lod.maximumPixelDiameter<=0 || lod.maximumPixelDiameter>=previousThreshold)
+                    throw std::invalid_argument("LOD thresholds must be positive and strictly descending.");
+                previousThreshold=lod.maximumPixelDiameter;
+                const float threshold=lod.maximumPixelDiameter*(m_LodHistory[i]>=j+1 ? 1.15f : .85f);
+                if (diameter<threshold) selected=j+1;
+            }
+            m_LodHistory[i]=selected;
+            if (selected) { object.mesh=object.lods[selected-1].mesh; ++m_LodCount; }
+        }
+        VisibilityTiles occlusion;
+        std::vector<bool> hidden(frameObjects.size());
+        if (m_OcclusionCulling && !m_ProbeCapture)
+        {
+            for (const auto& object:frameObjects) occlusion.Add(object,XMLoadFloat4x4(&unjitteredViewProjection));
+            for (size_t i=0;i<frameObjects.size();++i)
+            {
+                hidden[i]=occlusion.Hidden(frameObjects[i],XMLoadFloat4x4(&unjitteredViewProjection),
+                    2.f*VisibilityTiles::Width/std::max(1u,m_Width));
+                if (hidden[i]) ++m_OcclusionCulled;
+            }
+        }
+        auto& retainedMeshes = m_FrameMeshes[m_ActiveFrame];
+        retainedMeshes.clear();
+        retainedMeshes.reserve(frameObjects.size());
+        for (const auto& object : frameObjects) retainedMeshes.push_back(object.mesh);
+        if (m_PreviousScene != &scene || m_PreviousWorlds.size() != frameObjects.size()) ResetTaaHistory();
+        if (m_MotionHistoryValid)
+        {
+            const float dx = cameraPosition.x - m_PreviousCamera.x;
+            const float dy = cameraPosition.y - m_PreviousCamera.y;
+            const float dz = cameraPosition.z - m_PreviousCamera.z;
+            float matrixDifference = 0;
+            const float* now = &unjitteredViewProjection._11;
+            const float* old = &m_PreviousUnjittered._11;
+            for (int i = 0; i < 16; ++i) matrixDifference = std::max(matrixDifference, std::abs(now[i] - old[i]));
+            if (dx*dx + dy*dy + dz*dz > 1.0f || matrixDifference > 0.75f) ResetTaaHistory();
+        }
+        XMFLOAT4X4 viewProjection = unjitteredViewProjection;
+        XMFLOAT2 jitterUv{};
+        if (m_TaaEnabled)
+        {
+            const auto halton = [](UINT value, UINT base)
+            {
+                float result = 0, factor = 1;
+                while (value) { factor /= base; result += factor * (value % base); value /= base; }
+                return result;
+            };
+            const UINT index = m_TaaFrame % 8 + 1;
+            XMFLOAT4X4 jitter;
+            XMStoreFloat4x4(&jitter, XMMatrixIdentity());
+            jitter._41 = (halton(index, 2) - 0.5f) * 2.0f / m_Width;
+            jitter._42 = -(halton(index, 3) - 0.5f) * 2.0f / m_Height;
+            jitterUv = {jitter._41 * .5f, jitter._42 * -.5f};
+            XMStoreFloat4x4(&viewProjection, XMLoadFloat4x4(&unjitteredViewProjection) * XMLoadFloat4x4(&jitter));
+        }
+        const auto targetDesc = backBuffer->GetDesc();
+        if (targetDesc.Width != m_Width || targetDesc.Height != m_Height)
+            throw std::invalid_argument("Scene target dimensions do not match the HDR buffer.");
+        const auto transition = [&](ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
+        {
+            D3D12_RESOURCE_BARRIER change{};
+            change.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            change.Transition.pResource = resource;
+            change.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            change.Transition.StateBefore = before;
+            change.Transition.StateAfter = after;
+            list->ResourceBarrier(1, &change);
+        };
+        const bool gpuTiming=m_GpuProfiling || (m_DynamicProbeEnabled && m_DynamicProbeFrameBudget>0);
+        if (gpuTiming && !m_TimestampHeap)
+        {
+            D3D12_QUERY_HEAP_DESC query{};
+            query.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+            query.Count = 13;
+            Check(m_Device->CreateQueryHeap(&query,IID_PPV_ARGS(m_TimestampHeap.GetAddressOf())), "Timestamp heap failed.");
+            D3D12_HEAP_PROPERTIES heap{};
+            heap.Type = D3D12_HEAP_TYPE_READBACK;
+            D3D12_RESOURCE_DESC buffer{};
+            buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            buffer.Width = 13*sizeof(UINT64);
+            buffer.Height = buffer.DepthOrArraySize = buffer.MipLevels = 1;
+            buffer.SampleDesc.Count = 1;
+            buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            Check(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&buffer,D3D12_RESOURCE_STATE_COPY_DEST,
+                nullptr,IID_PPV_ARGS(m_TimestampReadback.GetAddressOf())), "Timestamp readback failed.");
+        }
+        const auto mark = [&](UINT index)
+        {
+            if (gpuTiming) list->EndQuery(m_TimestampHeap.Get(),D3D12_QUERY_TYPE_TIMESTAMP,index);
+        };
+        mark(0);
+        const auto hdrRtv = m_HdrRtvHeap->GetCPUDescriptorHandleForHeapStart();
+        transition(m_HdrColor.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        (void)clearColor;
+        PrepareTextureDescriptors(scene);
+        m_CurrentMorphs.resize(scene.GetObjects().size());UINT64 objectBytes=0;for(auto& object:scene.GetObjects())objectBytes+=object.skeleton?25600:768;
+        // Fixed-size raster light table: the most important lights for this viewpoint.
+        const auto rasterLights = SelectImportantLights(scene.GetLights(), cameraPosition, Scene::MaxRasterLights);
+        UINT shadowPasses = 0;
+        for (const Light* light : rasterLights)
+            if (light->castsShadow && light->intensity > 0)
+                shadowPasses += light->type == LightType::Point ? 6 : 1;
+        const UINT64 requiredBytes = std::max<UINT64>(768, objectBytes * (8 + shadowPasses));
+        if (m_ObjectConstantCapacity < requiredBytes)
+        {
+            D3D12_HEAP_PROPERTIES heap{};
+            heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+            heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+            D3D12_RESOURCE_DESC desc{};
+            desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            desc.Width = requiredBytes;
+            desc.Height = 1;
+            desc.DepthOrArraySize = desc.MipLevels = 1;
+            desc.SampleDesc.Count = 1;
+            desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            Check(m_Device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(m_ObjectConstants.ReleaseAndGetAddressOf())),
+                "Object constant buffer creation failed.");
+            const D3D12_RANGE readRange{ 0, 0 };
+            void* mapped = nullptr;
+            Check(m_ObjectConstants->Map(0, &readRange, &mapped), "Object constant buffer map failed.");
+            m_ObjectConstantData = static_cast<unsigned char*>(mapped);
+            m_ObjectConstantCapacity = requiredBytes;
+        }
+        UINT64 constantOffset = 0;
+
+        const float splits[4] = {5.0f, 15.0f, 45.0f, 120.0f};
+        XMFLOAT4X4 cascades[4];
+        const auto inverseCamera = XMMatrixInverse(nullptr, XMLoadFloat4x4(&unjitteredViewProjection));
+        const auto lightView = XMMatrixLookToLH(XMVectorZero(), XMVectorSet(0.5f,-1,0.75f,0), XMVectorSet(0,1,0,0));
+        for (UINT cascade = 0; cascade < 4; ++cascade)
+        {
+            const float start = cascade == 0 ? 0.1f : splits[cascade-1] - (splits[cascade-1] - (cascade == 1 ? 0.1f : splits[cascade-2])) * 0.15f;
+            XMVECTOR corners[8];
+            auto center = XMVectorZero();
+            for (UINT i = 0; i < 4; ++i)
+            {
+                const float x = (i & 1) ? 1.0f : -1.0f;
+                const float y = (i & 2) ? 1.0f : -1.0f;
+                const auto nearPoint = XMVector3TransformCoord(XMVectorSet(x,y,0,1), inverseCamera);
+                const auto farPoint = XMVector3TransformCoord(XMVectorSet(x,y,1,1), inverseCamera);
+                const float clipRange = Camera::FarPlane - Camera::NearPlane;
+                corners[i] = XMVectorLerp(nearPoint, farPoint, (start-Camera::NearPlane)/clipRange);
+                corners[i+4] = XMVectorLerp(nearPoint, farPoint, (splits[cascade]-Camera::NearPlane)/clipRange);
+                center += corners[i] + corners[i+4];
+            }
+            center /= 8.0f;
+            float radius = 0;
+            for (const auto& corner : corners)
+                radius = std::max(radius, XMVectorGetX(XMVector3Length(corner-center)));
+            radius = std::ceil(radius * 16.0f) / 16.0f + 0.05f;
+            XMFLOAT3 lightCenter;
+            XMStoreFloat3(&lightCenter, XMVector3TransformCoord(center, lightView));
+            const float texel = 2.0f * radius / ShadowSize;
+            lightCenter.x = std::floor(lightCenter.x / texel) * texel;
+            lightCenter.y = std::floor(lightCenter.y / texel) * texel;
+            const auto projection = XMMatrixOrthographicOffCenterLH(lightCenter.x-radius, lightCenter.x+radius,
+                lightCenter.y-radius, lightCenter.y+radius, lightCenter.z-radius-100.0f, lightCenter.z+radius+100.0f);
+            XMStoreFloat4x4(&cascades[cascade], lightView * projection);
+        }
+        const auto lightViewProjection = XMLoadFloat4x4(&cascades[0]);
+        std::vector<XMFLOAT4X4> frameWorlds(frameObjects.size()), frameNormals(frameObjects.size());
+        for (size_t i = 0; i < frameObjects.size(); ++i)
+        {
+            frameWorlds[i] = frameObjects[i].transform.GetMatrix();
+            XMStoreFloat4x4(&frameNormals[i], XMMatrixTranspose(XMMatrixInverse(nullptr,XMLoadFloat4x4(&frameWorlds[i]))));
+        }
+        m_DrawCount = m_CulledCount = 0;
+        bool ssrPass = false;
+        bool cameraPass = false;
+        const auto drawObject = [&](const SceneObject& object, CXMMATRIX cameraViewProjection)
+        {
+            if (!object.mesh)
+                throw std::invalid_argument("Scene object requires a mesh.");
+            const size_t objectIndex = static_cast<size_t>(&object - frameObjects.data());
+            if (cameraPass && !object.skeleton && hidden[objectIndex]) { ++m_CulledCount; return; }
+            const auto objectWorld = XMLoadFloat4x4(&frameWorlds[objectIndex]);
+            if (m_FrustumCulling && !object.skeleton && !object.mesh->IsVisible(objectWorld*cameraViewProjection,
+                m_WindEnabled ? object.material.windStrength : 0.0f))
+            {
+                ++m_CulledCount;
+                return;
+            }
+            ++m_DrawCount;
+            struct ObjectConstants
+            {
+                XMFLOAT4X4 transform;
+                XMFLOAT4X4 normalTransform;
+                XMFLOAT4X4 shadowTransform;
+                XMFLOAT4X4 world;
+                XMFLOAT4 baseColor;
+                XMFLOAT4 textureSettings;
+                XMFLOAT4 materialSettings;
+                XMFLOAT4 cameraPosition;
+                XMFLOAT4 glassSettings;
+                XMFLOAT4X4 sceneViewProjection;
+                XMFLOAT4 emissive;
+                XMFLOAT4X4 previousWorldViewProjection;
+                XMFLOAT4 subsurface;
+                XMFLOAT4 wind;
+                XMFLOAT4 characterSettings,morphWeights[3],previousMorphWeights[3];XMFLOAT4 characterPadding[9];
+            } constants;std::memset(&constants,0,768);
+            static_assert(sizeof(ObjectConstants) == 768);
+            XMStoreFloat4x4(&constants.transform, objectWorld * cameraViewProjection);
+            constants.normalTransform = frameNormals[objectIndex];
+            XMStoreFloat4x4(&constants.shadowTransform, objectWorld * lightViewProjection);
+            XMStoreFloat4x4(&constants.world, objectWorld);
+            const auto& material = object.material;
+            // Pixel shaders always have a valid profile record, including ordinary static draws.
+            constants.characterSettings={float(material.characterType),m_SubsurfaceEnabled?material.scatter:0.f,material.wetness,material.anisotropy};
+            const bool objectProbe = m_Environment.IsLocalEnabled() && object.reflectionProbe>=0
+                && static_cast<size_t>(object.reflectionProbe)<m_ObjectProbes.size() && m_ObjectProbes[object.reflectionProbe];
+            auto reflectionHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+            reflectionHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*(objectProbe ? 11+frameObjects.size()*4+object.reflectionProbe*3 : 1);
+            list->SetGraphicsRootDescriptorTable(3,reflectionHandle);
+            constants.baseColor = material.baseColor;
+            constants.wind = {static_cast<float>(m_WindTime),
+                static_cast<float>(m_MotionHistoryValid ? m_PreviousWindTime : m_WindTime),
+                m_WindEnabled ? std::clamp(material.windStrength,0.0f,0.5f) : 0.0f, material.windPhase};
+            constants.subsurface = {std::clamp(material.subsurfaceColor.x,0.0f,1.0f),
+                std::clamp(material.subsurfaceColor.y,0.0f,1.0f), std::clamp(material.subsurfaceColor.z,0.0f,1.0f),
+                m_SubsurfaceEnabled ? std::clamp(material.subsurfaceStrength,0.0f,1.0f) : 0.0f};
+            const UINT textureFlags = (material.albedoTexture ? 1u : 0u) | (material.normalTexture ? 2u : 0u)
+                | (material.roughnessTexture ? 4u : 0u) | (material.metallicTexture ? 8u : 0u) | (material.alphaMasked ? 16u : 0u) | (ssrPass ? 32u : 0u) | (objectProbe ? 64u : 0u) | (object.receivesDecals ? 128u : 0u) | (material.characterType?1024u:0u);
+            constants.textureSettings = { material.uvScale.x, material.uvScale.y, static_cast<float>(textureFlags), m_SsaoEnabled ? 1.0f : 0.0f };
+            if(m_DepthPrepassReuse && (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled))
+                constants.textureSettings.z=static_cast<float>(textureFlags|512u);
+            constants.materialSettings = { std::clamp(material.roughness, 0.045f, 1.0f),
+                std::clamp(material.metallic, 0.0f, 1.0f), std::max(0.0f, material.normalStrength), std::clamp(material.alphaCutoff, 0.001f, 1.0f) };
+            constants.cameraPosition = { cameraPosition.x, cameraPosition.y, cameraPosition.z, 1 };
+            constants.glassSettings = { std::clamp(material.indexOfRefraction, 1.0f, 2.5f),
+                std::clamp(material.transmission, 0.0f, 1.0f), std::max(0.0f, material.thickness),
+                (m_MotionHistoryValid && m_PreviousMeshes[objectIndex]!=object.mesh.get()) ? 2.0f : material.glass ? 1.0f : 0.0f };
+            constants.sceneViewProjection = viewProjection;
+            constants.emissive = {material.emissiveColor.x, material.emissiveColor.y, material.emissiveColor.z, static_cast<float>(objectIndex+1)*(object.allowSelfReflection ? -1.0f : 1.0f)};
+            const auto previousWorld = m_MotionHistoryValid ? XMLoadFloat4x4(&m_PreviousWorlds[objectIndex]) : objectWorld;
+            const auto previousCamera = XMLoadFloat4x4(m_MotionHistoryValid ? &m_PreviousViewProjection : &viewProjection);
+            XMStoreFloat4x4(&constants.previousWorldViewProjection, previousWorld * previousCamera);
+            auto destination=m_ObjectConstantData+constantOffset;std::memcpy(destination,&constants,sizeof(constants));
+            if(object.skeleton){const auto bytes=object.skeleton->asset->bones.size()*sizeof(XMFLOAT4X4);std::memcpy(destination+768,object.skeleton->matrices.data(),bytes);const auto& previous=(m_MotionHistoryValid&&objectIndex<m_PreviousBones.size()&&m_PreviousMeshes[objectIndex]==object.mesh.get())?m_PreviousBones[objectIndex]:object.skeleton->matrices;std::memcpy(destination+768+128*sizeof(XMFLOAT4X4),previous.data(),bytes);std::memcpy(destination+768+256*sizeof(XMFLOAT4X4),object.skeleton->normalMatrices.data(),bytes);std::array<float,MaxMorphTargets> weights=object.morphDefaults;auto animated=object.skeleton->animatedMorphs.find(object.morphNode);if(animated!=object.skeleton->animatedMorphs.end())weights=animated->second;for(unsigned m=0;m<MaxMorphTargets;++m){auto override=object.skeleton->morphs.find(object.morphNames[m]);if(override!=object.skeleton->morphs.end())weights[m]=override->second;}std::memcpy(destination+528,weights.data(),MaxMorphTargets*4);auto previousMorph=objectIndex<m_PreviousMorphs.size()&&m_MotionHistoryValid&&m_PreviousMeshes[objectIndex]==object.mesh.get()?m_PreviousMorphs[objectIndex]:weights;std::memcpy(destination+576,previousMorph.data(),MaxMorphTargets*4);m_CurrentMorphs[objectIndex]=weights;}
+
+
+            list->SetGraphicsRootConstantBufferView(0, m_ObjectConstants->GetGPUVirtualAddress() + constantOffset);
+            constantOffset += object.skeleton?25600:768;
+            const D3D12_VERTEX_BUFFER_VIEW vertices[]={object.mesh->GetVertexView(),object.mesh->GetMorphView()};
+            const auto indices = object.mesh->GetIndexView();
+            list->IASetVertexBuffers(0, 2, vertices);
+            list->IASetIndexBuffer(&indices);
+            list->DrawIndexedInstanced(object.mesh->GetIndexCount(), 1, 0, 0, 0);
+        };
+        struct GpuLight { XMFLOAT4 positionRange, colorIntensity, directionInner, outerType; };
+        struct GpuDecal { XMFLOAT4X4 worldToDecal; XMFLOAT4 color,settings; };
+        struct LightConstants { XMFLOAT4 count; GpuLight lights[Scene::MaxRasterLights]; XMFLOAT4X4 matrices[LocalShadowSlices]; XMFLOAT4X4 cascades[4]; XMFLOAT4 splits; XMFLOAT4 options; XMFLOAT4 fogColorDensity; XMFLOAT4 fogHeight; XMFLOAT4 fogDistance; XMFLOAT4X4 frameViewProjection; XMFLOAT4 probePosition, probeMinimum, probeMaximum; XMFLOAT4 aoKernelOptions; XMFLOAT4 aoKernel[64]; XMFLOAT4 decalCount; GpuDecal decals[Scene::MaxDecals]; } lightConstants{};
+        static_assert(sizeof(LightConstants) == 6640);
+        if (m_DecalsEnabled)
+            for (const auto& decal:scene.GetDecals())
+            {
+                if (!decal.enabled) continue;
+                const auto world=decal.transform.GetMatrix();
+                XMVECTOR determinant;
+                const auto inverse=XMMatrixInverse(&determinant,XMLoadFloat4x4(&world));
+                if (!std::isfinite(XMVectorGetX(determinant)) || std::abs(XMVectorGetX(determinant))<1e-8f)
+                    throw std::invalid_argument("Decal projector must be invertible.");
+                auto& gpu=lightConstants.decals[static_cast<unsigned>(lightConstants.decalCount.x++)];
+                XMStoreFloat4x4(&gpu.worldToDecal,inverse);
+                gpu.color=decal.color;
+                gpu.settings={std::clamp(decal.roughness,0.045f,1.f),std::clamp(decal.metallic,0.f,1.f),float(decal.pattern),0};
+            }
+        static const auto aoKernel = []
+        {
+            std::array<XMFLOAT4,64> kernel{};
+            for (unsigned i = 0; i < kernel.size(); ++i)
+            {
+                const float fraction = (i + .5f) / 64.0f;
+                const float angle = i * 2.39996323f;
+                const float value = (i + .5f) * .754877666f;
+                const float z = .15f + .85f * (value - std::floor(value));
+                const float r = std::sqrt(1-z*z);
+                kernel[i] = {std::cos(angle)*r, std::sin(angle)*r, z, .15f+.85f*std::sqrt(fraction)};
+            }
+            return kernel;
+        }();
+        std::memcpy(lightConstants.aoKernel, aoKernel.data(), sizeof(lightConstants.aoKernel));
+        std::memcpy(lightConstants.cascades, cascades, sizeof(cascades));
+        lightConstants.splits = {splits[0], splits[1], splits[2], splits[3]};
+        lightConstants.options = {m_CascadeDebug ? 1.0f : 0.0f, m_EnvironmentIntensity, m_SunIntensity, m_Environment.IsLocalEnabled() ? 1.0f : 0.0f};
+        lightConstants.probePosition={m_ProbePosition.x,m_ProbePosition.y,m_ProbePosition.z,0};
+        lightConstants.aoKernelOptions = {m_PrecomputedSsaoKernel ? 1.0f : 0.0f,static_cast<float>(m_SsaoSamples),static_cast<float>(m_SsrSteps),m_GtaoEnabled ? 1.f : 0.f};
+        if(m_GtaoEnabled)
+        {
+            const UINT slices=m_SsaoSamples>=32 ? 4 : 2;
+            for(UINT slice=0;slice<slices;++slice)
+            {
+                const float angle=(slice+.5f)/slices*XM_PI;
+                lightConstants.aoKernel[slice]={std::cos(angle),std::sin(angle),.5f,0};
+            }
+        }
+        lightConstants.probeMinimum={m_ProbeMinimum.x,m_ProbeMinimum.y,m_ProbeMinimum.z,0};
+        lightConstants.probeMaximum={m_ProbeMaximum.x,m_ProbeMaximum.y,m_ProbeMaximum.z,0};
+        lightConstants.fogColorDensity = {m_FogColor.x,m_FogColor.y,m_FogColor.z,m_FogEnabled ? m_FogDensity : 0.0f};
+        lightConstants.fogHeight = {m_FogHeight,m_FogFalloff,200.0f,(m_VolumetricEnabled ? 1.0f : 0.0f) + (m_LocalVolumetricEnabled ? 2.0f : 0.0f)};
+        lightConstants.fogDistance = {m_FogStart,m_FogTransition,m_Width>=3200 ? 4.f : 2.f,0};
+        lightConstants.frameViewProjection = viewProjection;
+        UINT nextShadowSlice = 0;
+        for (const Light* selected : rasterLights)
+        {
+            const Light& light = *selected;
+            const float values[] = {light.position.x, light.position.y, light.position.z,
+                light.color.x, light.color.y, light.color.z, light.intensity, light.range,
+                light.direction.x, light.direction.y, light.direction.z, light.innerAngle, light.outerAngle};
+            for (float value : values)
+                if (!std::isfinite(value)) throw std::invalid_argument("Light values must be finite.");
+            if (light.range <= 0 || light.intensity < 0 || light.color.x < 0 || light.color.y < 0 || light.color.z < 0)
+                throw std::invalid_argument("Invalid light range, intensity or color.");
+            if (light.type != LightType::Point && light.type != LightType::Spot)
+                throw std::invalid_argument("Unknown light type.");
+            XMFLOAT3 direction{0, 0, 1};
+            if (light.type == LightType::Spot)
+            {
+                const auto d = XMLoadFloat3(&light.direction);
+                if (XMVectorGetX(XMVector3LengthSq(d)) < 0.000001f || light.innerAngle < 0
+                    || light.outerAngle <= light.innerAngle || light.outerAngle >= 90)
+                    throw std::invalid_argument("Invalid spotlight direction or cone.");
+                XMStoreFloat3(&direction, XMVector3Normalize(d));
+            }
+            auto& output = lightConstants.lights[static_cast<size_t>(lightConstants.count.x++)];
+            output.positionRange = {light.position.x, light.position.y, light.position.z, light.range};
+            output.colorIntensity = {light.color.x, light.color.y, light.color.z, light.intensity};
+            output.directionInner = {direction.x, direction.y, direction.z, std::cos(XMConvertToRadians(light.innerAngle))};
+            output.outerType = {std::cos(XMConvertToRadians(light.outerAngle)), light.type == LightType::Spot ? 1.0f : 0.0f, 0, 0};
+            if (light.castsShadow && light.intensity > 0)
+            {
+                const UINT faces = light.type == LightType::Point ? 6 : 1;
+                output.outerType.z = static_cast<float>(nextShadowSlice);
+                output.outerType.w = static_cast<float>(faces);
+                const XMFLOAT3 directions[6] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+                const XMFLOAT3 ups[6] = {{0,1,0},{0,1,0},{0,0,-1},{0,0,1},{0,1,0},{0,1,0}};
+                const auto projection = XMMatrixPerspectiveFovLH(light.type == LightType::Point
+                    ? XM_PIDIV2 : XMConvertToRadians(light.outerAngle * 2), 1, std::min(0.05f, light.range * 0.01f), light.range);
+                for (UINT face = 0; face < faces; ++face)
+                {
+                    const auto forward = XMLoadFloat3(light.type == LightType::Point ? &directions[face] : &direction);
+                    const auto up = light.type == LightType::Point ? XMLoadFloat3(&ups[face])
+                        : (std::abs(direction.y) > 0.95f ? XMVectorSet(0,0,1,0) : XMVectorSet(0,1,0,0));
+                    XMStoreFloat4x4(&lightConstants.matrices[nextShadowSlice++],
+                        XMMatrixLookToLH(XMLoadFloat3(&light.position), forward, up) * projection);
+                }
+            }
+        }
+        void* lightData = nullptr;
+        const D3D12_RANGE noRead{0, 0};
+        Check(m_LightConstants->Map(0, &noRead, &lightData), "Light constants map failed.");
+        std::memcpy(lightData, &lightConstants, sizeof(lightConstants));
+        const D3D12_RANGE lightWritten{0, sizeof(lightConstants)};
+        m_LightConstants->Unmap(0, &lightWritten);
+        list->SetGraphicsRootSignature(m_RootSignature.Get());
+        list->SetGraphicsRootConstantBufferView(6, m_LightConstants->GetGPUVirtualAddress());
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Transition.pResource = m_ShadowMap.Get();
+        barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+        list->ResourceBarrier(1, &barrier);
+        const D3D12_VIEWPORT shadowViewport{ 0, 0, static_cast<float>(ShadowSize), static_cast<float>(ShadowSize), 0, 1 };
+        const D3D12_RECT shadowScissor{ 0, 0, ShadowSize, ShadowSize };
+        auto shadowDsv = m_ShadowDsvHeap->GetCPUDescriptorHandleForHeapStart();
+        list->RSSetViewports(1, &shadowViewport);
+        list->RSSetScissorRects(1, &shadowScissor);
+        ID3D12DescriptorHeap* shadowHeaps[] = { m_ShadowSrvHeap.Get() };
+        list->SetDescriptorHeaps(1, shadowHeaps);
+        for (UINT cascade = 0; cascade < ((m_SunIntensity > 0 || m_CascadeDebug) ? 4u : 0u); ++cascade)
+        {
+            list->ClearDepthStencilView(shadowDsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+            list->OMSetRenderTargets(0, nullptr, FALSE, &shadowDsv);
+            auto shadowMaterialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+            shadowMaterialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
+            for (const auto& object : frameObjects)
+            {
+                if (object.castsShadow && !object.material.glass)
+                {
+                    list->SetPipelineState(object.material.doubleSided ? m_DoubleSidedShadowState.Get() : m_ShadowState.Get());
+                    list->SetGraphicsRootDescriptorTable(2, shadowMaterialHandle);
+                    drawObject(object, XMLoadFloat4x4(&cascades[cascade]));
+                }
+                shadowMaterialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 4;
+            }
+            shadowDsv.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+        }
+        barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+        barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        list->ResourceBarrier(1, &barrier);
+
+        mark(1);
+        std::uint64_t shadowSignature = 14695981039346656037ull;
+        const auto hashShadowValue = [&](const auto& value)
+        {
+            const auto* bytes=reinterpret_cast<const unsigned char*>(&value);
+            for (size_t i=0;i<sizeof(value);++i) { shadowSignature^=bytes[i]; shadowSignature*=1099511628211ull; }
+        };
+        hashShadowValue(reinterpret_cast<std::uintptr_t>(&scene));
+        hashShadowValue(nextShadowSlice);
+        for (UINT slice=0;slice<nextShadowSlice;++slice) hashShadowValue(lightConstants.matrices[slice]);
+        for (size_t i=0;i<frameObjects.size();++i)
+        {
+            const auto& object=frameObjects[i];
+            if (!object.castsShadow || object.material.glass) continue;
+            const auto& material=object.material;
+            hashShadowValue(reinterpret_cast<std::uintptr_t>(object.mesh.get()));
+            hashShadowValue(frameWorlds[i]);
+            hashShadowValue(material.doubleSided); hashShadowValue(material.alphaMasked);
+            if (material.alphaMasked)
+            {
+                hashShadowValue(reinterpret_cast<std::uintptr_t>(material.albedoTexture.get()));
+                hashShadowValue(material.baseColor.w); hashShadowValue(material.alphaCutoff); hashShadowValue(material.uvScale);
+            }
+            const float wind=m_WindEnabled ? material.windStrength : 0;
+            hashShadowValue(wind);
+            if (wind>0) { hashShadowValue(material.windPhase); hashShadowValue(m_WindTime); }
+        }
+        const bool updateLocalShadows = !m_LocalShadowCaching || !m_LocalShadowCacheValid || shadowSignature!=m_LocalShadowSignature;
+        if (nextShadowSlice > 0 && updateLocalShadows)
+        {
+            list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+            transition(m_LocalShadowMap.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+            const D3D12_VIEWPORT localViewport{0, 0, static_cast<float>(LocalShadowSize), static_cast<float>(LocalShadowSize), 0, 1};
+            const D3D12_RECT localScissor{0, 0, LocalShadowSize, LocalShadowSize};
+            list->RSSetViewports(1, &localViewport);
+            list->RSSetScissorRects(1, &localScissor);
+            auto localDsv = m_LocalShadowDsvHeap->GetCPUDescriptorHandleForHeapStart();
+            for (UINT slice = 0; slice < nextShadowSlice; ++slice)
+            {
+                list->ClearDepthStencilView(localDsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+                list->OMSetRenderTargets(0, nullptr, FALSE, &localDsv);
+                auto materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+                materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
+                for (const auto& object : frameObjects)
+                {
+                    if (object.castsShadow && !object.material.glass)
+                    {
+                        list->SetPipelineState(object.material.doubleSided ? m_DoubleSidedShadowState.Get() : m_ShadowState.Get());
+                        list->SetGraphicsRootDescriptorTable(2, materialHandle);
+                        drawObject(object, XMLoadFloat4x4(&lightConstants.matrices[slice]));
+                    }
+                    materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 4;
+                }
+                localDsv.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+            }
+            list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+            transition(m_LocalShadowMap.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            m_LocalShadowSignature=shadowSignature; m_LocalShadowCacheValid=true;
+        }
+        if (nextShadowSlice==0) m_LocalShadowCacheValid=false;
+        auto localShadowHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+        localShadowHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * (6 + frameObjects.size() * 4);
+        list->SetGraphicsRootDescriptorTable(7, localShadowHandle);
+
+        const D3D12_VIEWPORT viewport{ 0, 0, static_cast<float>(m_Width), static_cast<float>(m_Height), 0, 1 };
+        const D3D12_RECT scissor{ 0, 0, static_cast<LONG>(m_Width), static_cast<LONG>(m_Height) };
+        mark(2);
+        cameraPass = true;
+        const auto dsv = m_DsvHeap->GetCPUDescriptorHandleForHeapStart();
+        list->RSSetViewports(1, &viewport);
+        list->RSSetScissorRects(1, &scissor);
+        list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+        if (m_TaaEnabled || m_MotionDebug)
+        {
+            transition(m_Motion.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            const auto motionRtv = m_TaaRtvHeap->GetCPUDescriptorHandleForHeapStart();
+            const float motionClear[4] = {0, 0, -1, 0};
+            list->ClearRenderTargetView(motionRtv, motionClear, 0, nullptr);
+            list->OMSetRenderTargets(1, &motionRtv, FALSE, &dsv);
+            auto motionMaterial = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+            motionMaterial.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
+            for (const auto& object : frameObjects)
+            {
+                list->SetPipelineState(object.material.doubleSided ? m_MotionDoubleSidedState.Get() : m_MotionState.Get());
+                list->SetGraphicsRootDescriptorTable(2, motionMaterial);
+                drawObject(object, XMLoadFloat4x4(&viewProjection));
+                motionMaterial.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 4;
+            }
+            list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+            transition(m_Motion.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+        }
+        struct SkyConstants
+        {
+            XMFLOAT4X4 inverseViewProjection;
+            XMFLOAT4 cameraPosition;
+        } skyConstants;
+        XMStoreFloat4x4(&skyConstants.inverseViewProjection, XMMatrixInverse(nullptr, XMLoadFloat4x4(&viewProjection)));
+        skyConstants.cameraPosition = { cameraPosition.x, cameraPosition.y, cameraPosition.z, 1 };
+        list->SetGraphicsRoot32BitConstants(4, 20, &skyConstants, 0);
+        auto aoHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+        aoHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize)*(8+frameObjects.size()*4);
+        list->SetGraphicsRootDescriptorTable(9,aoHandle);
+        auto aoDepthHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+        aoDepthHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize)*4;
+        list->SetGraphicsRootDescriptorTable(5,aoDepthHandle);
+        mark(3);
+        const bool reuseDepth=m_DepthPrepassReuse && (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled);
+        if (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled)
+        {
+            transition(m_AoGeometry.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+            auto aoRtv = m_AoRtv->GetCPUDescriptorHandleForHeapStart();
+            const float zero[4] = {};
+            list->ClearRenderTargetView(aoRtv,zero,0,nullptr);
+            list->OMSetRenderTargets(1, &aoRtv, FALSE, &dsv);
+            auto materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+            materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
+            for (const auto& object : frameObjects)
+            {
+                if (!object.material.glass)
+                {
+                    list->SetPipelineState(object.material.doubleSided ? m_PreDepthDoubleSidedState.Get() : m_PreDepthState.Get());
+                    list->SetGraphicsRootDescriptorTable(2, materialHandle);
+                    drawObject(object, XMLoadFloat4x4(&viewProjection));
+                }
+                materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 4;
+            }
+            list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+            transition(m_Depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            transition(m_SceneDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+            list->CopyResource(m_SceneDepth.Get(), m_Depth.Get());
+            transition(m_Depth.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+            transition(m_SceneDepth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            transition(m_AoGeometry.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            const D3D12_VIEWPORT aoViewport{0,0,static_cast<float>((m_Width+1)/2),static_cast<float>((m_Height+1)/2),0,1};
+            const D3D12_RECT aoScissor{0,0,static_cast<LONG>((m_Width+1)/2),static_cast<LONG>((m_Height+1)/2)};
+            list->RSSetViewports(1,&aoViewport); list->RSSetScissorRects(1,&aoScissor);
+            for (UINT pass=0;pass<((m_SsaoEnabled || m_SsaoDebug) ? 2u : 0u);++pass)
+            {
+                aoRtv.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+                transition(m_Ao[pass].Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+                list->OMSetRenderTargets(1,&aoRtv,FALSE,nullptr);
+                list->SetPipelineState(pass == 0 ? m_AoState.Get() : m_AoBlurState.Get());
+                list->DrawInstanced(3,1,0,0);
+                list->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
+                transition(m_Ao[pass].Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            }
+            if(!reuseDepth) list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+            list->RSSetViewports(1,&viewport); list->RSSetScissorRects(1,&scissor);
+        }
+        mark(4);
+        const auto copySceneDepth=[&]
+        {
+            // Read-only opaque/SSR/glass passes leave prepass depth unchanged.
+            if(reuseDepth) return;
+            transition(m_Depth.Get(),D3D12_RESOURCE_STATE_DEPTH_WRITE,D3D12_RESOURCE_STATE_COPY_SOURCE);
+            transition(m_SceneDepth.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
+            list->CopyResource(m_SceneDepth.Get(),m_Depth.Get());
+            transition(m_Depth.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_DEPTH_WRITE);
+            transition(m_SceneDepth.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        };
+        auto depthHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+        depthHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 4;
+        list->SetGraphicsRootDescriptorTable(5, depthHandle);
+        list->OMSetRenderTargets(1, &hdrRtv, FALSE, &dsv);
+        ID3D12DescriptorHeap* heaps[] = { m_ShadowSrvHeap.Get() };
+        list->SetDescriptorHeaps(1, heaps);
+        list->SetGraphicsRootDescriptorTable(1, m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart());
+        auto environmentHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+        environmentHandle.ptr += m_SrvDescriptorSize;
+        list->SetGraphicsRootDescriptorTable(3, environmentHandle);
+        list->SetPipelineState(m_SkyState.Get());
+        list->DrawInstanced(3, 1, 0, 0);
+        list->SetPipelineState(m_State.Get());
+        auto albedoHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+        albedoHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
+        std::vector<std::size_t> glassObjects;
+        const auto& objects = frameObjects;
+        const bool fastSurface = m_SunIntensity == 0 && !m_SsaoEnabled && !m_SsrEnabled
+            && !m_LocalVolumetricEnabled && !m_CascadeDebug && m_SsaoSamples < 32;
+        for (std::size_t i = 0; i < objects.size(); ++i)
+        {
+            const auto& object = objects[i];
+            if (object.material.glass) glassObjects.push_back(i);
+            else
+            {
+                list->SetPipelineState(reuseDepth
+                    ? (object.material.doubleSided ? m_DepthReuseDoubleSidedState.Get() : m_DepthReuseState.Get())
+                    : fastSurface
+                    ? (object.material.doubleSided ? m_FastDoubleSidedState.Get() : m_FastState.Get())
+                    : (object.material.doubleSided ? m_DoubleSidedState.Get() : m_State.Get()));
+                list->SetGraphicsRootDescriptorTable(2, albedoHandle);
+                drawObject(object, XMLoadFloat4x4(&viewProjection));
+            }
+            albedoHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 4;
+        }
+        mark(5);
+        if (m_SsrEnabled)
+        {
+            list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+            transition(m_HdrColor.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            transition(m_SceneColor.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+            list->CopyResource(m_SceneColor.Get(), m_HdrColor.Get());
+            transition(m_HdrColor.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            transition(m_SceneColor.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            copySceneDepth();
+            list->OMSetRenderTargets(1, &hdrRtv, FALSE, &dsv);
+            auto sceneHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+            sceneHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 4;
+            list->SetGraphicsRootDescriptorTable(5, sceneHandle);
+            auto materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+            materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
+            ssrPass = true;
+            for (const auto& object : objects)
+            {
+                if (!object.material.glass)
+                {
+                    list->SetPipelineState(object.material.doubleSided ? m_SsrDoubleSidedState.Get() : m_SsrState.Get());
+                    list->SetGraphicsRootDescriptorTable(2, materialHandle);
+                    drawObject(object, XMLoadFloat4x4(&viewProjection));
+                }
+                materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 4;
+            }
+            ssrPass = false;
+        }
+        mark(6);
+        if (!glassObjects.empty() && !m_OitEnabled)
+        {
+            const auto distanceSquared = [&](std::size_t index)
+            {
+                const auto& p = objects[index].transform.position;
+                const float x = p.x - cameraPosition.x, y = p.y - cameraPosition.y, z = p.z - cameraPosition.z;
+                return x*x + y*y + z*z;
+            };
+            std::stable_sort(glassObjects.begin(), glassObjects.end(), [&](std::size_t a, std::size_t b)
+                { return distanceSquared(a) > distanceSquared(b); });
+            list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+            copySceneDepth();
+            for (auto index : glassObjects)
+            {
+                list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+                transition(m_HdrColor.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                transition(m_SceneColor.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+                list->CopyResource(m_SceneColor.Get(), m_HdrColor.Get());
+                transition(m_HdrColor.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                transition(m_SceneColor.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                list->OMSetRenderTargets(1, &hdrRtv, FALSE, &dsv);
+                auto sceneHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+                sceneHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 4;
+                list->SetGraphicsRootDescriptorTable(5, sceneHandle);
+                auto materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+                materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * (6 + index * 4);
+                list->SetGraphicsRootDescriptorTable(2, materialHandle);
+                list->SetPipelineState(m_GlassState.Get());
+                drawObject(objects[index], XMLoadFloat4x4(&viewProjection));
+            }
+        }
+        if (!glassObjects.empty() && m_OitEnabled)
+        {
+            EnsureOitTargets();
+            list->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
+            copySceneDepth();
+            transition(m_HdrColor.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
+            transition(m_SceneColor.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
+            list->CopyResource(m_SceneColor.Get(),m_HdrColor.Get());
+            transition(m_HdrColor.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+            transition(m_SceneColor.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            transition(m_OitAccumulation.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+            transition(m_OitRevealage.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+            auto a=m_OitRtv->GetCPUDescriptorHandleForHeapStart(),r=a;
+            r.ptr+=m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            const float zero[4]={},one[4]={1,1,1,1};
+            list->ClearRenderTargetView(a,zero,0,nullptr); list->ClearRenderTargetView(r,one,0,nullptr);
+            D3D12_CPU_DESCRIPTOR_HANDLE targets[]={a,r}; list->OMSetRenderTargets(2,targets,FALSE,&dsv);
+            auto sceneHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart(); sceneHandle.ptr+=m_SrvDescriptorSize*4;
+            list->SetGraphicsRootDescriptorTable(5,sceneHandle);
+            for (auto index:glassObjects)
+            {
+                auto material=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart(); material.ptr+=m_SrvDescriptorSize*(6+index*4);
+                list->SetGraphicsRootDescriptorTable(2,material);
+                list->SetPipelineState(objects[index].material.doubleSided?m_OitDoubleSidedState.Get():m_OitState.Get());
+                drawObject(objects[index],XMLoadFloat4x4(&viewProjection));
+            }
+            list->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
+            transition(m_OitAccumulation.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            transition(m_OitRevealage.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            ID3D12DescriptorHeap* oitHeaps[]={m_OitSrv.Get()}; list->SetDescriptorHeaps(1,oitHeaps);
+            list->SetGraphicsRootSignature(m_PostRootSignature.Get()); list->SetPipelineState(m_OitComposeState.Get());
+            auto srv=m_OitSrv->GetGPUDescriptorHandleForHeapStart(); list->SetGraphicsRootDescriptorTable(0,srv);
+            srv.ptr+=m_SrvDescriptorSize; list->SetGraphicsRootDescriptorTable(2,srv);
+            srv.ptr+=m_SrvDescriptorSize; list->SetGraphicsRootDescriptorTable(3,srv);
+            list->OMSetRenderTargets(1,&hdrRtv,FALSE,nullptr); list->DrawInstanced(3,1,0,0);
+            list->SetDescriptorHeaps(1,heaps); list->SetGraphicsRootSignature(m_RootSignature.Get());
+            list->SetGraphicsRootConstantBufferView(6,m_LightConstants->GetGPUVirtualAddress());
+            list->SetGraphicsRootDescriptorTable(1,m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart());
+            list->SetGraphicsRootDescriptorTable(3,environmentHandle);
+            list->SetGraphicsRootDescriptorTable(5,sceneHandle);
+            list->SetGraphicsRootDescriptorTable(7,localShadowHandle);
+            list->SetGraphicsRootDescriptorTable(9,aoHandle);
+            list->SetGraphicsRoot32BitConstants(4,20,&skyConstants,0);
+        }
+        mark(7);
+        if (m_FogEnabled && m_FogDensity > 0 && !m_CascadeDebug && !m_MotionDebug)
+        {
+            list->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
+            if(!m_FogBlending)
+            {
+                transition(m_HdrColor.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
+                transition(m_SceneColor.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
+                list->CopyResource(m_SceneColor.Get(),m_HdrColor.Get());
+                transition(m_HdrColor.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+                transition(m_SceneColor.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            }
+            copySceneDepth();
+            list->OMSetRenderTargets(1,&hdrRtv,FALSE,nullptr);
+            auto fogHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+            fogHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize)*4;
+            list->SetGraphicsRootDescriptorTable(5,fogHandle);
+            if (m_HalfFog && (m_VolumetricEnabled || m_LocalVolumetricEnabled))
+            {
+                const UINT fogScale=m_Width>=3200 ? 4 : 2;
+                const D3D12_VIEWPORT halfViewport{0,0,static_cast<float>((m_Width+fogScale-1)/fogScale),static_cast<float>((m_Height+fogScale-1)/fogScale),0,1};
+                const D3D12_RECT halfScissor{0,0,static_cast<LONG>((m_Width+fogScale-1)/fogScale),static_cast<LONG>((m_Height+fogScale-1)/fogScale)};
+                transition(m_HalfFogTexture.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+                auto halfRtv = m_HalfFogRtv->GetCPUDescriptorHandleForHeapStart();
+                list->OMSetRenderTargets(1,&halfRtv,FALSE,nullptr);
+                list->RSSetViewports(1,&halfViewport);
+                list->RSSetScissorRects(1,&halfScissor);
+                list->SetPipelineState(m_FogHalfState.Get());
+                list->DrawInstanced(3,1,0,0);
+                list->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
+                transition(m_HalfFogTexture.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                auto halfHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+                halfHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize)*(7+frameObjects.size()*4);
+                list->SetGraphicsRootDescriptorTable(8,halfHandle);
+                list->OMSetRenderTargets(1,&hdrRtv,FALSE,nullptr);
+                list->RSSetViewports(1,&viewport);
+                list->RSSetScissorRects(1,&scissor);
+                list->SetPipelineState(m_FogBlending ? m_FogComposeState.Get() : m_FogComposeReferenceState.Get());
+            }
+            else list->SetPipelineState(m_FogBlending ? m_FogState.Get() : m_FogReferenceState.Get());
+            list->DrawInstanced(3,1,0,0);
+        }
+        list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+        if (m_ProbeCapture)
+        {
+            transition(m_HdrColor.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
+            transition(backBuffer,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_DEST);
+            list->CopyResource(backBuffer,m_HdrColor.Get());
+            transition(backBuffer,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_RENDER_TARGET);
+            transition(m_HdrColor.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            return;
+        }
+        transition(m_HdrColor.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+        list->SetGraphicsRootSignature(m_PostRootSignature.Get());
+        list->SetPipelineState(m_PostState.Get());
+        ID3D12DescriptorHeap* postHeaps[] = {m_PostSrvHeap.Get()};
+        list->SetDescriptorHeaps(1, postHeaps);
+        auto hdrHandle = m_PostSrvHeap->GetGPUDescriptorHandleForHeapStart();
+        auto motionHandle = m_PostSrvHeap->GetGPUDescriptorHandleForHeapStart();
+        motionHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 3;
+        list->SetGraphicsRootDescriptorTable(3, motionHandle);
+        mark(8);
+        if (m_TaaEnabled)
+        {
+            auto previousHandle = motionHandle;
+            previousHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * (1 + (1 - m_TaaWrite));
+            auto taaRtv = m_TaaRtvHeap->GetCPUDescriptorHandleForHeapStart();
+            taaRtv.ptr += static_cast<SIZE_T>(1 + m_TaaWrite) * m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            transition(m_TaaHistory[m_TaaWrite].Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            list->OMSetRenderTargets(1, &taaRtv, FALSE, nullptr);
+            list->SetPipelineState(m_TaaState.Get());
+            list->SetGraphicsRootDescriptorTable(0, hdrHandle);
+            list->SetGraphicsRootDescriptorTable(4, previousHandle);
+            // TAA history lives on the unjittered output grid. Motion vectors
+            // still connect the current and previous jittered raster grids.
+            const float taaConstants[7] = {m_TaaHistoryValid ? 1.0f : 0.0f, 0,
+                m_PreviousJitterUv.x, m_PreviousJitterUv.y, jitterUv.x, jitterUv.y, 0};
+            list->SetGraphicsRoot32BitConstants(1, 7, taaConstants, 0);
+            list->DrawInstanced(3, 1, 0, 0);
+            list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+            transition(m_TaaHistory[m_TaaWrite].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            hdrHandle = motionHandle;
+            hdrHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * (1 + m_TaaWrite);
+        }
+        mark(9);
+        if (m_AutoExposure)
+        {
+            const D3D12_VIEWPORT meterViewport{0, 0, 64, 64, 0, 1};
+            const D3D12_RECT meterScissor{0, 0, 64, 64};
+            list->RSSetViewports(1, &meterViewport);
+            list->RSSetScissorRects(1, &meterScissor);
+            transition(m_Meter.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            const auto meterRtv = m_MeterRtv->GetCPUDescriptorHandleForHeapStart();
+            list->OMSetRenderTargets(1, &meterRtv, FALSE, nullptr);
+            list->SetPipelineState(m_MeterState.Get());
+            list->SetGraphicsRootDescriptorTable(0, hdrHandle);
+            list->DrawInstanced(3, 1, 0, 0);
+            list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+            transition(m_Meter.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            D3D12_TEXTURE_COPY_LOCATION source{};
+            source.pResource = m_Meter.Get();
+            source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            D3D12_TEXTURE_COPY_LOCATION destination{};
+            destination.pResource = m_MeterReadback.Get();
+            destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            destination.PlacedFootprint = m_MeterFootprint;
+            list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+            m_MeterPending = true;
+            m_MeterDeltaTime = m_ExposureDeltaTime;
+        }
+        mark(10);
+        auto bloomHandle = m_PostSrvHeap->GetGPUDescriptorHandleForHeapStart();
+        bloomHandle.ptr += m_SrvDescriptorSize;
+        struct PostConstants { float exposure, strength, threshold, knee, stepX, stepY, motionDebug, filmic; XMFLOAT4 grade; };
+        PostConstants post{std::exp2(m_ExposureEV+m_ExposureCompensation), m_BloomEnabled ? m_BloomStrength : 0.0f, 1.0f, 0.5f, 0, 0, m_MotionDebug ? 1.0f : 0.0f,m_FilmicToneMapping?1.f:0.f,m_ColorGrade};
+        if (post.strength > 0)
+        {
+            const D3D12_VIEWPORT bloomViewport{0,0,static_cast<float>(m_BloomWidth),static_cast<float>(m_BloomHeight),0,1};
+            const D3D12_RECT bloomScissor{0,0,static_cast<LONG>(m_BloomWidth),static_cast<LONG>(m_BloomHeight)};
+            list->RSSetViewports(1, &bloomViewport);
+            list->RSSetScissorRects(1, &bloomScissor);
+            const auto pass = [&](UINT destination, D3D12_GPU_DESCRIPTOR_HANDLE source, ID3D12PipelineState* state)
+            {
+                auto target = m_BloomRtvHeap->GetCPUDescriptorHandleForHeapStart();
+                target.ptr += static_cast<SIZE_T>(destination) * m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+                transition(m_Bloom[destination].Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                list->OMSetRenderTargets(1, &target, FALSE, nullptr);
+                list->SetPipelineState(state);
+                list->SetGraphicsRootDescriptorTable(0, source);
+                list->SetGraphicsRoot32BitConstants(1, 7, &post, 0);
+                list->DrawInstanced(3, 1, 0, 0);
+                list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+                transition(m_Bloom[destination].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            };
+            pass(0, hdrHandle, m_BloomExtractState.Get());
+            post.stepX = 2.0f / m_BloomWidth;
+            pass(1, bloomHandle, m_BloomBlurState.Get());
+            auto horizontalHandle = bloomHandle;
+            horizontalHandle.ptr += m_SrvDescriptorSize;
+            post.stepX = 0; post.stepY = 2.0f / m_BloomHeight;
+            pass(0, horizontalHandle, m_BloomBlurState.Get());
+        }
+        mark(11);
+        list->RSSetViewports(1, &viewport);
+        list->RSSetScissorRects(1, &scissor);
+        list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+        list->SetPipelineState(m_PostState.Get());
+        list->SetGraphicsRootDescriptorTable(0, hdrHandle);
+        list->SetGraphicsRootDescriptorTable(2, bloomHandle);
+        list->SetGraphicsRoot32BitConstants(1, 12, &post, 0);
+        list->DrawInstanced(3, 1, 0, 0);
+        if (m_SsaoDebug)
+        {
+            ID3D12DescriptorHeap* aoHeaps[] = {m_ShadowSrvHeap.Get()};
+            list->SetDescriptorHeaps(1,aoHeaps);
+            list->SetGraphicsRootSignature(m_RootSignature.Get());
+            list->SetGraphicsRootDescriptorTable(9,aoHandle);
+            list->SetPipelineState(m_AoDebugState.Get());
+            list->DrawInstanced(3,1,0,0);
+        }
+        mark(12);
+        if (gpuTiming)
+        {
+            list->ResolveQueryData(m_TimestampHeap.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,13,m_TimestampReadback.Get(),0);
+            m_ProfilePending = true;
+        }
+        m_PreviousWorlds.resize(frameObjects.size());
+        m_PreviousMorphs=m_CurrentMorphs;m_PreviousMeshes.resize(frameObjects.size());m_PreviousBones.resize(frameObjects.size());
+        for (size_t i = 0; i < frameObjects.size(); ++i)
+        {
+            m_PreviousWorlds[i] = frameWorlds[i];
+            m_PreviousMeshes[i] = frameObjects[i].mesh.get();if(frameObjects[i].skeleton)m_PreviousBones[i]=frameObjects[i].skeleton->matrices;
+        }
+        m_PreviousViewProjection = viewProjection;
+        m_PreviousJitterUv = jitterUv;
+        m_PreviousUnjittered = unjitteredViewProjection;
+        m_PreviousCamera = cameraPosition;
+        m_PreviousScene = &scene;
+        m_PreviousWindTime = m_WindTime;
+        m_MotionHistoryValid = m_TaaEnabled || m_MotionDebug;
+        m_TaaHistoryValid = m_TaaEnabled;
+        if (m_TaaEnabled) { ++m_TaaFrame; m_TaaWrite = 1 - m_TaaWrite; }
+    }
+}
+
+

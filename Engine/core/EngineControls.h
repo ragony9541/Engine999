@@ -1,0 +1,73 @@
+#pragma once
+#include <cstdint>
+#include <string>
+#include <array>
+#include <map>
+#include "Engine/gameplay/GameServices.h"
+namespace e999 {
+enum class RendererMode { Raster, RayTracing };
+enum class PreviewScene { Gallery, Features, Materials };
+struct EngineControls {
+ std::map<std::string,GameUiNode> gameUi;std::vector<std::string> uiClicks;std::vector<std::uint64_t> audioFinished;std::vector<AudioCommand> audioCommands;std::map<std::uint64_t,AudioMeter> audioMeters;
+ std::array<float,3> audioListener{},audioRight{1,0,0};bool cameraCollision=false;float cameraRadius=.2f;std::uint64_t cameraIgnore=0;
+ std::string requestedScene;std::map<std::string,std::string> debugValues;
+ RendererMode renderer=RendererMode::Raster;
+ PreviewScene scene=PreviewScene::Gallery;
+ bool running=true, paused=false, step=false, resetCamera=false, rtAccumulation=true;
+ unsigned dlssQuality=0,dlssModel=0,frameMultiplier=1;
+ bool rtAdvancedGlass=false,rtAdvancedVolume=false;float rtGlassDispersion=0,rtVolumeHeightFalloff=.1f,rtVolumeNoise=.4f,rtVolumeAnisotropy=.3f;unsigned rtVolumeBounces=3;
+ bool rtDof=false,rtMotionBlur=false;float rtFocusDistance=6,rtLensRadius=.03f,rtShutterFraction=.5f;
+ bool rtNtc=false;bool rtHairReconstruction=false;bool rtNativeHair=false;bool rtSkinRandomWalk=false;float rtSkinMeanFreePath=.003f,rtSkinAnisotropy=0;unsigned rtSkinSteps=128;
+ bool rtCharacter=true,rtCtf=false;unsigned rtTextureFilter=0;
+ bool rtGiPtTemporal=true,rtGiMotionSpatial=true;
+ bool rtOmm=false;unsigned rtOmmLevel=6;
+ bool rtSer=false;bool rtNrc=false;float rtNrcBounds=1024.f,rtNrcThreshold=.1f,rtNrcLearningRate=.01f;unsigned rtNrcIterations=4; bool rtSharc=false;float rtSharcScale=64.f;
+ float rtExposure=0;bool rtGi=true,rtDenoise=true,rtRayReconstruction=false,rtNrd=false,rtReGir=false,rtReStirPt=false,rtMegaGeometry=false,rtReStirDi=false,rtReStirGi=false;unsigned rtBounces=3;
+ bool vsync=false, bloom=true, ao=false, gtao=true, ssr=false, taa=true;
+ bool fog=true, halfFog=true, sunScattering=false, localScattering=false;
+ bool dynamicProbe=false, hdri=true, autoExposure=false, filmic=true;
+ bool decals=true, transparency=true, lod=true, culling=true;
+ bool wind=true, transmission=true, normalMaps=true, localShadows=true, pointLight=true, flashlight=true;
+ bool gpuProfiling=false, aoDebug=false, motionDebug=false, cascadeDebug=false;
+ unsigned aoSamples=16, ssrSteps=48;
+ unsigned renderWidth=1920,renderHeight=1080;
+ bool preserveAspect=true;
+ bool focusSelection=false;
+ std::array<bool,256> inputDown{},inputPressed{};float mouseX=0,mouseY=0;
+ std::uint64_t viewCamera=0;bool cameraScriptOwned=false;float gameFov=0;
+ bool gameCamera=false,cameraRequested=false;std::array<float,3> cameraEye{},cameraTarget{};
+ float bloomStrength=.09f, exposure=-.3f, fogDensity=.0008f, fogStart=6.f;
+ float environment=.25f, sun=0.f, normalStrength=.6f;
+ float forward=0,right=0,up=0,yaw=0,pitch=0;
+ std::uint64_t revision=1;
+ void Changed() { ++revision; }
+};
+struct EngineStatus {
+ std::uint64_t rtGiMotionSpatialDispatches=0;
+ bool rtSharcActive=false;std::uint64_t rtSharcDispatches=0,rtSharcResets=0;
+ std::uint64_t rtNrcFrames=0;
+ unsigned rtNtcTextures=0;std::uint64_t rtNtcFrames=0;bool rtHairReconstructionActive=false;std::uint64_t rtHairResolveDispatches=0;unsigned rtNativeHairSegments=0;
+ bool rtOmmActive=false;unsigned rtOpacityMicromaps=0;
+ std::uint64_t rtSerDispatches=0;
+ RendererMode renderer=RendererMode::Raster;
+ std::uint64_t frames=0, appliedRevision=0;
+ double simulationSeconds=0;
+ unsigned audioVoices=0,gameUiNodes=0;bool physicsGpu=false;unsigned physicsActors=0;
+ bool rasterBloomEnabled=true,rasterAoEnabled=false,rasterAutoExposure=false;
+ float rasterBloomStrength=0;
+ unsigned width=0,height=0,renderWidth=0,renderHeight=0;
+ double frameMilliseconds=0,gpuMilliseconds=0;std::array<double,12> gpuPassMilliseconds{};bool gpuTimingValid=false;
+    bool rtSupported=false, paused=false;
+ std::array<float,3> cameraPosition{};std::array<float,16> viewProjection{};std::array<float,3> cameraForward{},cameraUp{};float cameraFov=45;
+ bool preserveAspect=true;std::uint64_t selectedBoundsId=0,selectedBoundsRevision=0;std::array<float,3> selectedBoundsCenter{};
+ bool dlssSupported=false,frameGenerationSupported=false;unsigned dlssInputWidth=0,dlssInputHeight=0,dlssActiveQuality=0,dlssMaxMultiplier=1,dlssActiveMultiplier=1;std::uint64_t rtNrdDispatches=0,rtPtDispatches=0,rtRegirDispatches=0;unsigned rtMegaClusters=0;std::uint64_t dlssPresentedFrames=0;std::string dlssMessage;
+ std::string message;
+ std::array<float,9> selectedGizmoAxes{};bool selectedGizmoAxesValid=false;bool rasterResourcesCreated=false;
+};
+}
+
+
+
+
+
+

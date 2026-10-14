@@ -1,0 +1,252 @@
+#include "D3D12RaytracingScene.h"
+#include "RtSceneLimits.h"
+#include "D3D12CommandContext.h"
+#include "D3D12Omm.h"
+#include "D3D12Lss.h"
+#include "Engine/renderer/resources/Mesh.h"
+#include "Engine/world/Scene.h"
+#include "Engine/core/Log.h"
+#include <unordered_map>
+#include <stdexcept>
+#include <cstring>
+#include <cmath>
+#include <string>
+#include <filesystem>
+#include <d3dcompiler.h>
+#include <algorithm>
+
+namespace e999
+{
+    namespace
+    {
+        bool CurveEligible(const SceneObject& object){auto emission=object.material.emissiveColor;return object.mesh&&object.mesh->HasNativeCurves()&&object.material.characterType==3&&!object.material.alphaMasked&&!object.material.glass&&!object.skeleton&&object.mesh->GetMorphView().StrideInBytes==0&&emission.x==0&&emission.y==0&&emission.z==0;}
+        std::vector<uint64_t> OmmMaterials(const Scene& scene){std::vector<uint64_t> result;for(const auto& object:scene.GetObjects()){const auto& material=object.material;result.push_back(material.alphaMasked);if(!material.alphaMasked)continue;result.push_back(material.glass);result.push_back(reinterpret_cast<uintptr_t>(material.albedoTexture.get()));for(float value:{material.baseColor.w,material.uvScale.x,material.uvScale.y,material.alphaCutoff}){uint32_t bits;std::memcpy(&bits,&value,sizeof(bits));result.push_back(bits);}}return result;}
+        Microsoft::WRL::ComPtr<ID3D12Resource> Buffer(ID3D12Device* device, UINT64 bytes,
+            D3D12_RESOURCE_STATES state, bool upload = false)
+        {
+            if (!bytes) throw std::runtime_error("Empty DXR allocation.");
+            D3D12_HEAP_PROPERTIES heap{};
+            heap.Type = upload ? D3D12_HEAP_TYPE_UPLOAD : D3D12_HEAP_TYPE_DEFAULT;
+            heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+            D3D12_RESOURCE_DESC desc{};
+            desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            desc.Width = bytes;
+            desc.Height = desc.SampleDesc.Count = 1;
+            desc.DepthOrArraySize = desc.MipLevels = 1;
+            desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            desc.Flags = upload ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+            Microsoft::WRL::ComPtr<ID3D12Resource> result;
+            if (FAILED(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,state,nullptr,
+                IID_PPV_ARGS(result.GetAddressOf())))) throw std::runtime_error("DXR allocation failed.");
+            return result;
+        }
+    }
+
+    bool D3D12RaytracingScene::Build(const D3D12Device& device, D3D12CommandContext& context, const Scene& scene, bool includeGlass,bool megaGeometry,bool omm,UINT ommLevel,bool nativeHair)
+    {
+        if (!device.SupportsRaytracing()) return false;for(auto& object:scene.GetObjects())if(object.skeleton&&!includeGlass)throw std::runtime_error("Animated RT is supported by the independent ray renderer.");
+        Microsoft::WRL::ComPtr<ID3D12Device5> rayDevice;
+        if (FAILED(device.GetDevice()->QueryInterface(IID_PPV_ARGS(rayDevice.GetAddressOf()))))
+            throw std::runtime_error("DXR device interface unavailable.");
+        if (scene.GetObjects().size() > 0xFFFFFFu) throw std::invalid_argument("Too many DXR instances.");
+        if(nativeHair&&!D3D12Lss::Supported(device.GetDevice()))throw std::runtime_error("Native LSS is not supported by this GPU/driver.");
+        D3D12RaytracingScene next;next.m_NativeHair=nativeHair;next.m_MegaGeometry=megaGeometry;next.m_Omm=omm;next.m_OmmLevel=ommLevel;if(omm)next.m_OmmMaterials=OmmMaterials(scene);
+        next.m_ObjectMeshes.resize(scene.GetObjects().size(),UINT_MAX);
+        std::unordered_map<const Mesh*,size_t> meshIds,curveIds;
+        std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
+        for (size_t i=0;i<scene.GetObjects().size();++i)
+        {
+            const auto& object = scene.GetObjects()[i];
+            if (!object.mesh) throw std::invalid_argument("DXR object requires a mesh.");
+            if ((!includeGlass && (object.material.glass || object.material.alphaMasked)) || (!includeGlass&&object.material.windStrength != 0))
+            {
+                ++next.m_ExcludedCount;
+                continue;
+            }
+            const bool curve=nativeHair&&CurveEligible(object);auto& selectedIds=curve?curveIds:meshIds;auto found=selectedIds.find(object.mesh.get());
+            const bool dynamic=includeGlass&&(object.skeleton||object.mesh->GetMorphView().StrideInBytes!=0||object.material.windStrength!=0);
+            size_t meshIndex;
+            if (dynamic || (omm&&object.material.alphaMasked) || found == selectedIds.end())
+            {
+                const size_t index = next.m_Meshes.size();
+                next.m_Meshes.push_back(object.mesh);next.m_CurveMeshes.push_back(curve);if(curve){auto view=object.mesh->GetNativeCurveView();next.m_CurveSegments+=view.SizeInBytes/view.StrideInBytes/2;}
+                next.m_BakeObjects.push_back(UINT(i));
+                meshIndex=index;next.m_DynamicObjects.push_back(dynamic?int(i):-1);
+                if(!dynamic&&!(omm&&object.material.alphaMasked))selectedIds.emplace(object.mesh.get(),index);
+            }else meshIndex=found->second;
+            next.m_ObjectMeshes[i]=UINT(meshIndex);
+            D3D12_RAYTRACING_INSTANCE_DESC instance{};
+            const auto matrix = object.transform.GetMatrix();
+            for (unsigned row=0;row<3;++row)
+                for (unsigned column=0;column<4;++column)
+                {
+                    const float value = matrix.m[column][row];
+                    if (!std::isfinite(value)) throw std::invalid_argument("Non-finite DXR transform.");
+                    instance.Transform[row][column] = value;
+                }
+            instance.InstanceID = static_cast<UINT>(i);
+            instance.InstanceMask = object.castsShadow ? 3 : 1;
+            instance.InstanceContributionToHitGroupIndex = 0;
+            instance.Flags = object.material.doubleSided ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE : 0;
+            instance.AccelerationStructure = meshIndex;
+            instances.push_back(instance);next.m_InstanceMeshes.push_back(object.mesh.get());
+        }
+        if (instances.empty())
+        {
+            context.WaitForGpu();
+            *this = std::move(next);
+            Log::Info("DXR scene has no eligible opaque instances.");
+            return true;
+        }
+        if(includeGlass&&next.m_Meshes.size()>RT_MAX_MESHES)throw std::runtime_error("RT mesh table exceeds 256 entries including animated instances.");
+        next.InitializeDeformation(device,context,scene);
+        next.m_Geometry.resize(next.m_Meshes.size());auto& geometry=next.m_Geometry;next.m_BlasScratch.resize(geometry.size());next.m_OmmBackends.resize(geometry.size());
+        std::vector<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC> builds;
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> scratch;
+        for (size_t i=0;i<geometry.size();++i)
+        {
+            const auto vertices = next.VertexView(UINT(i));
+            const auto indices = next.m_Meshes[i]->GetIndexView();
+            auto& item = geometry[i];
+            item.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+            item.Flags = includeGlass?D3D12_RAYTRACING_GEOMETRY_FLAG_NONE:D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+            item.Triangles.VertexBuffer = {vertices.BufferLocation,vertices.StrideInBytes};
+            item.Triangles.VertexCount = vertices.SizeInBytes/vertices.StrideInBytes;
+            item.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
+            item.Triangles.IndexBuffer = indices.BufferLocation;
+            item.Triangles.IndexCount = next.m_Meshes[i]->GetIndexCount();
+            item.Triangles.IndexFormat = indices.Format;
+            const auto& material=scene.GetObjects()[next.m_BakeObjects[i]].material;
+            if(next.m_CurveMeshes[i]){auto info=D3D12Lss::Prebuild(rayDevice.Get(),vertices,next.m_DynamicObjects[i]>=0);next.m_Bottom.push_back(Buffer(rayDevice.Get(),info.ResultDataMaxSizeInBytes,D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE));auto workspace=Buffer(rayDevice.Get(),std::max(info.ScratchDataSizeInBytes,info.UpdateScratchDataSizeInBytes),D3D12_RESOURCE_STATE_UNORDERED_ACCESS);if(next.m_DynamicObjects[i]>=0)next.m_BlasScratch[i]=workspace;context.ExecuteCompute([&](ID3D12GraphicsCommandList* list){Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> rayList;if(FAILED(list->QueryInterface(IID_PPV_ARGS(&rayList))))throw std::runtime_error("LSS command list4 unavailable");D3D12Lss::RecordBlas(rayList.Get(),vertices,next.m_Bottom.back()->GetGPUVirtualAddress(),workspace->GetGPUVirtualAddress(),next.m_DynamicObjects[i]>=0);D3D12_RESOURCE_BARRIER barrier{};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;list->ResourceBarrier(1,&barrier);});continue;}
+            if(omm&&material.alphaMasked&&!material.glass){auto backend=D3D12Omm::BakeMesh(device,context,*next.m_Meshes[i],material,ommLevel);auto info=backend->Prebuild(rayDevice.Get(),item.Triangles,next.m_DynamicObjects[i]>=0);next.m_Bottom.push_back(Buffer(rayDevice.Get(),info.ResultDataMaxSizeInBytes,D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE));auto workspace=Buffer(rayDevice.Get(),std::max(info.ScratchDataSizeInBytes,info.UpdateScratchDataSizeInBytes),D3D12_RESOURCE_STATE_UNORDERED_ACCESS);if(next.m_DynamicObjects[i]>=0)next.m_BlasScratch[i]=workspace;context.ExecuteCompute([&](ID3D12GraphicsCommandList* list){Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> rayList;if(FAILED(list->QueryInterface(IID_PPV_ARGS(&rayList))))throw std::runtime_error("OMM command list4 unavailable");backend->RecordBlas(rayList.Get(),item.Triangles,next.m_Bottom.back()->GetGPUVirtualAddress(),workspace->GetGPUVirtualAddress(),next.m_DynamicObjects[i]>=0);D3D12_RESOURCE_BARRIER barrier{};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;list->ResourceBarrier(1,&barrier);});next.m_OpacityMicromaps+=backend->Micromaps();next.m_OmmBackends[i]=std::move(backend);continue;}
+            if(megaGeometry&&next.m_DynamicObjects[i]<0){auto cluster=std::make_shared<D3D12MegaGeometry>();next.m_Bottom.push_back(cluster->Build(device,context,*next.m_Meshes[i]));next.m_ClusterCount+=cluster->ClusterCount();next.m_ClusterBackends.push_back(std::move(cluster));continue;}
+            D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
+            build.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+            build.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE|(next.m_DynamicObjects[i]>=0?D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE:D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE);
+            build.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+            build.Inputs.NumDescs = 1;
+            build.Inputs.pGeometryDescs = &item;
+            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
+            rayDevice->GetRaytracingAccelerationStructurePrebuildInfo(&build.Inputs,&info);
+            next.m_Bottom.push_back(Buffer(rayDevice.Get(),info.ResultDataMaxSizeInBytes,D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE));
+            scratch.push_back(Buffer(rayDevice.Get(),std::max(info.ScratchDataSizeInBytes,info.UpdateScratchDataSizeInBytes),D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+            if(next.m_DynamicObjects[i]>=0)next.m_BlasScratch[i]=scratch.back();
+            build.DestAccelerationStructureData = next.m_Bottom.back()->GetGPUVirtualAddress();
+            build.ScratchAccelerationStructureData = scratch.back()->GetGPUVirtualAddress();
+            builds.push_back(build);
+        }
+        for (auto& instance : instances)
+            instance.AccelerationStructure = next.m_Bottom[static_cast<size_t>(instance.AccelerationStructure)]->GetGPUVirtualAddress();
+        auto upload = Buffer(rayDevice.Get(),instances.size()*sizeof(instances[0]),D3D12_RESOURCE_STATE_GENERIC_READ,true);
+        void* mapped = nullptr;
+        const D3D12_RANGE read{0,0};
+        if (FAILED(upload->Map(0,&read,&mapped))) throw std::runtime_error("DXR instance upload failed.");
+        std::memcpy(mapped,instances.data(),instances.size()*sizeof(instances[0]));
+        upload->Unmap(0,nullptr);
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC top{};
+        top.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+        top.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE|(includeGlass?D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE:D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE);
+        top.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+        top.Inputs.NumDescs = static_cast<UINT>(instances.size());
+        top.Inputs.InstanceDescs = upload->GetGPUVirtualAddress();
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
+        rayDevice->GetRaytracingAccelerationStructurePrebuildInfo(&top.Inputs,&info);
+        next.m_Top = Buffer(rayDevice.Get(),info.ResultDataMaxSizeInBytes,D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+        scratch.push_back(Buffer(rayDevice.Get(),info.ScratchDataSizeInBytes,D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+        top.DestAccelerationStructureData = next.m_Top->GetGPUVirtualAddress();
+        top.ScratchAccelerationStructureData = scratch.back()->GetGPUVirtualAddress();
+        builds.push_back(top);
+        context.BuildAccelerationStructures(builds);
+        next.m_Instances=instances;next.m_ObjectCount=scene.GetObjects().size();
+        if(includeGlass){next.m_UpdateScratch=Buffer(rayDevice.Get(),info.UpdateScratchDataSizeInBytes,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        next.m_PreviousTop=Buffer(rayDevice.Get(),info.ResultDataMaxSizeInBytes,D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+        next.m_PreviousScratch=Buffer(rayDevice.Get(),info.ScratchDataSizeInBytes,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        next.m_PreviousBottom.resize(next.m_Bottom.size());
+        for(size_t i=0;i<next.m_Bottom.size();++i)if(next.m_DynamicObjects[i]>=0)next.m_PreviousBottom[i]=Buffer(rayDevice.Get(),next.m_Bottom[i]->GetDesc().Width,D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+        for(auto& frame:next.m_PreviousUpload)frame=Buffer(rayDevice.Get(),instances.size()*sizeof(instances[0]),D3D12_RESOURCE_STATE_GENERIC_READ,true);
+        for(auto& frame:next.m_InstanceUpload)frame=Buffer(rayDevice.Get(),instances.size()*sizeof(instances[0]),D3D12_RESOURCE_STATE_GENERIC_READ,true);}
+        next.m_InstanceCount = static_cast<UINT>(instances.size());
+        *this = std::move(next);
+        const std::string message = "DXR snapshot built: " + std::to_string(GetMeshCount()) + " BLAS, "
+            + std::to_string(GetInstanceCount()) + " instances; " + std::to_string(GetExcludedCount())
+            + " glass/wind objects excluded.";
+        Log::Info(message.c_str());
+        return true;
+    }
+    bool D3D12RaytracingScene::CanUpdate(const Scene& scene,bool includeGlass,bool megaGeometry,bool omm,UINT ommLevel,bool nativeHair)const {
+        if(m_NativeHair!=nativeHair||m_Omm!=omm||m_OmmLevel!=ommLevel||(omm&&m_OmmMaterials!=OmmMaterials(scene))||m_MegaGeometry!=megaGeometry||!m_Top||!m_UpdateScratch||scene.GetObjects().size()!=m_ObjectCount)return false;size_t eligible=0;
+        for(size_t id=0;id<scene.GetObjects().size();++id){const auto& object=scene.GetObjects()[id];if((!includeGlass&&(object.material.glass||object.material.alphaMasked))||(!includeGlass&&object.material.windStrength!=0))continue;if(eligible>=m_Instances.size()||m_Instances[eligible].InstanceID!=id||m_InstanceMeshes[eligible]!=object.mesh.get())return false;auto mesh=m_ObjectMeshes[id];if(m_CurveMeshes[mesh]!=(nativeHair&&CurveEligible(object)))return false;if((m_DynamicObjects[mesh]>=0)!=(includeGlass&&(object.skeleton||object.mesh->GetMorphView().StrideInBytes!=0||object.material.windStrength!=0)))return false;++eligible;}return eligible==m_Instances.size();
+    }
+    bool D3D12RaytracingScene::Update(ID3D12GraphicsCommandList* list,const Scene& scene,UINT slot,float windTime,bool windEnabled){
+        if(slot>=m_InstanceUpload.size())throw std::out_of_range("DXR frame slot");CapturePrevious(list,slot);bool changed=Deform(list,scene,slot,windTime,windEnabled);
+        for(auto& instance:m_Instances){const auto& object=scene.GetObjects().at(instance.InstanceID);auto matrix=object.transform.GetMatrix();for(unsigned row=0;row<3;++row)for(unsigned column=0;column<4;++column){float value=matrix.m[column][row];if(!std::isfinite(value))throw std::runtime_error("Non-finite DXR update transform");if(instance.Transform[row][column]!=value){instance.Transform[row][column]=value;changed=true;}}UINT mask=object.castsShadow?3:1,flags=object.material.doubleSided?D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE:0;if(instance.InstanceMask!=mask||instance.Flags!=flags){instance.InstanceMask=mask;instance.Flags=flags;changed=true;}}
+        if(!changed)return false;void* mapped=nullptr;D3D12_RANGE read{0,0};if(FAILED(m_InstanceUpload[slot]->Map(0,&read,&mapped)))throw std::runtime_error("DXR update map failed");std::memcpy(mapped,m_Instances.data(),m_Instances.size()*sizeof(m_Instances[0]));m_InstanceUpload[slot]->Unmap(0,nullptr);
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> commands;if(FAILED(list->QueryInterface(IID_PPV_ARGS(&commands))))throw std::runtime_error("DXR command list unavailable");D3D12_RESOURCE_BARRIER barrier{};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;commands->ResourceBarrier(1,&barrier);
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};build.Inputs.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;build.Inputs.Flags=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE|D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE|D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;build.Inputs.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;build.Inputs.NumDescs=UINT(m_Instances.size());build.Inputs.InstanceDescs=m_InstanceUpload[slot]->GetGPUVirtualAddress();build.SourceAccelerationStructureData=build.DestAccelerationStructureData=m_Top->GetGPUVirtualAddress();build.ScratchAccelerationStructureData=m_UpdateScratch->GetGPUVirtualAddress();commands->BuildRaytracingAccelerationStructure(&build,0,nullptr);commands->ResourceBarrier(1,&barrier);return true;
+    }
+
+    void D3D12RaytracingScene::CapturePrevious(ID3D12GraphicsCommandList* list,UINT slot){
+        if(!m_PreviousTop)return;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> commands;
+        if(FAILED(list->QueryInterface(IID_PPV_ARGS(&commands))))throw std::runtime_error("Previous-frame DXR commands unavailable");
+        D3D12_RESOURCE_BARRIER sync{};sync.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        commands->ResourceBarrier(1,&sync);
+        if(!m_SkinState){
+            // Static BLAS addresses remain valid; cloning only the TLAS preserves old transforms.
+            commands->CopyRaytracingAccelerationStructure(m_PreviousTop->GetGPUVirtualAddress(),m_Top->GetGPUVirtualAddress(),D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE);
+        }else{
+            auto instances=m_Instances;
+            for(size_t i=0;i<m_PreviousBottom.size();++i)if(m_PreviousBottom[i])
+                commands->CopyRaytracingAccelerationStructure(m_PreviousBottom[i]->GetGPUVirtualAddress(),m_Bottom[i]->GetGPUVirtualAddress(),D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE);
+            commands->ResourceBarrier(1,&sync);
+            for(auto& instance:instances){auto mesh=m_ObjectMeshes.at(instance.InstanceID);if(m_PreviousBottom[mesh])instance.AccelerationStructure=m_PreviousBottom[mesh]->GetGPUVirtualAddress();}
+            void* mapped=nullptr;D3D12_RANGE read{0,0};
+            if(FAILED(m_PreviousUpload[slot]->Map(0,&read,&mapped)))throw std::runtime_error("Previous-frame instance upload failed");
+            std::memcpy(mapped,instances.data(),instances.size()*sizeof(instances[0]));m_PreviousUpload[slot]->Unmap(0,nullptr);
+            D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
+            build.Inputs.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+            build.Inputs.Flags=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE|D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
+            build.Inputs.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;build.Inputs.NumDescs=UINT(instances.size());
+            build.Inputs.InstanceDescs=m_PreviousUpload[slot]->GetGPUVirtualAddress();
+            build.DestAccelerationStructureData=m_PreviousTop->GetGPUVirtualAddress();build.ScratchAccelerationStructureData=m_PreviousScratch->GetGPUVirtualAddress();
+            commands->BuildRaytracingAccelerationStructure(&build,0,nullptr);
+        }
+        commands->ResourceBarrier(1,&sync);
+    }
+
+    ID3D12Resource* D3D12RaytracingScene::SourceVertexResource(UINT mesh)const{return m_CurveMeshes[mesh]?m_Meshes[mesh]->GetNativeCurveResource():m_Meshes[mesh]->GetVertexResource();}
+    D3D12_VERTEX_BUFFER_VIEW D3D12RaytracingScene::SourceVertexView(UINT mesh)const{return m_CurveMeshes[mesh]?m_Meshes[mesh]->GetNativeCurveView():m_Meshes[mesh]->GetVertexView();}
+    ID3D12Resource* D3D12RaytracingScene::VertexResource(UINT mesh)const{return m_Deformed[mesh]?m_Deformed[mesh].Get():SourceVertexResource(mesh);}
+    D3D12_VERTEX_BUFFER_VIEW D3D12RaytracingScene::VertexView(UINT mesh)const{auto v=SourceVertexView(mesh);if(m_Deformed[mesh]){v.SizeInBytes=(v.SizeInBytes/v.StrideInBytes)*RT_DEFORMED_VERTEX_STRIDE;v.StrideInBytes=RT_DEFORMED_VERTEX_STRIDE;v.BufferLocation=m_Deformed[mesh]->GetGPUVirtualAddress();}return v;}
+    void D3D12RaytracingScene::InitializeDeformation(const D3D12Device& device,D3D12CommandContext& context,const Scene& scene){
+        const size_t count=m_Meshes.size();m_Deformed.resize(count);m_BoneUpload.resize(count);m_LastBones.resize(count);m_LastNormals.resize(count);m_LastMorphs.resize(count);m_LastWind.resize(count);m_DeformedReadable.resize(count,false);
+        if(std::none_of(m_DynamicObjects.begin(),m_DynamicObjects.end(),[](int id){return id>=0;}))return;
+        D3D12_ROOT_PARAMETER roots[5]{};for(unsigned i=0;i<3;++i){roots[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;roots[i].Descriptor.ShaderRegister=i;}roots[3].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;roots[4].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;roots[4].Constants={0,0,36};D3D12_ROOT_SIGNATURE_DESC signature{5,roots,0,nullptr,D3D12_ROOT_SIGNATURE_FLAG_NONE};Microsoft::WRL::ComPtr<ID3DBlob> blob,error;
+        if(FAILED(D3D12SerializeRootSignature(&signature,D3D_ROOT_SIGNATURE_VERSION_1,&blob,&error))||FAILED(device.GetDevice()->CreateRootSignature(0,blob->GetBufferPointer(),blob->GetBufferSize(),IID_PPV_ARGS(&m_SkinRoot))))throw std::runtime_error("RT deformation root failed");wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);if(FAILED(D3DReadFileToBlob((std::filesystem::path(executable).parent_path()/L"Shaders/RtSkin.cso").c_str(),&blob)))throw std::runtime_error("RT skin shader missing");D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};pipeline.pRootSignature=m_SkinRoot.Get();pipeline.CS={blob->GetBufferPointer(),blob->GetBufferSize()};if(FAILED(device.GetDevice()->CreateComputePipelineState(&pipeline,IID_PPV_ARGS(&m_SkinState))))throw std::runtime_error("RT skin pipeline failed");
+        for(size_t i=0;i<count;++i)if(m_DynamicObjects[i]>=0){auto vertices=SourceVertexView(UINT(i));m_Deformed[i]=Buffer(device.GetDevice(),UINT64(vertices.SizeInBytes/vertices.StrideInBytes)*RT_DEFORMED_VERTEX_STRIDE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);for(auto& b:m_BoneUpload[i])b=Buffer(device.GetDevice(),4*128*sizeof(DirectX::XMFLOAT4X4),D3D12_RESOURCE_STATE_GENERIC_READ,true);}
+        context.ExecuteCompute([&](ID3D12GraphicsCommandList* list){Deform(list,scene,0);});
+    }
+    bool D3D12RaytracingScene::Deform(ID3D12GraphicsCommandList* list,const Scene& scene,UINT slot,float windTime,bool windEnabled){
+        if(!std::isfinite(windTime))throw std::invalid_argument("Non-finite RT wind time");
+        if(!m_SkinState)return false;bool anyChanged=false;list->SetComputeRootSignature(m_SkinRoot.Get());list->SetPipelineState(m_SkinState.Get());
+        for(size_t i=0;i<m_Meshes.size();++i)if(m_DynamicObjects[i]>=0){const auto& object=scene.GetObjects().at(m_DynamicObjects[i]);std::array<DirectX::XMFLOAT4X4,128> current,normal;
+            for(unsigned bone=0;bone<128;++bone){DirectX::XMStoreFloat4x4(&current[bone],DirectX::XMMatrixIdentity());normal[bone]=current[bone];}if(object.skeleton){auto count=object.skeleton->asset->bones.size();if(count>128)throw std::runtime_error("RT bone capacity exceeded");std::copy_n(object.skeleton->matrices.begin(),count,current.begin());std::copy_n(object.skeleton->normalMatrices.begin(),count,normal.begin());}
+            auto weights=object.morphDefaults;if(object.skeleton){auto animated=object.skeleton->animatedMorphs.find(object.morphNode);if(animated!=object.skeleton->animatedMorphs.end())weights=animated->second;for(unsigned m=0;m<12;++m){auto value=object.skeleton->morphs.find(object.morphNames[m]);if(value!=object.skeleton->morphs.end())weights[m]=value->second;}}
+            if(!std::isfinite(object.material.windStrength)||!std::isfinite(object.material.windPhase))throw std::invalid_argument("Non-finite RT wind material");
+            DirectX::XMFLOAT4 wind{windTime,m_DeformedReadable[i]?m_LastWind[i].x:windTime,windEnabled?std::clamp(object.material.windStrength,0.f,.5f):0.f,object.material.windPhase};
+            bool changed=(wind.z>0&&wind.x!=wind.y)||wind.z!=m_LastWind[i].z||wind.w!=m_LastWind[i].w||!m_DeformedReadable[i]||std::memcmp(current.data(),m_LastBones[i].data(),sizeof(current))||std::memcmp(normal.data(),m_LastNormals[i].data(),sizeof(normal))||std::memcmp(weights.data(),m_LastMorphs[i].data(),sizeof(weights));anyChanged|=changed;
+            auto previous=m_DeformedReadable[i]?m_LastBones[i]:current;auto previousWeights=m_DeformedReadable[i]?m_LastMorphs[i]:weights;auto previousNormals=m_DeformedReadable[i]?m_LastNormals[i]:normal;std::array<DirectX::XMFLOAT4X4,512> pose;std::copy(current.begin(),current.end(),pose.begin());std::copy(previous.begin(),previous.end(),pose.begin()+128);std::copy(normal.begin(),normal.end(),pose.begin()+256);std::copy(previousNormals.begin(),previousNormals.end(),pose.begin()+384);void* data=nullptr;D3D12_RANGE read{0,0};if(FAILED(m_BoneUpload[i][slot]->Map(0,&read,&data)))throw std::runtime_error("RT bone upload map failed");std::memcpy(data,pose.data(),sizeof(pose));m_BoneUpload[i][slot]->Unmap(0,nullptr);
+            D3D12_RESOURCE_BARRIER barrier{};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;barrier.Transition={m_Deformed[i].Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS};if(m_DeformedReadable[i])list->ResourceBarrier(1,&barrier);
+            auto vertices=SourceVertexView(UINT(i));struct Parameters{UINT count,morph,skin,padding;std::array<float,12> weights,previous;DirectX::XMFLOAT4 wind,oldWind;} parameters{vertices.SizeInBytes/vertices.StrideInBytes,m_Meshes[i]->GetMorphView().StrideInBytes?1u:0u,object.skeleton?1u:0u,0,weights,previousWeights,wind,m_DeformedReadable[i]?DirectX::XMFLOAT4{m_LastWind[i].x,m_LastWind[i].z,m_LastWind[i].w,0}:DirectX::XMFLOAT4{wind.x,wind.z,wind.w,0}};static_assert(sizeof(parameters)==144);list->SetComputeRootShaderResourceView(0,SourceVertexResource(UINT(i))->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(1,m_Meshes[i]->GetMorphResource()->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(2,m_BoneUpload[i][slot]->GetGPUVirtualAddress());list->SetComputeRootUnorderedAccessView(3,m_Deformed[i]->GetGPUVirtualAddress());list->SetComputeRoot32BitConstants(4,36,&parameters,0);list->Dispatch((parameters.count+63)/64,1,1);
+            std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);list->ResourceBarrier(1,&barrier);m_DeformedReadable[i]=true;m_LastBones[i]=current;m_LastNormals[i]=normal;m_LastMorphs[i]=weights;m_LastWind[i]=wind;
+            if(changed&&i<m_Bottom.size()){Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> commands;if(FAILED(list->QueryInterface(IID_PPV_ARGS(&commands))))throw std::runtime_error("RT deform DXR commands unavailable");D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};build.Inputs.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;build.Inputs.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;build.Inputs.NumDescs=1;build.Inputs.pGeometryDescs=&m_Geometry[i];build.Inputs.Flags=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE|D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE|D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;build.SourceAccelerationStructureData=build.DestAccelerationStructureData=m_Bottom[i]->GetGPUVirtualAddress();build.ScratchAccelerationStructureData=m_BlasScratch[i]->GetGPUVirtualAddress();D3D12_RESOURCE_BARRIER uav{};uav.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;commands->ResourceBarrier(1,&uav);if(m_CurveMeshes[i])D3D12Lss::RecordBlas(commands.Get(),VertexView(UINT(i)),build.DestAccelerationStructureData,build.ScratchAccelerationStructureData,true,true);else if(m_OmmBackends[i])m_OmmBackends[i]->RecordBlas(commands.Get(),m_Geometry[i].Triangles,build.DestAccelerationStructureData,build.ScratchAccelerationStructureData,true,true);else commands->BuildRaytracingAccelerationStructure(&build,0,nullptr);commands->ResourceBarrier(1,&uav);}
+        }
+        return anyChanged;
+    }
+
+}
+
+
+
+
+

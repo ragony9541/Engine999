@@ -1,0 +1,263 @@
+#pragma once
+
+#include "D3D12Device.h"
+#include "Engine/assets/E999File.h"
+#include <DirectXMath.h>
+#include <vector>
+#include <array>
+#include <memory>
+#include <chrono>
+#include "Engine/renderer/resources/EnvironmentMap.h"
+
+namespace e999
+{
+    class Scene;
+    class Texture;
+    class Mesh;
+    class D3D12Pipeline
+    {
+    public:
+        static constexpr UINT FrameCount = 2;
+        // Caller must wait for this slot's fence before selecting it.
+        void BeginFrame(UINT slot);
+        // Caller must drain the GPU before replacing size-dependent targets.
+        void Resize(UINT width, UINT height);
+        D3D12Pipeline(const D3D12Device& device, UINT width, UINT height, const EnvironmentMap* sharedEnvironment = nullptr);
+        void CaptureReflectionProbe(const D3D12Device& device, const Scene& scene, const DirectX::XMFLOAT3& position, const DirectX::XMFLOAT3& minimum, const DirectX::XMFLOAT3& maximum, int probeIndex = -1);
+        void SetLocalReflectionEnabled(bool enabled) { m_Environment.SetLocalEnabled(enabled); InvalidateTextureDescriptors(); ResetTaaHistory(); }
+        void SetFrustumCulling(bool enabled) { m_FrustumCulling = enabled; }
+        void SetLodEnabled(bool enabled) { m_LodEnabled = enabled; ResetTaaHistory(); }
+        void SetOcclusionCulling(bool enabled) { m_OcclusionCulling = enabled; }
+        UINT GetOcclusionCulledCount() const { return m_OcclusionCulled; }
+        UINT GetLodCount() const { return m_LodCount; }
+        void SetGtaoEnabled(bool enabled) { m_GtaoEnabled = enabled; ResetTaaHistory(); }
+        bool IsGtaoEnabled() const { return m_GtaoEnabled; }
+        void SetDecalsEnabled(bool enabled) { m_DecalsEnabled = enabled; ResetTaaHistory(); }
+        void SetOrderIndependentTransparency(bool enabled) { m_OitEnabled = enabled; ResetTaaHistory(); }
+        void SetFilmicToneMapping(bool enabled) { m_FilmicToneMapping = enabled; }
+        bool IsFilmicToneMapping() const { return m_FilmicToneMapping; }
+        void SetColorGrade(float temperature, float tint, float saturation, float contrast);
+        void SetExposureCompensation(float ev);
+        void ConfigureDynamicProbe(const DirectX::XMFLOAT3& position, const DirectX::XMFLOAT3& minimum,
+            const DirectX::XMFLOAT3& maximum, int probeIndex = -1);
+        // Same graphics queue as rendering. Async skips busy capture resources.
+        void UpdateDynamicProbe(const D3D12Device& device, const Scene& scene, bool asynchronous = false);
+        void SetDynamicProbeEnabled(bool enabled) { m_DynamicProbeEnabled = enabled; }
+        void SetDynamicProbeFrameBudget(float milliseconds) { m_DynamicProbeFrameBudget = std::max(0.f,milliseconds); }
+        void SetDepthPrepassReuse(bool enabled) { m_DepthPrepassReuse=enabled; }
+        void SetFogBlending(bool enabled) { m_FogBlending=enabled; }
+        bool IsDynamicProbeEnabled() const { return m_DynamicProbeEnabled; }
+        unsigned GetDynamicProbeUpdates() const { return m_DynamicProbeUpdates; }
+        UINT GetDrawCount() const { return m_DrawCount; }
+        UINT GetCulledCount() const { return m_CulledCount; }
+        void SetSceneLighting(float environment, float sun);
+        void SetExposureEV(float value);
+        void SetSsrEnabled(bool enabled) { if (m_SsrEnabled != enabled) ResetTaaHistory(); m_SsrEnabled = enabled; }
+        void SetHalfFog(bool enabled) { m_HalfFog = enabled; ResetTaaHistory(); }
+        bool IsHalfFog() const { return m_HalfFog; }
+        void SetGpuProfiling(bool enabled);
+        bool IsGpuProfiling() const { return m_GpuProfiling; }
+        void CompleteGpuProfile();
+        const std::array<double,12>& GetGpuTimes() const { return m_GpuTimes; }
+        void SetLocalVolumetricEnabled(bool enabled) { m_LocalVolumetricEnabled = enabled; ResetTaaHistory(); }
+        bool IsLocalVolumetricEnabled() const { return m_LocalVolumetricEnabled; }
+        void SetVolumetricEnabled(bool enabled) { m_VolumetricEnabled = enabled; ResetTaaHistory(); }
+        bool IsVolumetricEnabled() const { return m_VolumetricEnabled; }
+        void SetFogEnabled(bool enabled) { m_FogEnabled = enabled; ResetTaaHistory(); }
+        bool IsFogEnabled() const { return m_FogEnabled; }
+        void SetFogDensity(float density);
+        void SetFogDistance(float start, float transition);
+        float GetFogDensity() const { return m_FogDensity; }
+        void SetFogHeight(float height, float falloff);
+        void SetFogColor(const DirectX::XMFLOAT3& color);
+        void AdvanceWind(float seconds);
+        void SetWindEnabled(bool enabled) { m_WindEnabled = enabled; ResetTaaHistory(); }
+        bool IsWindEnabled() const { return m_WindEnabled; }
+        void SetSubsurfaceEnabled(bool enabled) { m_SubsurfaceEnabled = enabled; ResetTaaHistory(); }
+        bool IsSubsurfaceEnabled() const { return m_SubsurfaceEnabled; }
+        void SetCascadeDebug(bool enabled) { m_CascadeDebug = enabled; ResetTaaHistory(); }
+        bool IsCascadeDebug() const { return m_CascadeDebug; }
+        bool IsSsrEnabled() const { return m_SsrEnabled; }
+        bool IsHdriEnabled() const { return m_Environment.IsHdriEnabled(); }
+        void SetHdriEnabled(bool enabled) { m_Environment.SetHdriEnabled(enabled); ResetTaaHistory(); }
+        void SetTaaEnabled(bool enabled) { if (m_TaaEnabled != enabled) ResetTaaHistory(); m_TaaEnabled = enabled; }
+        bool IsTaaEnabled() const { return m_TaaEnabled; }
+        void ResetTaaHistory() { m_TaaHistoryValid = false; m_MotionHistoryValid = false; m_TaaFrame = 0; }
+        void SetMotionDebug(bool enabled) { m_MotionDebug = enabled; }
+        bool IsMotionDebug() const { return m_MotionDebug; }
+        void SetSsaoEnabled(bool enabled) { if (m_SsaoEnabled != enabled) ResetTaaHistory(); m_SsaoEnabled = enabled; }
+        void SetSsaoDebug(bool enabled) { m_SsaoDebug = enabled; }
+        bool IsSsaoDebug() const { return m_SsaoDebug; }
+        bool IsSsaoEnabled() const { return m_SsaoEnabled; }
+        void SetPrecomputedSsaoKernel(bool enabled) { m_PrecomputedSsaoKernel = enabled; ResetTaaHistory(); }
+        void SetSsaoSamples(unsigned count) { m_SsaoSamples = count >= 64 ? 64 : count >= 32 ? 32 : 16; ResetTaaHistory(); }
+        void SetSsrSteps(unsigned count) { m_SsrSteps = count >= 72 ? 72 : 48; ResetTaaHistory(); }
+        void SetLocalShadowCaching(bool enabled) { m_LocalShadowCaching = enabled; m_LocalShadowCacheValid = false; }
+        void SetAutoExposureEnabled(bool enabled) { m_AutoExposure = enabled; }
+        bool IsAutoExposureEnabled() const { return m_AutoExposure; }
+        void SetExposureDeltaTime(float seconds);
+        void CompleteExposure();
+        void SetBloomEnabled(bool enabled) { m_BloomEnabled = enabled; }
+        bool IsBloomEnabled() const { return m_BloomEnabled; }
+        void SetBloomStrength(float value);
+        float GetBloomStrength() const { return m_BloomStrength; }
+        float GetExposureEV() const { return m_ExposureEV; }
+        ID3D12PipelineState* GetState() const { return m_State.Get(); }
+        void DrawScene(
+            ID3D12GraphicsCommandList* list, ID3D12Resource* backBuffer,
+            D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+            const Scene& scene, const DirectX::XMFLOAT4X4& viewProjection, const DirectX::XMFLOAT3& cameraPosition,
+            const float (&clearColor)[4]
+        );
+
+    private:
+        struct DynamicProbe;
+        std::shared_ptr<DynamicProbe> m_DynamicProbe;
+        bool m_DynamicProbeEnabled = false;
+        unsigned m_DynamicProbeUpdates = 0;
+        bool m_LodEnabled = true, m_OcclusionCulling = true, m_GtaoEnabled = true;
+        bool m_DecalsEnabled = true, m_OitEnabled = true, m_FilmicToneMapping = false;
+        UINT m_OcclusionCulled = 0, m_LodCount = 0;
+        std::vector<unsigned> m_LodHistory;
+        DirectX::XMFLOAT4 m_ColorGrade{0,0,1,1};
+        float m_ExposureCompensation = 0;
+        Microsoft::WRL::ComPtr<ID3D12Resource> m_OitAccumulation, m_OitRevealage;
+        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_OitRtv, m_OitSrv;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_OitState, m_OitDoubleSidedState, m_OitComposeState;
+        void EnsureOitTargets();
+        void InvalidateTextureDescriptors()
+        {
+            m_TextureDescriptorsReady = false;
+            for (auto& frame : m_Frames) frame.descriptorsReady = false;
+        }
+        std::array<std::vector<std::shared_ptr<const Mesh>>, FrameCount> m_FrameMeshes;
+        std::array<std::vector<EnvironmentMap>, FrameCount> m_FrameEnvironments;
+        struct FrameResources
+        {
+            Microsoft::WRL::ComPtr<ID3D12Resource> objects, lights, meter, timestamps;
+            Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> textures;
+            std::vector<std::shared_ptr<const Texture>> cachedTextures;
+            unsigned char* objectData = nullptr;
+            UINT64 objectCapacity = 0;
+            bool descriptorsReady = false, hdri = false, meterPending = false, profilePending = false;
+            float exposureDeltaTime = 0;
+        };
+        std::array<FrameResources, FrameCount> m_Frames;
+        UINT m_ActiveFrame = 0;
+        void SwapFrameResources(FrameResources& frame);
+        std::vector<std::shared_ptr<EnvironmentMap>> m_ObjectProbes;
+        bool m_ProbeCapture = false;
+        DirectX::XMFLOAT3 m_ProbePosition{}, m_ProbeMinimum{}, m_ProbeMaximum{};
+        float m_EnvironmentIntensity = 1.0f, m_SunIntensity = 1.0f;
+        bool m_FrustumCulling = true;
+        UINT m_DrawCount = 0, m_CulledCount = 0;
+        std::vector<std::shared_ptr<const Texture>> m_CachedTextures;
+        bool m_TextureDescriptorsReady = false, m_CachedHdri = false;
+        void PrepareTextureDescriptors(const Scene& scene);
+        EnvironmentMap m_Environment;
+        bool m_HalfFog = true;
+        Microsoft::WRL::ComPtr<ID3D12Resource> m_HalfFogTexture;
+        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_HalfFogRtv;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_FogHalfState, m_FogComposeState;
+        bool m_GpuProfiling = false, m_ProfilePending = false;
+        float m_DynamicProbeFrameBudget=0;
+        bool m_DepthPrepassReuse=true;
+        bool m_FogBlending=true;
+        UINT64 m_TimestampFrequency = 0;
+        Microsoft::WRL::ComPtr<ID3D12QueryHeap> m_TimestampHeap;
+        Microsoft::WRL::ComPtr<ID3D12Resource> m_TimestampReadback;
+        std::array<double,12> m_GpuTimes{}, m_GpuAccumulated{};
+        unsigned m_ProfileFrames = 0;
+        std::chrono::steady_clock::time_point m_ProfileStart;
+        bool m_LocalVolumetricEnabled = true;
+        bool m_VolumetricEnabled = true;
+        bool m_FogEnabled = true;
+        unsigned m_SsaoSamples = 32;
+        unsigned m_SsrSteps = 72;
+        bool m_LocalShadowCaching = true, m_LocalShadowCacheValid = false;
+        std::uint64_t m_LocalShadowSignature = 0;
+        float m_FogDensity = 0.035f, m_FogHeight = 0.0f, m_FogFalloff = 0.25f;
+        float m_FogStart = 0.0f, m_FogTransition = 0.0f;
+        DirectX::XMFLOAT3 m_FogColor{0.45f,0.55f,0.65f};
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_FogState;
+        double m_WindTime = 0;
+        double m_PreviousWindTime = 0;
+        bool m_WindEnabled = true;
+        bool m_SubsurfaceEnabled = true;
+        bool m_CascadeDebug = false;
+        bool m_SsrEnabled = true;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_SsrState, m_SsrDoubleSidedState;
+        Microsoft::WRL::ComPtr<ID3D12Resource> m_LightConstants;
+        Microsoft::WRL::ComPtr<ID3D12Resource> m_LocalShadowMap;
+        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_LocalShadowDsvHeap;
+        static constexpr UINT LocalShadowSize = 1024;
+        static constexpr UINT LocalShadowSlices = 48;
+        bool m_TaaEnabled = true, m_TaaHistoryValid = false, m_MotionDebug = false;
+        bool m_MotionHistoryValid = false;
+        const Scene* m_PreviousScene = nullptr;
+        UINT m_TaaFrame = 0, m_TaaWrite = 0;
+        DirectX::XMFLOAT4X4 m_PreviousViewProjection{}, m_PreviousUnjittered{};
+        DirectX::XMFLOAT2 m_PreviousJitterUv{};
+        DirectX::XMFLOAT3 m_PreviousCamera{};
+        std::vector<DirectX::XMFLOAT4X4> m_PreviousWorlds;
+        std::vector<std::array<float,MaxMorphTargets>> m_PreviousMorphs,m_CurrentMorphs;std::vector<const void*> m_PreviousMeshes;std::vector<std::array<DirectX::XMFLOAT4X4,128>> m_PreviousBones;
+        Microsoft::WRL::ComPtr<ID3D12Resource> m_Motion, m_TaaHistory[2];
+        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_TaaRtvHeap;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_MotionState, m_MotionDoubleSidedState, m_TaaState;
+        bool m_SsaoEnabled = true, m_SsaoDebug = false;
+        bool m_PrecomputedSsaoKernel = true;
+        Microsoft::WRL::ComPtr<ID3D12Resource> m_AoGeometry, m_Ao[2];
+        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_AoRtv;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_AoState, m_AoBlurState, m_AoDebugState;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_PreDepthState, m_PreDepthDoubleSidedState;
+        float m_ExposureEV = 0.0f;
+        bool m_AutoExposure = true;
+        bool m_MeterPending = false;
+        float m_ExposureDeltaTime = 0.0f;
+        float m_MeterDeltaTime = 0.0f;
+        Microsoft::WRL::ComPtr<ID3D12Resource> m_Meter, m_MeterReadback;
+        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_MeterRtv;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_MeterState;
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT m_MeterFootprint{};
+        UINT64 m_MeterBytes = 0;
+        bool m_BloomEnabled = true;
+        float m_BloomStrength = 0.2f;
+        UINT m_BloomWidth = 1, m_BloomHeight = 1;
+        Microsoft::WRL::ComPtr<ID3D12Resource> m_Bloom[2];
+        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_BloomRtvHeap;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_BloomExtractState;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_BloomBlurState;
+        Microsoft::WRL::ComPtr<ID3D12Resource> m_HdrColor;
+        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_HdrRtvHeap;
+        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_PostSrvHeap;
+        Microsoft::WRL::ComPtr<ID3D12RootSignature> m_PostRootSignature;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_PostState;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_SkyState;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_GlassState;
+        Microsoft::WRL::ComPtr<ID3D12Resource> m_SceneColor;
+        Microsoft::WRL::ComPtr<ID3D12Resource> m_SceneDepth;
+        Microsoft::WRL::ComPtr<ID3D12Device> m_Device;
+        UINT m_SrvDescriptorSize = 0;
+        Microsoft::WRL::ComPtr<ID3D12Resource> m_ObjectConstants;
+        unsigned char* m_ObjectConstantData = nullptr;
+        UINT64 m_ObjectConstantCapacity = 0;
+        Microsoft::WRL::ComPtr<ID3D12RootSignature> m_RootSignature;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_State;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_DepthReuseState,m_DepthReuseDoubleSidedState;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_FogReferenceState,m_FogComposeReferenceState;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_FastState;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_FastDoubleSidedState;
+        Microsoft::WRL::ComPtr<ID3D12Resource> m_Depth;
+        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_DsvHeap;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_ShadowState;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_DoubleSidedState;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_DoubleSidedShadowState;
+        Microsoft::WRL::ComPtr<ID3D12Resource> m_ShadowMap;
+        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_ShadowDsvHeap;
+        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_ShadowSrvHeap;
+        static constexpr UINT ShadowSize = 4096;
+        UINT m_Width;
+        UINT m_Height;
+    };
+}
+

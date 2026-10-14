@@ -1,0 +1,115 @@
+// Engine-owned application bridge; SDK algorithms are included without modification.
+// This software contains source code provided by NVIDIA Corporation.
+#define RTXDI_ENABLE_PRESAMPLING 1
+#define RTXDI_REGIR_MODE 1
+#include <Rtxdi/ReGIR/ReGIRParameters.h>
+#include <Rtxdi/RtxdiParameters.h>
+#include <Rtxdi/DI/ReSTIRDIParameters.h>
+#include <Rtxdi/Utils/RandomSamplerState.hlsli>
+#include <Rtxdi/DI/Reservoir.hlsli>
+struct RAB_Surface {
+    float3 position; float depth;
+    float3 normal; float roughness;
+    float3 color; float metallic;
+    float3 view; uint objectId;
+    float3 tangent;float tangentPadding;
+    float4 geometry; // oriented geometric normal, front-facing sign
+};
+struct RAB_LightInfo { uint index; bool previous; };
+struct RAB_LightSample { float3 position;float3 receiverOrigin; float3 contribution;float3 diffuse;float3 incident;float3 radiance;float solidAnglePdf;float bsdfPdf;bool shadow; };
+RWStructuredBuffer<RTXDI_PackedDIReservoir> diReservoirs : register(u12);
+RWStructuredBuffer<RAB_Surface> diSurfaces : register(u13);
+StructuredBuffer<float2> diNeighborOffsets : register(RT_NEIGHBOR_REGISTER);
+StructuredBuffer<uint2> emissiveTriangles : register(RT_TRIANGLE_REGISTER);
+#define RTXDI_LIGHT_RESERVOIR_BUFFER diReservoirs
+#define RTXDI_NEIGHBOR_OFFSETS_BUFFER diNeighborOffsets
+RAB_Surface RAB_EmptySurface(){return (RAB_Surface)0;}
+RAB_LightSample RAB_EmptyLightSample(){return (RAB_LightSample)0;}
+bool RAB_IsSurfaceValid(RAB_Surface s){return s.objectId!=0;}
+float3 RAB_GetSurfaceNormal(RAB_Surface s){return s.normal;}
+float RAB_GetSurfaceLinearDepth(RAB_Surface s){return s.depth;}
+uint RAB_GetMaterial(RAB_Surface s){return s.objectId;}
+bool RAB_AreMaterialsSimilar(uint a,uint b){return a==b;}
+int2 RAB_ClampSamplePositionIntoView(int2 pixel,bool previous){return clamp(pixel,0,int2(parameters.xy)-1);}
+RAB_Surface RAB_GetGBufferSurface(int2 pixel,bool previous){
+    if(any(pixel<0)||any(pixel>=int2(parameters.xy)))return RAB_EmptySurface();
+    uint side=uint(diOptions.z)^(previous?1:0);
+    return diSurfaces[side*(uint(parameters.x)*uint(parameters.y))+uint(pixel.y)*uint(parameters.x)+uint(pixel.x)];
+}
+int RAB_TranslateLightIndex(uint index,bool currentToPrevious){return index<uint(counts.x+diOptions.w)?int(index):-1;}
+RAB_LightInfo RAB_LoadLightInfo(uint index,bool previous){RAB_LightInfo light;light.index=index;light.previous=previous;return light;}
+RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light,RAB_Surface surface,float2 uv){
+    RAB_LightSample sample=RAB_EmptyLightSample();sample.receiverOrigin=OffsetRayOrigin(surface.position,dot(surface.geometry.xyz,surface.geometry.xyz)>0?surface.geometry.xyz:surface.normal);float3 incident=0;bool meshLight=light.index>=uint(counts.x);sample.shadow=meshLight;
+    if(meshLight){
+        uint2 triangleData=emissiveTriangles[light.index-uint(counts.x)];ObjectData o=objects[triangleData.x];uint mesh=uint(o.uvMesh.z),t=triangleData.y*3;
+        uint i0=indices[NonUniformResourceIndex(mesh)][t],i1=indices[NonUniformResourceIndex(mesh)][t+1],i2=indices[NonUniformResourceIndex(mesh)][t+2];
+        float u=sqrt(uv.x);float3 bary=float3(1-u,u*(1-uv.y),u*uv.y);if(!AcceptAlpha(triangleData.x,triangleData.y,bary.yz))return sample;
+        float3 a,b,c;if(light.previous){a=mul(float4(VertexPreviousPosition(mesh,i0),1),o.previousWorld).xyz;b=mul(float4(VertexPreviousPosition(mesh,i1),1),o.previousWorld).xyz;c=mul(float4(VertexPreviousPosition(mesh,i2),1),o.previousWorld).xyz;}
+        else {a=mul(float4(VertexPosition(mesh,i0),1),o.world).xyz;b=mul(float4(VertexPosition(mesh,i1),1),o.world).xyz;c=mul(float4(VertexPosition(mesh,i2),1),o.world).xyz;}
+        sample.position=a*bary.x+b*bary.y+c*bary.z;float3 areaNormal=cross(b-a,c-a),delta=sample.position-surface.position;float squaredDistance=dot(delta,delta),twiceArea=length(areaNormal);if(squaredDistance<1e-8||twiceArea<1e-8)return sample;
+        sample.radiance=o.emissionGlass.rgb;sample.solidAnglePdf=squaredDistance/max(.5*abs(dot(areaNormal,delta*rsqrt(squaredDistance))),1e-12);incident=sample.radiance/sample.solidAnglePdf;
+    }else{
+        LightData l;if(light.previous)l=previousLights[light.index];else l=lights[light.index];sample.shadow=l.options.z>.5;float z=1-2*uv.x,r=sqrt(max(0,1-z*z)),angle=uv.y*6.2831853;
+        sample.position=l.positionRange.xyz+.08*float3(r*cos(angle),z,r*sin(angle));float3 delta=sample.position-surface.position;float distance=length(delta);if(distance<.001||distance>=l.positionRange.w||l.colorIntensity.w<=0)return sample;
+        float3 direction=delta/distance;float cone=l.options.x>.5?smoothstep(l.options.y,l.directionInner.w,dot(-direction,l.directionInner.xyz)):1;
+        float fade=saturate(1-pow(distance/l.positionRange.w,4));incident=l.colorIntensity.rgb*l.colorIntensity.w*(fade*fade/max(distance*distance,.04))*cone;
+    }
+    if(!meshLight){sample.radiance=incident;sample.solidAnglePdf=1;}sample.incident=incident;
+    float3 delta=sample.position-surface.position;float distance=length(delta);if(distance<1e-6)return sample;float3 direction=delta/distance;float cosine=dot(surface.normal,direction);uint character=surface.objectId?CharacterType(objects[max(surface.objectId,1u)-1]):0;if(cosine<=0&&character!=3)return sample;float unusedPdf;
+    if(character==3){sample.contribution=HairEvaluate(objects[surface.objectId-1],surface.normal,surface.tangent,surface.view,direction,surface.color,surface.roughness,unusedPdf)*incident;sample.bsdfPdf=unusedPdf;return sample;}
+    sample.diffuse=DiffuseBrdf(surface.normal,surface.view,direction,surface.color,surface.metallic)*incident*cosine;
+    sample.contribution=EvaluateBrdf(surface.normal,surface.view,direction,surface.color,surface.roughness,surface.metallic,unusedPdf)*incident*cosine;sample.bsdfPdf=unusedPdf;
+    return sample;
+}
+float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light,RAB_Surface surface){return max(dot(light.contribution,float3(.2126,.7152,.0722)),0);}
+bool RAB_GetTemporalConservativeVisibility(RAB_Surface current,RAB_Surface previous,RAB_LightSample light){if(!light.shadow)return true;return PreviousVisibility(OffsetRayOrigin(previous.position,previous.normal),light.position,true)>0;}
+// ReGIR uses the original SDK presampling and RIS selection routines.
+RWStructuredBuffer<uint2> regirRis : register(u27);
+#define RTXDI_RIS_BUFFER regirRis
+RAB_LightInfo RAB_EmptyLightInfo(){return (RAB_LightInfo)0;}
+bool RAB_StoreCompactLightInfo(uint pointer,RAB_LightInfo info){return false;}
+RAB_LightInfo RAB_LoadCompactLightInfo(uint pointer){return RAB_LoadLightInfo(regirRis[pointer].x,false);}
+float RAB_GetLightTargetPdfForVolume(RAB_LightInfo info,float3 center,float radius){
+ float3 power,position;float area=1;
+ if(info.index<uint(counts.x)){LightData l=lights[info.index];position=l.positionRange.xyz;power=l.colorIntensity.rgb*l.colorIntensity.w;if(length(position-center)-radius>=l.positionRange.w)return 0;}
+ else {uint2 t=emissiveTriangles[info.index-uint(counts.x)];ObjectData o=objects[t.x];uint mesh=uint(o.uvMesh.z),j=t.y*3;float3 a=mul(float4(VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][j]),1),o.world).xyz,b=mul(float4(VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][j+1]),1),o.world).xyz,c=mul(float4(VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][j+2]),1),o.world).xyz;position=(a+b+c)/3;area=.5*length(cross(b-a,c-a));radius+=max(length(a-position),max(length(b-position),length(c-position)));power=o.emissionGlass.rgb;}
+ return max(dot(power,float3(.2126,.7152,.0722))*area,0)/max(pow(max(length(position-center)-radius,0),2),.04);
+}
+#include <Rtxdi/LightSampling/PresamplingFunctions.hlsli>
+ReGIR_Parameters RegirParameters(){ReGIR_Parameters p=(ReGIR_Parameters)0;p.commonParams.centerX=eye.x;p.commonParams.centerY=eye.y;p.commonParams.centerZ=eye.z;p.commonParams.lightsPerCell=RT_REGIR_LIGHTS_PER_CELL;p.commonParams.cellSize=4;p.commonParams.samplingJitter=.5;p.commonParams.numRegirBuildSamples=8;p.gridParams.cellsX=p.gridParams.cellsY=p.gridParams.cellsZ=16;return p;}
+RTXDI_LightBufferRegion RegirLights(){RTXDI_LightBufferRegion r=(RTXDI_LightBufferRegion)0;r.numLights=uint(counts.x+diOptions.w);return r;}
+RTXDI_LocalLightSelectionContext RegirSelection(RAB_Surface surface,inout RTXDI_RandomSamplerState rng){
+ RTXDI_LocalLightSelectionContext selection=RTXDI_InitializeLocalLightSelectionContextUniform(RegirLights());
+ if(regirOptions.x>.5){ReGIR_Parameters p=RegirParameters();float3 jitter=float3(RTXDI_GetNextRandom(rng),RTXDI_GetNextRandom(rng),RTXDI_GetNextRandom(rng))-.5;int cell=RTXDI_ReGIR_WorldPosToCellIndex(p,surface.position+jitter*(p.commonParams.cellSize*p.commonParams.samplingJitter));if(cell>=0){RTXDI_RISTileInfo tile;tile.risTileSize=p.commonParams.lightsPerCell;tile.risTileOffset=uint(cell)*tile.risTileSize;selection=RTXDI_InitializeLocalLightSelectionContextRIS(tile);}}
+ return selection;
+}
+[numthreads(64,1,1)]void RegirMain(uint3 tid:SV_DispatchThreadID){if(tid.x>=RT_REGIR_SLOTS)return;RTXDI_RandomSamplerState rng=RTXDI_InitRandomSampler(uint2(tid.x,0),uint(parameters.z),7),coherent=RTXDI_InitRandomSampler(uint2(tid.x/RT_REGIR_LIGHTS_PER_CELL,0),uint(parameters.z),8);RTXDI_RISBufferSegmentParameters segment=(RTXDI_RISBufferSegmentParameters)0;RTXDI_PresampleLocalLightsForReGIR(rng,coherent,tid.x,RegirLights(),segment,RegirParameters());}
+#include <Rtxdi/DI/SpatioTemporalResampling.hlsli>
+RTXDI_ReservoirBufferParameters DiBufferParameters(){RTXDI_ReservoirBufferParameters p=(RTXDI_ReservoirBufferParameters)0;uint blocksX=(uint(parameters.x)+RTXDI_RESERVOIR_BLOCK_SIZE-1)/RTXDI_RESERVOIR_BLOCK_SIZE,blocksY=(uint(parameters.y)+RTXDI_RESERVOIR_BLOCK_SIZE-1)/RTXDI_RESERVOIR_BLOCK_SIZE;p.reservoirBlockRowPitch=blocksX*RTXDI_RESERVOIR_BLOCK_SIZE*RTXDI_RESERVOIR_BLOCK_SIZE;p.reservoirArrayPitch=p.reservoirBlockRowPitch*blocksY;return p;}
+#include "RtxdiGiBridge.hlsli"
+void StoreEmptyDi(uint2 pixel){if(giOptions.x>.5){RTXDI_StoreGIReservoir(RTXDI_EmptyGIReservoir(),DiBufferParameters(),pixel,uint(diOptions.z));if(giOptions.z>.5)RTXDI_StoreGIReservoir(RTXDI_EmptyGIReservoir(),DiBufferParameters(),pixel,2);}if(diOptions.x<.5&&giOptions.x<.5&&ptOptions.x<.5)return;diSurfaces[uint(diOptions.z)*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=RAB_EmptySurface();if(diOptions.x>.5)RTXDI_StoreDIReservoir(RTXDI_EmptyDIReservoir(),DiBufferParameters(),pixel,uint(diOptions.z));}
+float3 DirectRtxdi(uint2 pixel,RAB_Surface surface,float3 previousPosition,out float3 diffuseLight){
+    diffuseLight=0;
+    uint side=uint(diOptions.z),lightCount=uint(counts.x+diOptions.w);diSurfaces[side*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=surface;
+    RTXDI_RandomSamplerState rng=RTXDI_InitRandomSampler(pixel,uint(parameters.z),1);RTXDI_DIReservoir initial=RTXDI_EmptyDIReservoir();RAB_LightSample selected=RAB_EmptyLightSample();
+    RTXDI_LocalLightSelectionContext selection=RegirSelection(surface,rng);
+    if(lightCount>0)for(uint i=0;i<16;++i){uint light;float invSourcePdf;RAB_LightInfo info;RTXDI_SelectNextLocalLight(selection,RTXDI_GetNextRandom(rng),info,light,invSourcePdf);float2 uv=float2(RTXDI_GetNextRandom(rng),RTXDI_GetNextRandom(rng));RAB_LightSample candidate=RAB_SamplePolymorphicLight(info,surface,uv);if(RTXDI_StreamSample(initial,light,uv,RTXDI_GetNextRandom(rng),RAB_GetLightSampleTargetPdfForSurface(candidate,surface),invSourcePdf))selected=candidate;}
+    RTXDI_FinalizeResampling(initial,1,initial.M);RTXDI_DIReservoir reservoir=initial;
+    RTXDI_ReservoirBufferParameters buffers=DiBufferParameters();
+    if(diOptions.y>.5&&lightCount>0){
+        float4 currentClip=mul(float4(surface.position,1),currentVp),previousClip=mul(float4(previousPosition,1),previousVp);float2 currentUv=currentClip.xy/currentClip.w*float2(.5,-.5)+.5,previousUv=previousClip.w>1e-6?previousClip.xy/previousClip.w*float2(.5,-.5)+.5:currentUv;
+        float3 motion=float3((previousUv-currentUv)*parameters.xy,length(previousPosition-previousEye.xyz)-surface.depth);
+        RTXDI_RuntimeParameters runtime=(RTXDI_RuntimeParameters)0;runtime.neighborOffsetMask=255;runtime.frameIndex=uint(parameters.z);
+        RTXDI_DISpatioTemporalResamplingParameters reuse=(RTXDI_DISpatioTemporalResamplingParameters)0;reuse.depthThreshold=.03;reuse.normalThreshold=.9;reuse.biasCorrectionMode=RTXDI_BIAS_CORRECTION_RAY_TRACED;reuse.maxHistoryLength=16;reuse.numSamples=4;reuse.numDisocclusionBoostSamples=8;reuse.samplingRadius=8;reuse.enableMaterialSimilarityTest=1;
+        int2 temporalPixel;reservoir=RTXDI_DISpatioTemporalResampling(pixel,surface,initial,rng,motion,side^1,runtime,buffers,reuse,temporalPixel,selected);
+    }
+    RTXDI_StoreDIReservoir(reservoir,buffers,pixel,side);
+    // Fresh independent samples avoid a fully temporally correlated input to RR.
+    if(pathOptions.w>.5&&RTXDI_GetNextRandom(rng)<.5)reservoir=initial;
+    if(!RTXDI_IsValidDIReservoir(reservoir))return 0;selected=RAB_SamplePolymorphicLight(RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir),false),surface,RTXDI_GetDIReservoirSampleUV(reservoir));
+    bool shadow=selected.shadow;
+    float3 visibility=shadow?ShadowTransmittance(OffsetRayOrigin(surface.position,surface.normal),selected.position):1;
+    diffuseLight=selected.diffuse*RTXDI_GetDIReservoirInvPdf(reservoir)*visibility;return selected.contribution*RTXDI_GetDIReservoirInvPdf(reservoir)*visibility;
+}
+
+

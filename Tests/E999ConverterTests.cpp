@@ -1,0 +1,181 @@
+#include "Tools/E999Converter/Converter.h"
+#include "Tools/E999Converter/ImageCodec.h"
+#include "Engine/assets/E999File.h"
+#include "Engine/renderer/resources/CubeMesh.h"
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <iterator>
+#include <cmath>
+#include <cstring>
+#include <stdexcept>
+
+namespace fs = std::filesystem;
+using Bytes = std::vector<unsigned char>;
+void Check(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+template<class F> void Reject(F f)
+{
+    bool failed = false;
+    try { f(); } catch (const std::exception&) { failed = true; }
+    Check(failed, "Expected rejection");
+}
+void U32(Bytes& bytes, std::uint32_t value)
+{
+    for (int i=0;i<4;++i) bytes.push_back(static_cast<unsigned char>(value >> (8*i)));
+}
+void F32(Bytes& bytes, float value)
+{
+    std::uint32_t bits; std::memcpy(&bits, &value, 4); U32(bytes, bits);
+}
+Bytes Read(const fs::path& path)
+{
+    std::ifstream f(path, std::ios::binary);
+    Check(static_cast<bool>(f), "Read failed");
+    return Bytes(std::istreambuf_iterator<char>(f), {});
+}
+void Write(const fs::path& path, const Bytes& bytes)
+{
+    std::ofstream f(path, std::ios::binary);
+    f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    f.close(); Check(static_cast<bool>(f), "Write failed");
+}
+void Glb(const fs::path& path, std::string json, Bytes bin)
+{
+    while (json.size()%4) json += ' ';
+    while (bin.size()%4) bin.push_back(0);
+    Bytes bytes;
+    U32(bytes, 0x46546c67); U32(bytes,2); U32(bytes, static_cast<std::uint32_t>(28+json.size()+bin.size()));
+    U32(bytes, static_cast<std::uint32_t>(json.size())); U32(bytes, 0x4e4f534a);
+    bytes.insert(bytes.end(), json.begin(), json.end());
+    U32(bytes, static_cast<std::uint32_t>(bin.size())); U32(bytes, 0x004e4942);
+    bytes.insert(bytes.end(), bin.begin(), bin.end()); Write(path, bytes);
+}
+std::string Replace(std::string text, const std::string& from, const std::string& to)
+{
+    const auto at = text.find(from); Check(at != std::string::npos, "Fixture replacement failed");
+    text.replace(at, from.size(), to); return text;
+}
+std::string Json(std::size_t vertexCount, std::size_t indexCount, std::size_t imageSize)
+{
+    const auto vb = vertexCount*32;
+    const auto ib = indexCount*2;
+    const auto imageOffset = (vb+ib+3)&~std::size_t(3);
+    std::ostringstream s;
+    s << R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":)" << imageOffset+imageSize << R"(}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":)" << vb
+        << R"(,"byteStride":32},{"buffer":0,"byteOffset":)" << vb << R"(,"byteLength":)" << ib << R"(},{"buffer":0,"byteOffset":)" << imageOffset << R"(,"byteLength":)" << imageSize
+        << R"(}],"accessors":[{"bufferView":0,"byteOffset":0,"componentType":5126,"count":)" << vertexCount << R"(,"type":"VEC3"},{"bufferView":0,"byteOffset":12,"componentType":5126,"count":)" << vertexCount
+        << R"(,"type":"VEC3"},{"bufferView":0,"byteOffset":24,"componentType":5126,"count":)" << vertexCount << R"(,"type":"VEC2"},{"bufferView":1,"componentType":5123,"count":)" << indexCount
+        << R"(,"type":"SCALAR"}],"images":[{"bufferView":2,"mimeType":"image/png"}],"textures":[{"source":0}],"materials":[{"name":"TestPBR","pbrMetallicRoughness":{"baseColorFactor":[0.8,0.6,0.4,1],"roughnessFactor":0.8,"metallicFactor":0.6,"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":0}},"normalTexture":{"index":0,"scale":0.4},"alphaMode":"MASK","alphaCutoff":0.3,"doubleSided":true}],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2},"indices":3,"material":0}]}],"nodes":[{"translation":[1,2,3],"children":[1,2]},{"name":"Normal","mesh":0,"scale":[2,3,4]},{"name":"Mirrored","mesh":0,"scale":[-2,3,4]}],"scenes":[{"nodes":[0]}],"scene":0})";
+    return s.str();
+}
+int main(int argc, char** argv)
+{
+    try
+    {
+        Check(argc==2, "Need output directory");
+        fs::path parent=argv[1]; fs::create_directories(parent);
+        fs::path directory;
+        for (unsigned i=0;;++i)
+        {
+            directory=parent / ("run_"+std::to_string(i));
+            if (fs::create_directory(directory)) break;
+        }
+        const auto pngPath=directory / "pixel.png";
+        e999::SavePng(pngPath, {1,1,{64,128,192,255}});
+        const auto png=Read(pngPath);
+        Bytes bin;
+        const float vertices[][8]={{-1,-1,0,0,0,1,0,1},{1,-1,0,0,0,1,1,1},{0,1,0,0,0,1,.5f,0}};
+        for (const auto& vertex:vertices) for(float value:vertex) F32(bin,value);
+        bin.insert(bin.end(), {0,0,1,0,2,0,0,0}); bin.insert(bin.end(),png.begin(),png.end());
+        const auto json=Json(3,3,png.size());
+        const auto input=directory / L"원본.glb";
+        const auto output=directory / L"변환.E999";
+        Glb(input,json,bin);
+        const auto result=e999::ConvertGlb(input,output);
+        Check(result.meshes==2 && result.objects==2 && result.materials==1,"Wrong scene counts");
+        const auto asset=e999::E999File::Load(output);
+        Check(asset.meshes[0].vertices[0].position==std::array<float,3>{-1,-1,-3}, "Hierarchy or handedness failed");
+        Check(asset.meshes[1].vertices[0].position==std::array<float,3>{3,-1,-3}, "Negative scale failed");
+        Check(asset.meshes[0].indices==std::vector<std::uint32_t>{0,2,1}, "RH to LH winding failed");
+        Check(asset.meshes[1].indices==std::vector<std::uint32_t>{0,1,2}, "Mirrored winding failed");
+        Check(asset.meshes[0].vertices[0].normal[2]==-1, "Normal transformation failed");
+        const auto& material=asset.materials[0];
+        Check(material.alphaMasked && material.doubleSided && material.alphaCutoff==.3f && material.normalStrength==.4f
+            && material.roughness==.8f && material.metallic==.6f, "Material factors failed");
+        Check(material.albedoTexture==material.normalTexture,"Identical source texture not shared");
+        const auto roughBytes=Read(directory / fs::u8path(material.roughnessTexture));
+        const auto metalBytes=Read(directory / fs::u8path(material.metallicTexture));
+        const auto rough=e999::DecodeImage(roughBytes.data(),roughBytes.size());
+        const auto metal=e999::DecodeImage(metalBytes.data(),metalBytes.size());
+        Check(rough.pixels==Bytes{128,128,128,255} && metal.pixels==Bytes{192,192,192,255}, "Packed G/B texture extraction failed");
+        const auto before=Read(output);
+        Reject([&]{e999::ConvertGlb(input,output);}); Check(Read(output)==before,"Existing output was modified");
+        unsigned testId=0;
+        const auto bad=[&](const std::string& altered, const Bytes& binary)
+        {
+            const auto path=directory/("bad_"+std::to_string(testId++)+".E999");
+            Glb(input,altered,binary);
+            Reject([&]{e999::ConvertGlb(input,path);}); Check(!fs::exists(path),"Rejected conversion wrote output");
+        };
+        bad(Replace(json,"\"alphaMode\":\"MASK\"","\"alphaMode\":\"BLEND\""),bin);
+        bad(Replace(json,"\"version\":\"2.0\"","\"version\":\"1.0\""),bin);
+        bad(Replace(json,"\"scale\":[2,3,4]","\"scale\":[0,3,4]"),bin);
+        bad(Replace(json,"\"children\":[1,2]","\"children\":[0,1,2]"),bin);
+        bad(Replace(json,"\"TEXCOORD_0\":2","\"TEXCOORD_1\":2"),bin);
+        bad(Replace(json,"\"componentType\":5123","\"componentType\":5126"),bin);
+        bad(Replace(json,"\"index\":0}","\"index\":0,\"texCoord\":1}"),bin);
+        bad(Replace(json,"\"bufferView\":2,\"mimeType\":\"image/png\"","\"uri\":\"../outside.png\""),bin);
+        auto corrupt=bin; corrupt[96]=255; bad(json,corrupt);
+        Glb(input,json,bin); auto truncated=Read(input); truncated.pop_back(); Write(input,truncated);
+        Reject([&]{e999::ConvertGlb(input,directory/"truncated.E999");});
+        Glb(input,Replace(json,"\"NORMAL\":1,",""),bin);
+        e999::ConvertGlb(input,directory/"flat.E999");
+        Check(e999::E999File::Load(directory/"flat.E999").meshes[0].vertices[0].normal[2]==-1,"Flat normal generation failed");
+        Glb(input,Replace(json,"\"indices\":3,",""),bin);
+        e999::ConvertGlb(input,directory/"unindexed.E999");
+        Glb(input,Replace(json,"\"scale\":[2,3,4]","\"matrix\":[2,0,0,0,1,3,0,0,0,0,4,0,0,0,0,1]"),bin);
+        e999::ConvertGlb(input,directory/"shear.E999");
+        Check(e999::E999File::Load(directory/"shear.E999").meshes[0].vertices[0].position[0]==-2,"Shear matrix was lost");
+        auto slanted = bin;
+        for (std::size_t i=0;i<3;++i)
+        {
+            Bytes n; F32(n,.70710678f); F32(n,0); F32(n,.70710678f);
+            std::copy(n.begin(),n.end(),slanted.begin()+i*32+12);
+        }
+        Glb(input,json,slanted);
+        e999::ConvertGlb(input,directory/"normals.E999");
+        const auto normal=e999::E999File::Load(directory/"normals.E999").meshes[0].vertices[0].normal;
+        Check(std::abs(normal[0]-.89442719f)<1e-5f && std::abs(normal[2]+.44721359f)<1e-5f,"Inverse transpose normal failed");
+        Bytes wide(bin.begin(),bin.begin()+96);
+        U32(wide,0);U32(wide,1);U32(wide,2);wide.insert(wide.end(),png.begin(),png.end());
+        auto wideJson=Replace(json,"\"componentType\":5123","\"componentType\":5125");
+        wideJson=Replace(wideJson,"\"byteLength\":6}","\"byteLength\":12}");
+        wideJson=Replace(wideJson,"\"byteOffset\":104","\"byteOffset\":108");
+        wideJson=Replace(wideJson,"\"byteLength\":"+std::to_string(bin.size()),"\"byteLength\":"+std::to_string(wide.size()));
+        Glb(input,wideJson,wide);
+        e999::ConvertGlb(input,directory/"uint32.E999");
+        Check(e999::E999File::Load(directory/"uint32.E999").meshes[0].indices==std::vector<std::uint32_t>{0,2,1},"32-bit source indices failed");
+        Bytes cube;
+        for (const auto& v:e999::CubeMesh::Vertices)
+        {
+            for(float value:{v.position[0],v.position[1],-v.position[2],v.normal[0],v.normal[1],-v.normal[2],v.uv[0],v.uv[1]}) F32(cube,value);
+        }
+        for(std::size_t i=0;i<e999::CubeMesh::Indices.size();i+=3)
+            for(auto index:{e999::CubeMesh::Indices[i],e999::CubeMesh::Indices[i+2],e999::CubeMesh::Indices[i+1]})
+            {cube.push_back(static_cast<unsigned char>(index));cube.push_back(0);}
+        cube.insert(cube.end(),png.begin(),png.end());
+        auto cubeJson=Json(24,36,png.size());
+        cubeJson=Replace(cubeJson,"\"translation\":[1,2,3]","\"translation\":[0,0,0]");
+        cubeJson=Replace(cubeJson,"\"children\":[1,2]","\"children\":[1]");
+        cubeJson=Replace(cubeJson,"\"scale\":[2,3,4]","\"scale\":[1,1,1]");
+        cubeJson=Replace(cubeJson,"\"doubleSided\":true","\"doubleSided\":false");
+        Glb(directory/"Cube.glb",cubeJson,cube);
+        e999::ConvertGlb(directory/"Cube.glb",directory/"Cube.E999");
+        const auto converted=e999::E999File::Load(directory/"Cube.E999");
+        Check(converted.meshes[0].indices==std::vector<std::uint32_t>(e999::CubeMesh::Indices.begin(),e999::CubeMesh::Indices.end()),"Cube winding differs from engine mesh");
+        std::cout << "Converter tests passed: " << directory.string() << '\n';
+        return 0;
+    }
+    catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
+}
+

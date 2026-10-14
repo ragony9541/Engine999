@@ -1,0 +1,89 @@
+# GLB → .E999 변환 도구
+
+`E999Converter.exe`는 Blender에서 내보낸 정적 GLB 모델을 엔진용 `.E999`와 PNG 텍스처로 변환한다.
+Windows 전용 C++ 도구이며 GPU 없이 변환할 수 있다. cgltf 1.15(MIT)를 프로젝트에 포함했다.
+
+## 사용법
+
+1. Blender에서 정적 모델을 준비한다.
+2. glTF 2.0 내보내기에서 GLB(Binary)를 선택하고 텍스처를 포함한다.
+3. 애니메이션과 메시 압축은 끈다. 기본 Metallic/Roughness 재질을 사용한다.
+4. 프로젝트를 빌드한 뒤 PowerShell에서 실행한다.
+
+```powershell
+.\out\build\x64-Debug\bin\E999Converter.exe "C:\Models\Chair.glb" "C:\Models\Export\Chair.E999"
+```
+
+결과:
+
+```text
+Export/
+  Chair.E999
+  Chair_textures/
+    texture_0.png
+    texture_1.png
+```
+
+텍스처가 없으면 텍스처 폴더도 생성하지 않는다. 모델 파일과 텍스처 폴더를 함께 옮긴다.
+이미 같은 출력 파일이나 텍스처 폴더가 있으면 덮어쓰지 않고 실패한다. 새 이름이나 빈 출력 위치를 사용한다.
+변환은 임시 폴더에서 준비한 뒤 완료된 파일을 옮긴다. 원본 GLB는 수정하지 않는다.
+`--help`로 사용법을 볼 수 있다. 종료 코드는 성공 0, 변환 실패 1, 잘못된 명령 형식 2이다.
+
+```powershell
+.\out\build\x64-Debug\bin\E999Converter.exe --help
+```
+
+엔진에 넣을 때는 생성 파일을 에셋 폴더에 복사하고 로드할 경로를 지정한다.
+변환 도구 자체가 현재 데모 장면이나 CMake 에셋 목록을 자동 변경하지는 않는다.
+
+```cpp
+auto loaded = e999::ModelLoader::Load(device, commandContext, modelPath);
+for (const auto& object : loaded.GetObjects())
+    scene.Add(object);
+```
+
+## 지원 범위
+
+- GLB 2.0, 단일 내장 바이너리 버퍼, 선택된 기본 씬. 기본 씬이 없으면 첫 씬을 사용한다.
+- TRIANGLES 메시, 8/16/32비트 인덱스, 인덱스 없는 메시, 인터리브 정점.
+- 위치, 노멀, UV0, 정점 색상, 접선. 노멀이 없으면 삼각형별 평면 노멀을 생성한다.
+- PBR base color, roughness, metallic, normal strength, OPAQUE/MASK, 양면 재질.
+- 내장 PNG/JPEG. 알베도·노멀은 PNG로 변환하고, packed metallic/roughness는 G/B 채널을 각각 회색조 PNG로 분리한다.
+- 부모/자식 변환, 회전, 비균일·음수 스케일, affine 행렬의 shear.
+- glTF 오른손 좌표계에서 엔진 왼손 좌표계로 Z축을 반전하고 winding·노멀·접선도 변환한다. UV의 V축은 뒤집지 않는다.
+- 한글 입력·출력 경로.
+
+배치는 정점에 구워 넣는다. 따라서 `.E999` 오브젝트의 TRS는 항등값이며, 원래 계층과 피벗은 남지 않는다.
+같은 GLB 메시를 여러 노드가 쓰더라도 현재 버전은 노드별 메시를 만든다. 재질과 변환한 텍스처는 공유한다.
+저장된 접선은 현재 런타임 셰이더에서는 사용하지 않고 UV 미분으로 접선 공간을 계산한다.
+
+## 현재 제한
+
+다음 기능은 오류로 거부한다: 스킨·애니메이션·모프, Draco/Meshopt 압축, sparse accessor,
+외부 버퍼·외부/data URI 이미지, KTX2/WebP, UV1 텍스처, 텍스처 변환,
+CLAMP/MIRROR 샘플러, BLEND 투명도, 발광, clearcoat/transmission 등 확장 재질.
+기본값 1.5의 KHR_materials_ior만 허용하며 유리 변환은 아직 지원하지 않는다.
+사용하지 않는 씬을 포함해 파일에 스킨·애니메이션이 있으면 정적 모델로 다시 내보내야 한다.
+
+AO 텍스처와 카메라·조명은 경고를 출력하고 생략한다. 필터 설정은 엔진의 anisotropic sampler로 대체한다.
+임의의 Blender 노드 그래프를 그대로 변환하지는 않는다. GLB에 표현된 지원 PBR 데이터만 변환한다.
+
+입력 128 MiB, 개별 이미지 8192×8192, 변환 이미지 데이터 합계 512 MiB,
+노드 10,000개와 계층 깊이 256 미만으로 제한한다. 출력 모델에는 E999 v1의 64 MiB 제한 등이 적용된다.
+
+## 빌드 및 검증
+
+일반 프로젝트 빌드에 포함된다. 변환 도구만 빌드하려면 개발자 환경에서 실행한다.
+
+```text
+cmake --build --preset x64-Debug --target E999Converter
+ctest --test-dir out/build/x64-Debug --output-on-failure
+```
+
+E999ConverterTests는 GLB 파일을 직접 생성해 계층·음수 스케일·노멀·winding·텍스처 채널,
+잘못된 입력과 기존 출력 보존을 확인한다. 산출물은 `out/build/x64-Debug/tests/converter/run_*`에 둔다.
+생성한 Cube.glb로 CLI 변환 후 ModelLoader 및 D3D12 렌더링 3프레임도 검증했다.
+Blender에서 직접 내보낸 실제 작업 모델은 아직 제공되지 않아 해당 파일로는 검증하지 않았다.
+
+참고: [glTF 2.0 규격](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html),
+[cgltf 1.15](https://github.com/jkuhlmann/cgltf/tree/v1.15), [E999 포맷](E999.md).

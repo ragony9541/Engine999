@@ -1,0 +1,84 @@
+#pragma once
+
+#include "D3D12Device.h"
+#include <DirectXMath.h>
+#include <vector>
+#include <array>
+#include <functional>
+
+namespace e999
+{
+    class Scene;
+    class D3D12Pipeline;
+    class D3D12RtRenderer;
+    class D3D12DisplayScaler;
+
+    class D3D12CommandContext
+    {
+    public:
+        explicit D3D12CommandContext(const D3D12Device& device);
+        ~D3D12CommandContext();
+
+        D3D12CommandContext(const D3D12CommandContext&) = delete;
+
+        D3D12CommandContext& operator=(
+            const D3D12CommandContext&
+            ) = delete;
+
+        void WaitForGpu();
+        void ExecuteCompute(const std::function<void(ID3D12GraphicsCommandList*)>& record);
+        void MakeComputeReadable(ID3D12Resource* texture);
+        void RenderRt(ID3D12Resource* back,D3D12RtRenderer& renderer,const Scene& scene,
+            const DirectX::XMFLOAT4X4& vp,const DirectX::XMFLOAT3& eye,bool asynchronous=true,D3D12DisplayScaler* display=nullptr,ID3D12Resource* displayBack=nullptr);
+        double GetLastCpuRecordMilliseconds() const { return m_LastCpuRecordMilliseconds; }
+        void BuildAccelerationStructures(const std::vector<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC>& builds);
+
+        void UploadTexture(ID3D12Resource* destination, ID3D12Resource* source,
+            const std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>& footprints);
+
+        void UploadBuffer(
+            ID3D12Resource* destination,
+            ID3D12Resource* source,
+            UINT64 sizeInBytes,
+            D3D12_RESOURCE_STATES finalState
+        );
+
+        // Asynchronous mode permits two frames in flight. Drain before destroying
+        // the pipeline, resizing targets, or submitting it through another context.
+        void RenderScene(
+            ID3D12Resource* backBuffer,
+            D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+            const float (&color)[4],
+            D3D12Pipeline& pipeline,
+            const Scene& scene, const DirectX::XMFLOAT4X4& viewProjection, const DirectX::XMFLOAT3& cameraPosition,
+            bool asynchronous = false,D3D12DisplayScaler* display=nullptr,ID3D12Resource* displayBack=nullptr
+        );
+
+    private:
+        double m_LastCpuRecordMilliseconds = 0;
+        void WaitForFence(UINT64 value);
+        struct Frame
+        {
+            Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
+            UINT64 fence = 0;
+        };
+        std::array<Frame, 2> m_Frames;
+        UINT m_NextFrame = 0;
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator>
+            m_CommandAllocator;
+
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList>
+            m_CommandList;
+
+        Microsoft::WRL::ComPtr<ID3D12CommandQueue>
+            m_CommandQueue;
+
+        Microsoft::WRL::ComPtr<ID3D12Fence>
+            m_Fence;
+
+        UINT64 m_FenceValue = 0;
+        HANDLE m_FenceEvent = nullptr;
+    };
+}
+
+

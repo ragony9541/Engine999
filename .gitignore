@@ -1,0 +1,12 @@
+# Build outputs, fetched SDKs, distributions and source snapshots (Tools/SnapshotSources.ps1)
+/out/
+# Visual Studio / IDE state
+/.vs/
+*.user
+*.suo
+# Local performance captures and logs
+/--performance/
+*.pdb
+*.log
+/nrc_session_log.txt
+/GpuDebuggingLog.txt

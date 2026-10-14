@@ -1,0 +1,26 @@
+#pragma once
+#include "Engine/authoring/ProjectDocument.h"
+#include <QObject>
+#include <QStringList>
+#include <functional>
+class QWidget;class QTreeWidget;class QLineEdit;class QDoubleSpinBox;class QComboBox;class QCheckBox;class QLabel;class QPushButton;
+namespace e999 {
+class SceneTools:public QObject {
+public:
+ SceneTools(ProjectDocument&,QWidget* hierarchy,QWidget* inspector,QWidget* assets);
+ std::function<void(const QString&)> error;std::function<void(bool)> changed;std::function<void(const std::string&)> preview;std::function<void()> focus;
+ std::function<void(std::uint64_t)> cameraView;std::function<AuthoringObject()> captureView;
+ void SavePrefab();void UpdatePrefab();void ApplyPrefab();void UnlinkPrefab();
+ void Node(unsigned);void CaptureCamera();
+ void Group();void Ungroup();
+ void Sync(bool playing,bool force=false,bool previewing=false);void RefreshAssets();void ImportFiles(const QStringList&);void EditScene();void Add(unsigned);void Duplicate();void Remove();void Undo();void Redo();void Place();void PlaceAt(const QString&,const std::array<float,3>&);void Apply(bool live=false);
+private:
+ void Guard(const std::function<void()>&);void Selected();void Commit();void AssetSelected();void Assign(int);void Rename();void Delete();
+ ProjectDocument& m_Project;QWidget* m_HierarchyHost;QWidget* m_InspectorHost;QWidget* m_AssetsHost;
+ QTreeWidget* m_Objects=nullptr;QTreeWidget* m_Assets=nullptr;QLineEdit* m_Filter=nullptr;QLineEdit* m_Name=nullptr;QLabel* m_Id=nullptr;QLabel* m_AssetInfo=nullptr;QLabel* m_Thumbnail=nullptr;QLabel* m_Mode=nullptr;
+ QDoubleSpinBox* m_Position[3]{};QDoubleSpinBox* m_Rotation[3]{};QDoubleSpinBox* m_Scale[3]{};QDoubleSpinBox* m_Color[3]{};QDoubleSpinBox* m_Roughness=nullptr;QDoubleSpinBox* m_Metallic=nullptr;QDoubleSpinBox* m_Mass=nullptr;QDoubleSpinBox* m_Friction=nullptr;QDoubleSpinBox* m_Restitution=nullptr;
+ QCheckBox* m_DefaultLights=nullptr;QCheckBox* m_Enabled=nullptr;QCheckBox* m_Shadow=nullptr;QCheckBox* m_Primary=nullptr;QDoubleSpinBox* m_Intensity=nullptr;QDoubleSpinBox* m_Range=nullptr;QDoubleSpinBox* m_Inner=nullptr;QDoubleSpinBox* m_Outer=nullptr;QDoubleSpinBox* m_Fov=nullptr;
+ QComboBox* m_Parent=nullptr;QComboBox* m_Body=nullptr;QComboBox* m_Script=nullptr;QComboBox* m_Model=nullptr;QComboBox* m_Maps[4]{};QCheckBox* m_Override=nullptr;
+ bool m_LivePending=false;bool m_Loading=false,m_Playing=false,m_Previewing=false;std::uint64_t m_InspectorRefresh=0,m_Revision=0,m_Structure=0,m_AssetsRevision=0,m_Selected=~std::uint64_t(0);std::filesystem::path m_Root;QString m_SelectedAsset;
+};
+}

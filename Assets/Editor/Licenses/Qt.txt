@@ -1,0 +1,6 @@
+Qt 6.8.3 Widgets, Core, Gui and Windows platform/plugins.
+Copyright The Qt Company Ltd. and contributors.
+Dynamically linked by Editor.exe. Qt SDK downloaded from Qt distribution archives.
+Source: https://download.qt.io/archive/qt/6.8/6.8.3/submodules/qtbase-everywhere-src-6.8.3.tar.xz
+Module licenses: https://doc.qt.io/qt-6/licensing.html
+Build instructions and SDK configuration: Docs/QtEditor.md in the Engine 999 source project.

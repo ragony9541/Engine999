@@ -1,0 +1,71 @@
+#pragma once
+
+#include "Transform.h"
+#include "Engine/assets/Skeleton.h"
+#include "Engine/renderer/scene/Light.h"
+#include "Engine/renderer/resources/Material.h"
+#include <memory>
+#include <vector>
+#include <cstddef>
+
+namespace e999
+{
+    class Mesh;
+
+    struct MeshLod
+    {
+        std::shared_ptr<const Mesh> mesh;
+        float maximumPixelDiameter = 0;
+    };
+    // A projector box; local X/Z are decal UVs and local Y is projection depth.
+    struct Decal
+    {
+        Transform transform;
+        DirectX::XMFLOAT4 color{1,1,1,1};
+        float roughness = 0.5f, metallic = 0;
+        unsigned pattern = 0; // 0 disk, 1 stripe, 2 crack
+        bool enabled = true;
+    };
+
+    struct SceneObject
+    {
+        std::shared_ptr<SkeletonPose> skeleton;std::array<std::string,MaxMorphTargets> morphNames;std::array<float,MaxMorphTargets> morphDefaults{};unsigned morphNode=0;
+        std::shared_ptr<const Mesh> mesh;
+        Material material;
+        Transform transform;
+        bool castsShadow = true;
+        bool visibleInReflectionProbe = true;
+        bool allowSelfReflection = true;
+        int reflectionProbe = -1;
+        std::vector<MeshLod> lods;
+        // Only solid, opaque box meshes may be marked as occluders.
+        bool boxOccluder = false;
+        bool receivesDecals = true;
+    };
+
+    class Scene
+    {
+    public:
+        // RT consumes every light (RT_MAX_LIGHTS); raster draws the most important MaxRasterLights.
+        static constexpr std::size_t MaxLights = 1024;
+        static constexpr std::size_t MaxRasterLights = 8;
+        std::size_t AddLight(Light light);
+        void ClearLights(){m_Lights.clear();}
+        Light& LightAt(std::size_t index);
+        const std::vector<Light>& GetLights() const { return m_Lights; }
+        std::size_t Add(SceneObject object);
+        SceneObject& ObjectAt(std::size_t index);
+        const std::vector<SceneObject>& GetObjects() const { return m_Objects; }
+        static constexpr std::size_t MaxDecals = 16;
+        std::size_t AddDecal(Decal decal);
+        Decal& DecalAt(std::size_t index) { return m_Decals.at(index); }
+        const std::vector<Decal>& GetDecals() const { return m_Decals; }
+
+    private:
+        std::vector<SceneObject> m_Objects;
+        std::vector<Light> m_Lights;
+        std::vector<Decal> m_Decals;
+    };
+}
+
+
