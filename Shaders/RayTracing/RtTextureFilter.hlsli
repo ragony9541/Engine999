@@ -23,39 +23,33 @@ float4 SampleMaterialTexture(Texture2D<float4> texture,float2 uv,float lod,uint 
 #if !E999_NTC_SHADER
 // Straight-line sampling with compile-time descriptor arrays. The dynamic
 // [loop] below doubled every non-NTC RT shader and stalled driver PSO builds.
-float4 SampleMaterialMap(Texture2D<float4> texture,uint objectId,uint map,float2 uv,float footprint,uint seed){
+float4 SampleMaterialMap(uint slot,float2 uv,float footprint,uint seed){
+ Texture2D<float4> texture=materialTextures[NonUniformResourceIndex(slot)];
  uint width,height,levels;texture.GetDimensions(0,width,height,levels);
  float lod=clamp(log2(max(footprint*max(width,height),1)),0,float(levels-1));
- return SampleMaterialTexture(texture,uv,lod,seed,objectId*4+map);
+ return SampleMaterialTexture(texture,uv,lod,seed,slot);
 }
 void SampleMaterialMaps(uint objectId,uint flags,float2 uv,float footprint,uint seed,out float4 samples[4]){
- uint id=NonUniformResourceIndex(objectId);
- samples[0]=(flags&1)!=0?SampleMaterialMap(albedo[id],objectId,0,uv,footprint,seed):1;
- samples[1]=(flags&2)!=0?SampleMaterialMap(normalMaps[id],objectId,1,uv,footprint,seed):1;
- samples[2]=(flags&4)!=0?SampleMaterialMap(roughnessMaps[id],objectId,2,uv,footprint,seed):1;
- samples[3]=(flags&8)!=0?SampleMaterialMap(metallicMaps[id],objectId,3,uv,footprint,seed):1;
+ uint4 slots=objects[objectId].textures;
+ samples[0]=(flags&1)!=0?SampleMaterialMap(slots.x,uv,footprint,seed):1;
+ samples[1]=(flags&2)!=0?SampleMaterialMap(slots.y,uv,footprint,seed):1;
+ samples[2]=(flags&4)!=0?SampleMaterialMap(slots.z,uv,footprint,seed):1;
+ samples[3]=(flags&8)!=0?SampleMaterialMap(slots.w,uv,footprint,seed):1;
 }
 #else
 void SampleMaterialMaps(uint objectId,uint flags,float2 uv,float footprint,uint seed,out float4 samples[4]){
  // Keep one inlined neural network per surface query. Four separate calls
  // duplicate the complete MLP and multiply driver/validation shader work.
+ uint4 slots=objects[objectId].textures;
  [loop] for(uint map=0;map<4;++map){
   samples[map]=1;
   if((flags&(1u<<map))==0)continue;
-  uint width,height,levels;
-  uint id=NonUniformResourceIndex(objectId);
-  if(map==0)albedo[id].GetDimensions(0,width,height,levels);
-  else if(map==1)normalMaps[id].GetDimensions(0,width,height,levels);
-  else if(map==2)roughnessMaps[id].GetDimensions(0,width,height,levels);
-  else metallicMaps[id].GetDimensions(0,width,height,levels);
+  uint slot=slots[map];
+  Texture2D<float4> texture=materialTextures[NonUniformResourceIndex(slot)];
+  uint width,height,levels;texture.GetDimensions(0,width,height,levels);
   float lod=clamp(log2(max(footprint*max(width,height),1)),0,float(levels-1));
   float4 value;
-  if(!SampleNtcMaterial(objectId,map,uv,lod,seed,value)){
-   if(map==0)value=SampleMaterialTexture(albedo[id],uv,lod,seed,objectId*4+map);
-   else if(map==1)value=SampleMaterialTexture(normalMaps[id],uv,lod,seed,objectId*4+map);
-   else if(map==2)value=SampleMaterialTexture(roughnessMaps[id],uv,lod,seed,objectId*4+map);
-   else value=SampleMaterialTexture(metallicMaps[id],uv,lod,seed,objectId*4+map);
-  }
+  if(!SampleNtcMaterial(objectId,map,uv,lod,seed,value))value=SampleMaterialTexture(texture,uv,lod,seed,slot);
   samples[map]=value;
  }
 }

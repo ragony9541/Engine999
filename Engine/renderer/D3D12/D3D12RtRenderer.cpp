@@ -45,11 +45,15 @@ ComPtr<ID3D12Resource> Upload(ID3D12Device* device,UINT64 bytes,bool readback=fa
     ComPtr<ID3D12Resource> resource;
     Check(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,readback?D3D12_RESOURCE_STATE_COPY_DEST:D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(&resource)),"RT buffer allocation failed."); return resource;
 }
-struct ObjectGpu { XMFLOAT4X4 normal,previousWorld,world; XMFLOAT4 color,properties,emissionGlass,uvMesh,materialOptions,optical,ntcChannels; };
+struct ObjectGpu { XMFLOAT4X4 normal,previousWorld,world; XMFLOAT4 color,properties,emissionGlass,uvMesh,materialOptions,optical,ntcChannels; XMUINT4 textures; };
+// RtSceneLimits.h spells HLSL registers as literals; keep them on the table layout.
+static_assert(RT_INDEX_SLOT==2+RT_MAX_MESHES && RT_TEXTURE_SLOT==2+2*RT_MAX_MESHES && RT_TEXTURE_SLOT+RT_MAX_TEXTURES==2+RT_SRV_COUNT);
+static_assert(RT_EMISSIVE_SLOT==RT_SRV_COUNT+2 && RT_PREVIOUS_SLOT==RT_SRV_COUNT+6 && RT_LIGHT_SLOT==RT_LIGHT_SHADER_REGISTER);
+static_assert(Scene::MaxObjects==RT_MAX_OBJECTS && RT_NTC_WEIGHT_SLOT==RT_NTC_TEXTURES && RT_NTC_CONSTANT_SLOT==2*RT_NTC_TEXTURES);
 struct LightGpu { XMFLOAT4 positionRange,colorIntensity,directionInner,options; };
 // Lights moved to structured buffers (RT_MAX_LIGHTS); keep this layout in sync with PureRt.hlsl's Frame cbuffer.
 struct FrameGpu { XMFLOAT4X4 inverse; XMFLOAT4 eye,parameters; XMFLOAT4 counts;XMFLOAT4X4 current,previous;XMFLOAT4 jitter,previousEye,pathOptions,lightingOptions,diOptions; XMFLOAT4 giOptions,postOptions,fogOptions,cameraForward,nrdOptions,regirOptions,ptOptions,lensOptions,motionOptions,volumeOptions,glassOptions,sharcOptions,skinOptions; };
-static_assert(sizeof(ObjectGpu)==304 && sizeof(LightGpu)==64 && sizeof(FrameGpu)==528);
+static_assert(sizeof(ObjectGpu)==320 && sizeof(LightGpu)==64 && sizeof(FrameGpu)==528);
 }
 D3D12RtRenderer::D3D12RtRenderer(const D3D12Device& device,bool omm,UINT ommLevel):m_Device(device.GetDevice()),m_Dlss(device.Dlss()),m_Omm(omm),m_OmmLevel(ommLevel) {
     if(ommLevel>8)throw std::invalid_argument("OMM subdivision level must be 0..8");
@@ -193,7 +197,7 @@ std::array<XMFLOAT4,4> D3D12RtRenderer::ProbeHistorySurface(D3D12CommandContext&
 void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& context,const Scene& scene) {
     context.WaitForGpu();
     if(m_Nrc)m_Nrc->Reset();
-    if(scene.GetObjects().empty() || scene.GetObjects().size()>RT_MAX_OBJECTS) throw std::runtime_error("RT scene exceeds 1024 render objects.");
+    if(scene.GetObjects().empty() || scene.GetObjects().size()>RT_MAX_OBJECTS) throw std::runtime_error("RT scene needs 1.."+std::to_string(RT_MAX_OBJECTS)+" render objects.");
     if(!m_Acceleration.CanUpdate(scene,true,m_MegaGeometry,m_Omm,m_OmmLevel,m_NativeHair))m_Acceleration.Build(device,context,scene,true,m_MegaGeometry,m_Omm,m_OmmLevel,m_NativeHair);
     if(!m_Acceleration.GetAddress()) throw std::runtime_error("RT scene has no traceable geometry.");
     std::unordered_map<UINT,UINT> meshes;m_MeshStrides=Upload(m_Device.Get(),RT_MAX_MESHES*sizeof(UINT));std::array<UINT,RT_MAX_MESHES> strides;strides.fill(80);
@@ -201,7 +205,8 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
     D3D12_SHADER_RESOURCE_VIEW_DESC view{}; view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; view.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
     for(UINT i=0;i<RT_MAX_MESHES;++i) { view.Format=DXGI_FORMAT_R32_TYPELESS; view.Buffer.Flags=D3D12_BUFFER_SRV_FLAG_RAW; view.Buffer.NumElements=1; m_Device->CreateShaderResourceView(nullptr,&view,descriptor(i)); view.Format=DXGI_FORMAT_R32_UINT; view.Buffer.Flags=D3D12_BUFFER_SRV_FLAG_NONE; m_Device->CreateShaderResourceView(nullptr,&view,descriptor(RT_MAX_MESHES+i)); }
     D3D12_SHADER_RESOURCE_VIEW_DESC texture{}; texture.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; texture.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D; texture.Format=DXGI_FORMAT_R8G8B8A8_UNORM; texture.Texture2D.MipLevels=1;
-    for(UINT i=0;i<4*RT_MAX_OBJECTS;++i) m_Device->CreateShaderResourceView(nullptr,&texture,descriptor(2*RT_MAX_MESHES+i));
+    for(UINT i=0;i<RT_MAX_TEXTURES;++i) m_Device->CreateShaderResourceView(nullptr,&texture,descriptor(2*RT_MAX_MESHES+i));
+    std::unordered_map<const Texture*,UINT> textureSlots;
     m_NtcTextures=0;
     D3D12_SHADER_RESOURCE_VIEW_DESC ntcLatent{};ntcLatent.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;ntcLatent.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2DARRAY;ntcLatent.Format=DXGI_FORMAT_B4G4R4A4_UNORM;ntcLatent.Texture2DArray.MipLevels=1;ntcLatent.Texture2DArray.ArraySize=1;
     D3D12_SHADER_RESOURCE_VIEW_DESC ntcWeights{};ntcWeights.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;ntcWeights.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;ntcWeights.Format=DXGI_FORMAT_R32_TYPELESS;ntcWeights.Buffer.NumElements=1;ntcWeights.Buffer.Flags=D3D12_BUFFER_SRV_FLAG_RAW;
@@ -228,12 +233,23 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
         gpu.optical={std::max(material.thickness,.0001f),material.scatter,material.wetness,material.anisotropy};
         gpu.materialOptions={material.alphaMasked?1.f:0.f,material.alphaCutoff,material.normalStrength,float(object.mesh->GetIndexCount()/3)};
         std::array<std::shared_ptr<const Texture>,4> maps{material.albedoTexture,material.normalTexture,material.roughnessTexture,material.metallicTexture};
-        for(UINT map=0;map<4;++map)if(maps[map]){maps[map]->EnableComputeRead(context);texture.Format=maps[map]->GetViewFormat();texture.Texture2D.MipLevels=maps[map]->GetMipCount();m_Device->CreateShaderResourceView(maps[map]->GetResource(),&texture,descriptor(2*RT_MAX_MESHES+map*RT_MAX_OBJECTS+i));}
+        // Shared textures get one table slot (and one NTC companion) no matter how many objects use them.
+        UINT slots[4]{RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE};
+        for(UINT map=0;map<4;++map)if(maps[map]){
+            auto [entry,added]=textureSlots.emplace(maps[map].get(),UINT(textureSlots.size()));slots[map]=entry->second;
+            if(!added)continue;
+            if(entry->second>=RT_MAX_TEXTURES)throw std::runtime_error("RT scene exceeds "+std::to_string(RT_MAX_TEXTURES)+" unique material textures.");
+            maps[map]->EnableComputeRead(context);texture.Format=maps[map]->GetViewFormat();texture.Texture2D.MipLevels=maps[map]->GetMipCount();m_Device->CreateShaderResourceView(maps[map]->GetResource(),&texture,descriptor(2*RT_MAX_MESHES+entry->second));
+            if(auto* compressed=maps[map]->Ntc()){
+                const UINT slot=entry->second;
+                auto latentDesc=compressed->Latents()->GetDesc();ntcLatent.Texture2DArray.MipLevels=latentDesc.MipLevels;ntcLatent.Texture2DArray.ArraySize=latentDesc.DepthOrArraySize;m_Device->CreateShaderResourceView(compressed->Latents(),&ntcLatent,descriptor(RT_NTC_HEAP_START+slot));
+                ntcWeights.Buffer.NumElements=UINT(compressed->Weights()->GetDesc().Width/4);m_Device->CreateShaderResourceView(compressed->Weights(),&ntcWeights,descriptor(RT_NTC_HEAP_START+RT_NTC_TEXTURES+slot));m_Device->CreateShaderResourceView(compressed->Constants(),&ntcConstants,descriptor(RT_NTC_HEAP_START+2*RT_NTC_TEXTURES+slot));++m_NtcTextures;
+            }
+        }
+        gpu.textures={slots[0],slots[1],slots[2],slots[3]};
         for(UINT map=0;map<4;++map)if(maps[map]&&maps[map]->Ntc()){
-            auto* compressed=maps[map]->Ntc();const auto& groups=compressed->ChannelGroups();if(groups.size()!=1||groups[0].channels<(map<2?3u:1u))throw std::runtime_error("NTC material companion channel group does not match its texture role.");
-            float& channel=map==0?gpu.ntcChannels.x:map==1?gpu.ntcChannels.y:map==2?gpu.ntcChannels.z:gpu.ntcChannels.w;channel=float(groups[0].firstChannel+1);const UINT slot=map*RT_MAX_OBJECTS+i;
-            auto latentDesc=compressed->Latents()->GetDesc();ntcLatent.Texture2DArray.MipLevels=latentDesc.MipLevels;ntcLatent.Texture2DArray.ArraySize=latentDesc.DepthOrArraySize;m_Device->CreateShaderResourceView(compressed->Latents(),&ntcLatent,descriptor(RT_NTC_HEAP_START+slot));
-            ntcWeights.Buffer.NumElements=UINT(compressed->Weights()->GetDesc().Width/4);m_Device->CreateShaderResourceView(compressed->Weights(),&ntcWeights,descriptor(RT_NTC_HEAP_START+RT_NTC_TEXTURES+slot));m_Device->CreateShaderResourceView(compressed->Constants(),&ntcConstants,descriptor(RT_NTC_HEAP_START+2*RT_NTC_TEXTURES+slot));++m_NtcTextures;
+            const auto& groups=maps[map]->Ntc()->ChannelGroups();if(groups.size()!=1||groups[0].channels<(map<2?3u:1u))throw std::runtime_error("NTC material companion channel group does not match its texture role.");
+            float& channel=map==0?gpu.ntcChannels.x:map==1?gpu.ntcChannels.y:map==2?gpu.ntcChannels.z:gpu.ntcChannels.w;channel=float(groups[0].firstChannel+1);
         }
         data.push_back(gpu);
     }

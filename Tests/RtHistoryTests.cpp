@@ -1,6 +1,7 @@
 #include "Engine/renderer/D3D12/D3D12RaytracingScene.h"
 #include "Engine/renderer/D3D12/D3D12CommandContext.h"
 #include "Engine/renderer/D3D12/D3D12RtRenderer.h"
+#include "Engine/renderer/D3D12/RtSceneLimits.h"
 #include "Engine/renderer/resources/CubeMesh.h"
 #include "Engine/renderer/resources/Texture.h"
 #include "Engine/world/Scene.h"
@@ -58,7 +59,7 @@ int main(){try{
  DirectX::XMFLOAT4X4 vp;DirectX::XMStoreFloat4x4(&vp,DirectX::XMMatrixLookAtLH(DirectX::XMVectorSet(0,0,-3,1),DirectX::XMVectorZero(),DirectX::XMVectorSet(0,1,0,0))*DirectX::XMMatrixPerspectiveFovLH(1,1,.1f,300.f));
  context.RenderRt(target.Get(),renderer,crowded,vp,{0,0,-3},false);
  if(renderer.GetInstanceCount()!=300)throw std::runtime_error("Expanded RT object/mesh descriptors did not render all instances");
- Scene tooLarge;for(unsigned i=0;i<1025;++i){SceneObject instance;instance.mesh=cube;tooLarge.Add(instance);}bool rejected=false;try{renderer.Prepare(device,context,tooLarge);}catch(const std::runtime_error&){rejected=true;}if(!rejected)throw std::runtime_error("Oversized RT scene was not rejected before descriptor writes");
+ Scene tooLarge;for(unsigned i=0;i<RT_MAX_OBJECTS+1;++i){SceneObject instance;instance.mesh=cube;tooLarge.Add(instance);}bool rejected=false;try{renderer.Prepare(device,context,tooLarge);}catch(const std::runtime_error&){rejected=true;}if(!rejected)throw std::runtime_error("Oversized RT scene was not rejected before descriptor writes");
  context.WaitForGpu();for(UINT64 i=0;i<messages->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T size=0;messages->GetMessage(i,nullptr,&size);std::vector<unsigned char> data(size);auto* message=reinterpret_cast<D3D12_MESSAGE*>(data.data());Check(messages->GetMessage(i,message,&size));if(message->Severity==D3D12_MESSAGE_SEVERITY_ERROR||message->Severity==D3D12_MESSAGE_SEVERITY_CORRUPTION)throw std::runtime_error(message->pDescription);}
  std::cout<<"Previous-frame rigid/skinned/wind BLAS/TLAS, alternating slots, 300 objects/96 meshes, over-capacity rejection and GPU validation passed.\n";return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

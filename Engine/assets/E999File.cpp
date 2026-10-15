@@ -12,8 +12,10 @@ namespace e999
 {
     namespace
     {
-        constexpr std::size_t MaxFileBytes = 64 * 1024 * 1024;
-        constexpr std::uint32_t MaxRecords = 10000;
+        // The header stores the file size as a u32; stay below 2 GiB for streamoff/int math.
+        constexpr std::size_t MaxFileBytes = 2047ull * 1024 * 1024;
+        constexpr std::uint32_t MaxRecords = 65536;
+        constexpr std::uint32_t MaxMeshVertices = 4000000, MaxMeshIndices = 24000000;
         constexpr std::uint32_t MaxStringBytes = 4096;
         static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
 
@@ -98,8 +100,8 @@ namespace e999
         for (const auto& mesh : asset.meshes)
         {
             Text(mesh.name);
-            Require(!mesh.vertices.empty() && mesh.vertices.size() <= 500000, "invalid vertex count");
-            Require(!mesh.indices.empty() && mesh.indices.size() <= 3000000 && mesh.indices.size() % 3 == 0, "invalid triangle index count");
+            Require(!mesh.vertices.empty() && mesh.vertices.size() <= MaxMeshVertices, "invalid vertex count");
+            Require(!mesh.indices.empty() && mesh.indices.size() <= MaxMeshIndices && mesh.indices.size() % 3 == 0, "invalid triangle index count");
             for (const auto& vertex : mesh.vertices)
             {
                 Finite(vertex.weights);float total=0;for(unsigned i=0;i<4;++i){Require(vertex.weights[i]>=0,"negative skin weight");total+=vertex.weights[i];if(vertex.weights[i]>0)Require(vertex.joints[i]<asset.bones.size(),"invalid skin joint");}Require(total==0||(total>.999f&&total<1.001f),"skin weights must sum to one");Finite(vertex.position); Finite(vertex.normal); Finite(vertex.tangent); Finite(vertex.uv); Finite(vertex.color);
@@ -193,7 +195,7 @@ namespace e999
         {
             AssetMesh mesh; mesh.name = r.String();
             const auto vertices = r.U32(), indices = r.U32();
-            Require(vertices > 0 && vertices <= 500000 && indices > 0 && indices <= 3000000 && indices % 3 == 0, "invalid mesh counts");
+            Require(vertices > 0 && vertices <= MaxMeshVertices && indices > 0 && indices <= MaxMeshIndices && indices % 3 == 0, "invalid mesh counts");
             Require(static_cast<std::uint64_t>(vertices) * (version>=2?96:64) + static_cast<std::uint64_t>(indices) * 4 <= bytes.size() - r.cursor, "truncated mesh");
             mesh.vertices.resize(vertices); mesh.indices.resize(indices);
             for (auto& v : mesh.vertices)

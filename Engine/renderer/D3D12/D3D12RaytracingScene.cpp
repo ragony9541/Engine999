@@ -98,7 +98,7 @@ namespace e999
             Log::Info("DXR scene has no eligible opaque instances.");
             return true;
         }
-        if(includeGlass&&next.m_Meshes.size()>RT_MAX_MESHES)throw std::runtime_error("RT mesh table exceeds 256 entries including animated instances.");
+        if(includeGlass&&next.m_Meshes.size()>RT_MAX_MESHES)throw std::runtime_error("RT mesh table exceeds "+std::to_string(RT_MAX_MESHES)+" entries including animated instances.");
         next.InitializeDeformation(device,context,scene);
         next.m_Geometry.resize(next.m_Meshes.size());auto& geometry=next.m_Geometry;next.m_BlasScratch.resize(geometry.size());next.m_OmmBackends.resize(geometry.size());
         std::vector<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC> builds;

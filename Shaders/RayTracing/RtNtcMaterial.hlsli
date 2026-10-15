@@ -7,8 +7,8 @@
 #if E999_NTC_SHADER
 #include <libntc/shaders/Inference.hlsli>
 Texture2DArray<float4> ntcLatents[RT_NTC_TEXTURES] : register(t0,space4);
-ByteAddressBuffer ntcWeights[RT_NTC_TEXTURES] : register(t4096,space4);
-StructuredBuffer<NtcTextureSetConstants> ntcConstants[RT_NTC_TEXTURES] : register(t8192,space4);
+ByteAddressBuffer ntcWeights[RT_NTC_TEXTURES] : register(RT_NTC_WEIGHT_REGISTER,space4);
+StructuredBuffer<NtcTextureSetConstants> ntcConstants[RT_NTC_TEXTURES] : register(RT_NTC_CONSTANT_REGISTER,space4);
 RWStructuredBuffer<uint4> ntcStats : register(u35);
 // Stochastic bilinear/trilinear selection evaluates one real GenericInt8 MLP
 // per texture lookup. The expectation equals filtering the decoded texels.
@@ -16,7 +16,8 @@ bool SampleNtcMaterial(uint objectId,uint map,float2 uv,float lod,uint seed,out 
     value=0;ObjectData object=objects[objectId];
     uint first=uint(object.ntcChannels[map]);
     if(((uint(object.uvMesh.w)&1024)==0)||first==0)return false;
-    uint slot=NonUniformResourceIndex(map*RT_MAX_OBJECTS+objectId);
+    // NTC companions share the material texture-table slot of their source map.
+    uint slot=NonUniformResourceIndex(object.textures[map]);
     NtcTextureSetConstants constants=ntcConstants[slot][0];
     float level=clamp(lod,0,float(constants.imageMips-1));
     uint mip=uint(floor(level))+(Random(seed)<frac(level)?1:0);

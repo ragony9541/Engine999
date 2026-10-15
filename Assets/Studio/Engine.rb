@@ -57,7 +57,8 @@ def configure_graphics
   # 위 graphics.use_rt = true로 선택. RTX/DXR 지원 GPU와 드라이버가 필요합니다.
   # 로컬 조명(점/스포트): RT는 최대 1024개를 모두 사용합니다. 8개 이하는 모든 조명을 계산하고, 그보다 많으면 지점마다
   # 후보 16개 중 2개를 RIS로 골라 비용이 일정합니다(편향 없음). 조명이 많은 씬은 restir_di=true, regir=true 권장.
-  # Raster는 카메라 기준 영향이 큰 8개만 그립니다. 에디터 씬은 노드 4096개까지(렌더 객체는 1024개).
+  # Raster는 카메라 기준 영향이 큰 8개만 그립니다. 에디터 씬은 노드 65536개, 렌더 객체(모델 파트) 65536개,
+  # RT 메시 16384개, 고유 머티리얼 텍스처 16384장까지. 같은 텍스처를 쓰는 객체는 텍스처 슬롯 하나를 공유합니다.
   graphics.rt.gi = true # 간접광.
   graphics.rt.bounces = 3 # 경로 깊이 1..8. GI/SHaRC/ReSTIR GI는 2 이상 권장.
   graphics.rt.accumulation = true # 시간 누적. 움직이거나 씬이 변경되면 이력을 검증/초기화.

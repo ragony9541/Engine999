@@ -158,7 +158,7 @@ namespace e999
                     m.alphaCutoff = s.alpha_cutoff; m.doubleSided = s.double_sided != 0;
                     if (!m.alphaMasked) m.baseColor[3] = 1;
                 }
-                Require(asset.materials.size() < 10000, "Too many materials.");
+                Require(asset.materials.size() < 65536, "Too many materials.");
                 const auto index = static_cast<std::uint32_t>(asset.materials.size());
                 asset.materials.push_back(std::move(m)); materials.emplace(source, index);
                 return index;
@@ -175,7 +175,7 @@ namespace e999
                     Require((a.type!=cgltf_attribute_type_joints&&a.type!=cgltf_attribute_type_weights)||a.index==0,"Only four joint influences are supported.");
                     if (a.type == cgltf_attribute_type_position && a.index == 0) count = a.data->count;
                 }
-                Require(count > 0 && count <= 500000, "Missing positions or vertex count exceeds 500000.");
+                Require(count > 0 && count <= 4000000, "Missing positions or vertex count exceeds 4000000.");
                 auto positions = Attribute(p, cgltf_attribute_type_position, cgltf_type_vec3, count, true);
                 auto normals = Attribute(p, cgltf_attribute_type_normal, cgltf_type_vec3, count);
                 auto uvs = Attribute(p, cgltf_attribute_type_texcoord, cgltf_type_vec2, count);
@@ -183,7 +183,7 @@ namespace e999
                 auto tangents = Attribute(p, cgltf_attribute_type_tangent, cgltf_type_vec4, count);
                 auto joints=Attribute(p,cgltf_attribute_type_joints,cgltf_type_vec4,count);auto weights=Attribute(p,cgltf_attribute_type_weights,cgltf_type_vec4,count);Require(!skin||(!joints.empty()&&!weights.empty()),"Skin needs JOINTS_0 / WEIGHTS_0.");AssetMesh mesh; mesh.name = name;
                 const auto indexCount = p.indices ? p.indices->count : count;
-                Require(indexCount && indexCount <= 3000000 && indexCount % 3 == 0, "Invalid triangle index count.");
+                Require(indexCount && indexCount <= 24000000 && indexCount % 3 == 0, "Invalid triangle index count.");
                 mesh.indices.resize(indexCount);
                 if (p.indices)
                 {
@@ -210,7 +210,7 @@ namespace e999
                 }
                 if (normals.empty())
                 {
-                    Require(indexCount <= 500000, "Flat normal generation exceeds vertex limit.");
+                    Require(indexCount <= 4000000, "Flat normal generation exceeds vertex limit.");
                     std::vector<AssetVertex> flat;
                     flat.reserve(indexCount);
                     for (std::size_t i = 0; i < indexCount; i += 3)
@@ -252,7 +252,7 @@ namespace e999
                     for (std::size_t i = 0; i < indexCount; i += 3) std::swap(mesh.indices[i+1], mesh.indices[i+2]);
                 if(p.targets_count){Require(!normals.empty(),"Morph mesh needs exported normals.");mesh.morphNode=boneIndices.at(attachment);for(cgltf_size m=0;m<p.targets_count;++m){cgltf_primitive target{};target.attributes=p.targets[m].attributes;target.attributes_count=p.targets[m].attributes_count;auto deltas=Attribute(target,cgltf_attribute_type_position,cgltf_type_vec3,count);auto normalDeltas=Attribute(target,cgltf_attribute_type_normal,cgltf_type_vec3,count);AssetMorph morph;morph.name=attachment->mesh->target_names_count>m&&attachment->mesh->target_names[m]?attachment->mesh->target_names[m]:"Morph_"+std::to_string(m);if(attachment->weights_count>m)morph.weight=attachment->weights[m];else if(attachment->mesh->weights_count>m)morph.weight=attachment->mesh->weights[m];for(size_t v=0;v<count;++v){auto position=deltas.empty()?XMVectorZero():XMVectorSet(deltas[v*3],deltas[v*3+1],deltas[v*3+2],0);auto n=normalDeltas.empty()?XMVectorZero():XMVectorSet(normalDeltas[v*3],normalDeltas[v*3+1],normalDeltas[v*3+2],0);morph.positions.push_back(Store(XMVector3TransformNormal(position,transform)));morph.normals.push_back(Store(XMVector3TransformNormal(n,normalMatrix)));}mesh.morphs.push_back(std::move(morph));}}
                 outputBytes += mesh.vertices.size()*64 + mesh.indices.size()*4 + name.size() + 64;
-                Require(outputBytes <= 64*1024*1024 && asset.meshes.size() < 10000, "Converted model exceeds E999 limits.");
+                Require(outputBytes <= 2047ull*1024*1024 && asset.meshes.size() < 65536, "Converted model exceeds E999 limits.");
                 AssetObject object; object.name = name;
                 object.mesh = static_cast<std::uint32_t>(asset.meshes.size()); object.material = material;
                 asset.meshes.push_back(std::move(mesh)); asset.objects.push_back(std::move(object));
@@ -328,7 +328,7 @@ namespace e999
         Require(data->buffers[0].size <= data->bin_size, "Truncated GLB binary chunk.");
         data->buffers[0].data = const_cast<void*>(data->bin);
         Require(data->skins_count<=1,"Import one skeleton per GLB.");
-        Require(data->nodes_count <= 10000 && data->accessors_count <= 100000, "GLB scene is too large.");
+        Require(data->nodes_count <= 65536 && data->accessors_count <= 1000000, "GLB scene is too large.");
         for (cgltf_size i = 0; i < data->extensions_required_count; ++i)
             Require(std::strcmp(data->extensions_required[i], "KHR_materials_ior") == 0,
                 std::string("Unsupported required extension: ") + data->extensions_required[i]);

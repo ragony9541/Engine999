@@ -18,14 +18,14 @@ struct ObjectData {
     float4 materialOptions; // alpha mask, cutoff, normal strength
     float4 optical; // reference absorption thickness (scene units)
     float4 ntcChannels; // first channel + 1 for each compressed material map, 0 absent
+    uint4 textures; // albedo, normal, roughness, metallic texture-table slots (RT_NO_TEXTURE absent)
 };
 StructuredBuffer<ObjectData> objects : register(t1);
 ByteAddressBuffer vertices[RT_MAX_MESHES] : register(t2);
 Buffer<uint> indices[RT_MAX_MESHES] : register(RT_INDEX_REGISTER);
-Texture2D<float4> albedo[RT_MAX_OBJECTS] : register(RT_ALBEDO_REGISTER);
-Texture2D<float4> normalMaps[RT_MAX_OBJECTS] : register(RT_NORMAL_REGISTER);
-Texture2D<float4> roughnessMaps[RT_MAX_OBJECTS] : register(RT_ROUGHNESS_REGISTER);
-Texture2D<float4> metallicMaps[RT_MAX_OBJECTS] : register(RT_METALLIC_REGISTER);
+// Deduplicated scene texture table shared by every object.
+Texture2D<float4> materialTextures[RT_MAX_TEXTURES] : register(RT_TEXTURE_REGISTER);
+Texture2D<float4> MaterialTexture(ObjectData o,uint map){return materialTextures[NonUniformResourceIndex(o.textures[map])];}
 StructuredBuffer<uint> emissiveObjects : register(RT_EMISSIVE_REGISTER);
 StructuredBuffer<uint> meshStrides:register(RT_STRIDE_REGISTER);
 SamplerState wrapSampler : register(s0);
@@ -91,7 +91,7 @@ float3 PreviousWorldNormal(float3 normal,ObjectData o){
 // Per-invocation state; SDK callbacks outside prefix tracing also need this.
 static bool rtPreviousPath=false;
 float3 ShadowTransmittanceFrame(float3 origin,float3 target,bool previous);
-bool AcceptAlpha(uint id,uint primitive,float2 bary){ObjectData o=objects[id];if(o.materialOptions.x<.5)return true;float alpha=o.color.a;if(((uint)o.uvMesh.w&1)!=0){uint mesh=(uint)o.uvMesh.z;uint t=primitive*3;float3 b=float3(1-bary.x-bary.y,bary);float2 uv=(VertexUv(mesh,indices[NonUniformResourceIndex(mesh)][t])*b.x+VertexUv(mesh,indices[NonUniformResourceIndex(mesh)][t+1])*b.y+VertexUv(mesh,indices[NonUniformResourceIndex(mesh)][t+2])*b.z)*o.uvMesh.xy;alpha*=albedo[NonUniformResourceIndex(id)].SampleLevel(wrapSampler,uv,0).a;}return alpha>=o.materialOptions.y;}
+bool AcceptAlpha(uint id,uint primitive,float2 bary){ObjectData o=objects[id];if(o.materialOptions.x<.5)return true;float alpha=o.color.a;if(((uint)o.uvMesh.w&1)!=0){uint mesh=(uint)o.uvMesh.z;uint t=primitive*3;float3 b=float3(1-bary.x-bary.y,bary);float2 uv=(VertexUv(mesh,indices[NonUniformResourceIndex(mesh)][t])*b.x+VertexUv(mesh,indices[NonUniformResourceIndex(mesh)][t+1])*b.y+VertexUv(mesh,indices[NonUniformResourceIndex(mesh)][t+2])*b.z)*o.uvMesh.xy;alpha*=MaterialTexture(o,0).SampleLevel(wrapSampler,uv,0).a;}return alpha>=o.materialOptions.y;}
 // Scale-aware fp32 offset, based on the Ray Tracing Gems robust origin method.
 float3 OffsetRayOrigin(float3 p,float3 n){
     int3 offset=int3(n*768);int3 bits=asint(p);
