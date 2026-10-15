@@ -15,7 +15,11 @@ class StudioEntity
   def initialize(id, values)
     @id=id; assign(values);@world_position=position.dup
   end
-  def assign(v); @position=v[0,3]; @rotation=v[3,3]; @scale=v[6,3]; @color=v[9,3]; end
+  # Values from the engine are what it already knows; only script changes are sent back.
+  def assign(v); @position=v[0,3]; @rotation=v[3,3]; @scale=v[6,3]; @color=v[9,3]; mark_sent; end
+  # Scripts mutate the arrays in place (entity.position[0]+=1), so compare with a snapshot.
+  def changed?; @position!=@sent_position || @rotation!=@sent_rotation || @scale!=@sent_scale || @color!=@sent_color; end
+  def mark_sent; @sent_position=@position.dup; @sent_rotation=@rotation.dup; @sent_scale=@scale.dup; @sent_color=@color.dup; end
   def validate
     values=position+rotation+scale+color
     raise 'Entity values must be finite numbers' unless values.size==12 && values.all? { |v| v.is_a?(Numeric) && v.finite? }
@@ -398,7 +402,7 @@ while (line=STDIN.gets)
     when 'TICK'
       dt=Float(fields[0]);gameplay&.update(dt); config&.update(dt); behaviours.each_value { |b| b.update(dt) }
       animation.update(dt);skeletal.update(dt);camera.update(dt);camera.commands.each { |command| protocol.puts(command.join("\t")) };camera.commands.clear
-      entities.each_value { |e| protocol.puts(['ENTITY',e.id,*e.validate].join("\t")) }
+      entities.each_value { |e| next unless e.changed?; protocol.puts(['ENTITY',e.id,*e.validate].join("\t")); e.mark_sent }
       unless logs.empty?; protocol.puts("LOG\t#{escape.call(logs.join)}"); end; logs.clear
       graphics.drain.each { |key,value| protocol.puts(['GRAPHICS',key,value].join("\t")) }
       physics.commands.each { |command| protocol.puts(command.join("\t")) }; physics.commands.clear

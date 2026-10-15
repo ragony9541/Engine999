@@ -4,7 +4,11 @@
 #include "Engine/assets/E999File.h"
 #include "Engine/assets/ModelLoader.h"
 #include "Engine/renderer/D3D12/D3D12CommandContext.h"
+#include "Engine/renderer/D3D12/D3D12RtRenderer.h"
+#include "Engine/renderer/resources/CubeMesh.h"
 #include "Engine/renderer/resources/Texture.h"
+#include <d3d12sdklayers.h>
+#include <cmath>
 #include "Engine/renderer/resources/TextureStreamer.h"
 #include <DirectXTex.h>
 #include <chrono>
@@ -25,7 +29,8 @@ int main(){try{
     wchar_t temp[MAX_PATH]{};GetTempPathW(MAX_PATH,temp);auto folder=std::filesystem::path(temp)/(L"e999-stream-"+std::to_wstring(GetCurrentProcessId()));std::filesystem::remove_all(folder);std::filesystem::create_directories(folder);
     struct Cleanup{std::filesystem::path path;~Cleanup(){std::error_code e;std::filesystem::remove_all(path,e);}} cleanup{folder};
     const unsigned count=24;for(unsigned i=0;i<count;++i)WritePng(folder/("t"+std::to_string(i)+".png"),i+1,1024);
-    D3D12Device device;D3D12CommandContext context(device);
+    Microsoft::WRL::ComPtr<ID3D12Debug> debug;Need(SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))),"debug layer");debug->EnableDebugLayer();
+    D3D12Device device;D3D12CommandContext context(device);Microsoft::WRL::ComPtr<ID3D12InfoQueue> messages;Need(SUCCEEDED(device.GetDevice()->QueryInterface(IID_PPV_ARGS(&messages))),"info queue");
     // 1) Baseline: synchronous loads block the caller for the whole decode + mip chain.
     auto start=Clock::now();for(unsigned i=0;i<4;++i)Texture::LoadFromFile(device,context,folder/("t"+std::to_string(i)+".png"),TextureColorSpace::SRGB);const double syncPerTexture=Ms(start)/4;
     // 2) Requests return immediately; Pump uploads within its budget.
@@ -39,6 +44,18 @@ int main(){try{
     Need(worstPump<syncPerTexture,"Pump performed decode work on the render thread");
     Need(streamer.Resident()==count&&streamer.Pending()==0,"Streamed set incomplete");
     Material material;material.textureRequests[0]={folder/"t0.png",TextureColorSpace::SRGB,0};Need(streamer.Apply(material)&&material.albedoTexture==streamer.Find(material.textureRequests[0]),"Apply did not fill the slot");
+    // Copy-queue textures stay in COMMON: alpha readback and compute/RT reads must still work.
+    auto alpha=material.albedoTexture->ReadBaseAlpha(device,context);Need(alpha.size()==1024u*1024u&&std::abs(alpha[5]-(128+5)/255.f)<.01f,"Streamed texture alpha readback");
+    material.albedoTexture->EnableComputeRead(context);
+    if(device.GetRaytracingTier()>=D3D12_RAYTRACING_TIER_1_1){
+        auto cube=std::make_shared<Mesh>(device,context,std::vector<MeshVertex>(CubeMesh::Vertices.begin(),CubeMesh::Vertices.end()),std::vector<std::uint16_t>(CubeMesh::Indices.begin(),CubeMesh::Indices.end()));
+        Scene scene;SceneObject object;object.mesh=cube;object.material=material;scene.Add(object);Light light;light.position={0,0,-2.5f};light.range=20;light.intensity=20;scene.AddLight(light);
+        D3D12RtRenderer renderer(device);renderer.Resize(32,32);renderer.SetAccumulationEnabled(false);renderer.SetPathOptions(false,1,false);
+        DirectX::XMFLOAT3 eye{0,0,-3};DirectX::XMFLOAT4X4 vp;DirectX::XMStoreFloat4x4(&vp,DirectX::XMMatrixLookAtLH(DirectX::XMLoadFloat3(&eye),DirectX::XMVectorZero(),DirectX::XMVectorSet(0,1,0,0))*DirectX::XMMatrixPerspectiveFovLH(.7f,1,.1f,100));
+        D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC td{};td.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;td.Width=td.Height=32;td.DepthOrArraySize=td.MipLevels=td.SampleDesc.Count=1;td.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        Microsoft::WRL::ComPtr<ID3D12Resource> target;Need(SUCCEEDED(device.GetDevice()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&td,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&target))),"target");
+        renderer.Prepare(device,context,scene);for(unsigned i=0;i<4;++i)context.RenderRt(target.Get(),renderer,scene,vp,eye,false);context.WaitForGpu();
+    }
     // 3) ModelLoader: streamed slots start empty; alpha-tested albedo is loaded at once.
     ModelAsset asset;AssetMesh mesh;mesh.name="quad";for(auto p:std::vector<std::array<float,3>>{{-1,0,-1},{1,0,-1},{1,0,1},{-1,0,1}}){AssetVertex v;v.position=p;v.uv={(p[0]+1)/2,(p[2]+1)/2};mesh.vertices.push_back(v);}mesh.indices={0,2,1,0,3,2};asset.meshes.push_back(mesh);
     AssetMaterial streamed;streamed.name="streamed";streamed.albedoTexture="fresh0.png";streamed.normalTexture="fresh1.png";AssetMaterial masked;masked.name="masked";masked.albedoTexture="fresh2.png";masked.alphaMasked=true;masked.alphaCutoff=.5f;asset.materials={streamed,masked};
@@ -54,5 +71,6 @@ int main(){try{
     try{modelStreamer.Flush(device,context);}catch(const std::runtime_error& e){failed=std::string(e.what()).find("missing.png")!=std::string::npos;}Need(failed,"Missing streamed texture did not report its path");
     for(unsigned i=0;i<count;++i)modelStreamer.Request({folder/("t"+std::to_string(i)+".png"),TextureColorSpace::Linear,0});modelStreamer.Clear();modelStreamer.Flush(device,context);
     Need(modelStreamer.Resident()==0&&modelStreamer.Pending()==0,"Clear kept stale textures");
-    context.WaitForGpu();std::cout<<"Texture streaming request/pump budget, model slots, alpha sync path, failure path and clear passed.\n";return 0;
+    context.WaitForGpu();for(UINT64 i=0;i<messages->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T size=0;messages->GetMessage(i,nullptr,&size);std::vector<unsigned char> storage(size);auto* message=reinterpret_cast<D3D12_MESSAGE*>(storage.data());messages->GetMessage(i,message,&size);if(message->Severity<=D3D12_MESSAGE_SEVERITY_ERROR)throw std::runtime_error(message->pDescription);}
+    std::cout<<"Texture streaming request/pump budget, model slots, alpha sync path, failure path and clear passed.\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

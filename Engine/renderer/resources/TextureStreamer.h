@@ -14,11 +14,13 @@ namespace e999
     class D3D12CommandContext;
     class Texture;
     struct TextureData;
+    class D3D12UploadQueue;
 
-    // Background texture streaming (A-5). Decoding (file read, PNG decode + mips, or cooked
-    // BC7 load) runs on low-priority worker threads; Pump uploads finished textures on the
-    // render thread within a time budget. Callers fill material slots from Find() and patch
-    // them when Pump reports arrivals.
+    // Background texture streaming (A-5/A-6). Decoding (file read, PNG decode + mips, or cooked
+    // BC7 load) runs on low-priority worker threads; Pump creates the GPU textures within a
+    // time budget and copies them on a dedicated copy queue, so the render thread never waits
+    // for the GPU. A texture becomes resident on the first Pump after its copy completes.
+    // Callers fill material slots from Find() and patch them when Pump reports arrivals.
     class TextureStreamer
     {
     public:
@@ -46,7 +48,12 @@ namespace e999
 
     private:
         struct Ready { TextureRequest request; std::shared_ptr<TextureData> data; std::string error; std::uint64_t generation; };
+        struct Uploading { TextureRequest request; std::shared_ptr<const Texture> texture; std::uint64_t fence; std::uint64_t generation; };
         void Run();
+        unsigned Promote();
+        // Declared before m_Upload so the queue (which waits for in-flight copies) dies first.
+        std::vector<Uploading> m_Uploading;
+        std::unique_ptr<D3D12UploadQueue> m_Upload;
         mutable std::mutex m_Mutex;
         std::condition_variable m_Wake;
         std::deque<TextureRequest> m_Queue;

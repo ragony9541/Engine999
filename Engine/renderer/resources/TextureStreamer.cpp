@@ -1,5 +1,7 @@
 #include "TextureStreamer.h"
 #include "Texture.h"
+#include "Engine/renderer/D3D12/D3D12Device.h"
+#include "Engine/renderer/D3D12/D3D12UploadQueue.h"
 #include <windows.h>
 #include <algorithm>
 #include <chrono>
@@ -16,6 +18,14 @@ namespace e999
     {
         {std::lock_guard lock(m_Mutex);m_Stop=true;m_Queue.clear();}
         m_Wake.notify_all();for(auto& worker:m_Workers)worker.join();
+        if(m_Upload)m_Upload->WaitIdle();
+    }
+    unsigned TextureStreamer::Promote()
+    {
+        unsigned arrived=0;std::lock_guard lock(m_Mutex);
+        for(size_t i=0;i<m_Uploading.size();){auto& upload=m_Uploading[i];if(!m_Upload->Completed(upload.fence)){++i;continue;}
+            if(upload.generation==m_Generation){m_Resident[upload.request]=upload.texture;++arrived;}m_InFlight.erase(upload.request);m_Uploading.erase(m_Uploading.begin()+i);}
+        return arrived;
     }
     void TextureStreamer::Run()
     {
@@ -51,28 +61,32 @@ namespace e999
     }
     unsigned TextureStreamer::Pump(const D3D12Device& device,D3D12CommandContext& context,double budgetMilliseconds)
     {
-        const auto start=std::chrono::steady_clock::now();unsigned arrived=0;
-        while(true){
+        const auto start=std::chrono::steady_clock::now();
+        if(!m_Upload)m_Upload=std::make_unique<D3D12UploadQueue>(device.GetDevice());
+        unsigned arrived=Promote();std::vector<Uploading> staged;
+        while(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<budgetMilliseconds){
             Ready ready;
-            {std::lock_guard lock(m_Mutex);if(m_Ready.empty())break;ready=std::move(m_Ready.front());m_Ready.erase(m_Ready.begin());m_InFlight.erase(ready.request);}
-            if(!ready.error.empty())throw std::runtime_error("Texture streaming failed for "+ready.request.path.u8string()+": "+ready.error);
-            std::shared_ptr<const Texture> texture=Texture::Create(device,context,*ready.data);
-            {std::lock_guard lock(m_Mutex);if(ready.generation==m_Generation){m_Resident[ready.request]=texture;++arrived;}}
-            if(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()>=budgetMilliseconds)break;
+            {std::lock_guard lock(m_Mutex);if(m_Ready.empty())break;ready=std::move(m_Ready.front());m_Ready.erase(m_Ready.begin());}
+            if(!ready.error.empty()){std::lock_guard lock(m_Mutex);m_InFlight.erase(ready.request);throw std::runtime_error("Texture streaming failed for "+ready.request.path.u8string()+": "+ready.error);}
+            staged.push_back({ready.request,Texture::Create(device,context,*ready.data,m_Upload.get()),0,ready.generation});
         }
+        if(!staged.empty()){const auto fence=m_Upload->Submit();std::lock_guard lock(m_Mutex);for(auto& upload:staged){upload.fence=fence;m_Uploading.push_back(std::move(upload));}}
         return arrived;
     }
     void TextureStreamer::Flush(const D3D12Device& device,D3D12CommandContext& context)
     {
         while(true){
             Pump(device,context,1e9);
-            std::unique_lock lock(m_Mutex);if(m_Queue.empty()&&!m_Decoding&&m_Ready.empty())return;
-            lock.unlock();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::unique_lock lock(m_Mutex);if(m_Queue.empty()&&!m_Decoding&&m_Ready.empty()&&m_Uploading.empty())return;
+            const bool uploading=m_Ready.empty()&&!m_Uploading.empty();lock.unlock();
+            if(uploading)m_Upload->WaitIdle();else std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
     void TextureStreamer::Clear()
     {
-        std::lock_guard lock(m_Mutex);++m_Generation;m_Queue.clear();m_Ready.clear();m_InFlight.clear();m_Resident.clear();
+        // In-flight copies still write their destinations; finish them before releasing.
+        if(m_Upload)m_Upload->WaitIdle();
+        std::lock_guard lock(m_Mutex);++m_Generation;m_Queue.clear();m_Ready.clear();m_InFlight.clear();m_Resident.clear();m_Uploading.clear();
     }
     std::size_t TextureStreamer::Resident()const{std::lock_guard lock(m_Mutex);return m_Resident.size();}
     std::size_t TextureStreamer::Pending()const{std::lock_guard lock(m_Mutex);return m_InFlight.size();}

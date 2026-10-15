@@ -138,6 +138,8 @@ add_library(EngineRuntime STATIC
     Engine/renderer/resources/TextureCooking.cpp
     Engine/renderer/resources/TextureStreamer.h
     Engine/renderer/resources/TextureStreamer.cpp
+    Engine/renderer/D3D12/D3D12UploadQueue.h
+    Engine/renderer/D3D12/D3D12UploadQueue.cpp
     Engine/world/Transform.h
     Engine/world/Transform.cpp
     Engine/renderer/scene/Light.h
@@ -888,6 +890,14 @@ if(BUILD_TESTING)
  set_property(SOURCE Tests/GameplayRuntimeTests.cpp APPEND PROPERTY OBJECT_DEPENDS "${engine_headers}")
  add_test(NAME GameplayRuntimeTests COMMAND GameplayRuntimeTests "${CMAKE_CURRENT_SOURCE_DIR}/Assets/GameplayAdvancedDemo/Gameplay.e999project")
  set_tests_properties(GameplayRuntimeTests PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+ add_executable(RubyProtocolScaleTests Tests/RubyProtocolScaleTests.cpp)
+ target_link_libraries(RubyProtocolScaleTests PRIVATE EngineRuntime)
+ add_dependencies(RubyProtocolScaleTests StudioAssets)
+ if(TARGET RubyRuntime)
+  add_dependencies(RubyProtocolScaleTests RubyRuntime)
+ endif()
+ add_test(NAME RubyProtocolScaleTests COMMAND RubyProtocolScaleTests)
+ set_tests_properties(RubyProtocolScaleTests PROPERTIES TIMEOUT 180)
  if(E999_RUBY)
   add_test(NAME GameplayRubyTests COMMAND "${E999_RUBY}" "${CMAKE_CURRENT_SOURCE_DIR}/Tests/GameplayRubyTests.rb")
  endif()
@@ -1227,7 +1237,8 @@ add_dependencies(TextureCookingTests DxrShaders)
 add_test(NAME TextureCookingTests COMMAND TextureCookingTests)
 set_tests_properties(TextureCookingTests PROPERTIES TIMEOUT 600 LABELS gpu RUN_SERIAL TRUE)
 add_executable(TextureStreamingTests Tests/TextureStreamingTests.cpp)
-target_link_libraries(TextureStreamingTests PRIVATE EngineRuntime DirectXTex)
+target_link_libraries(TextureStreamingTests PRIVATE EngineRuntime DirectXTex d3dcompiler)
+add_dependencies(TextureStreamingTests DxrShaders)
 add_test(NAME TextureStreamingTests COMMAND TextureStreamingTests)
 set_tests_properties(TextureStreamingTests PROPERTIES TIMEOUT 300 LABELS gpu RUN_SERIAL TRUE)
 add_executable(RtManyObjectsTests Tests/RtManyObjectsTests.cpp)

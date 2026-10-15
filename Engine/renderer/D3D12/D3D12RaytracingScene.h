@@ -61,6 +61,7 @@ namespace e999
         std::vector<std::shared_ptr<const Mesh>> m_Meshes;
         std::vector<D3D12_RAYTRACING_INSTANCE_DESC> m_Instances;std::vector<const Mesh*> m_InstanceMeshes;
         std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_InstanceUpload;
+        std::array<std::vector<UINT>,2> m_InstanceDirty;std::array<std::vector<unsigned char>,2> m_InstanceDirtyFlag;std::array<bool,2> m_InstanceFull{true,true};
         Microsoft::WRL::ComPtr<ID3D12Resource> m_UpdateScratch;size_t m_ObjectCount=0;
         UINT m_InstanceCount = 0, m_ExcludedCount = 0,m_ClusterCount=0;bool m_MegaGeometry=false;
         std::vector<std::shared_ptr<D3D12MegaGeometry>> m_ClusterBackends;

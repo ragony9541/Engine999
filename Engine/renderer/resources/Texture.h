@@ -11,6 +11,7 @@ namespace e999
     class D3D12CommandContext;
     class D3D12NtcTexture;
     struct TextureData;
+    class D3D12UploadQueue;
 
     class Texture
     {
@@ -34,13 +35,16 @@ namespace e999
 
         // Two-phase load for streaming: Decode reads/decodes on any thread (cooked BC7 or
         // RGBA mip chain); Create uploads on the render thread. LoadFromFile = Create(Decode()).
+        // With a copy queue the upload is asynchronous: bind only after its Submit fence completes.
         static std::shared_ptr<TextureData> Decode(const std::filesystem::path& path, TextureColorSpace colorSpace, float alphaCutoff);
-        static std::shared_ptr<Texture> Create(const D3D12Device& device, D3D12CommandContext& context, const TextureData& data);
+        static std::shared_ptr<Texture> Create(const D3D12Device& device, D3D12CommandContext& context, const TextureData& data, D3D12UploadQueue* queue = nullptr);
 
     private:
         Texture()=default;
-        void UploadRgba(const D3D12Device& device,D3D12CommandContext& context,const std::vector<ImageData>& levels,TextureColorSpace colorSpace);
-        void UploadCooked(const D3D12Device& device,D3D12CommandContext& context,const TextureData& data);
+        void UploadRgba(const D3D12Device& device,D3D12CommandContext& context,const std::vector<ImageData>& levels,TextureColorSpace colorSpace,D3D12UploadQueue* queue=nullptr);
+        void UploadCooked(const D3D12Device& device,D3D12CommandContext& context,const TextureData& data,D3D12UploadQueue* queue);
+        void Submit(D3D12CommandContext& context,D3D12UploadQueue* queue,Microsoft::WRL::ComPtr<ID3D12Resource> upload,const std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>& footprints);
+        bool m_Promotable=false; // uploaded on the copy queue: lives in COMMON, implicitly promoted
         mutable bool m_ComputeReadable=false;
         DXGI_FORMAT m_ViewFormat=DXGI_FORMAT_UNKNOWN;
         UINT m_MipCount=0;

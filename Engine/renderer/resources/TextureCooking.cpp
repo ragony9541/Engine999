@@ -1,4 +1,5 @@
 #include "TextureCooking.h"
+#include "Engine/core/FileRetry.h"
 #include <DirectXTex.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -88,7 +89,7 @@ namespace e999::texturecook
         if(FAILED(result))throw std::runtime_error("BC7 texture compression failed.");
         const auto companion=CompanionPath(source,colorSpace,alphaCutoff);auto temporary=companion;temporary+=L".tmp";
         if(FAILED(DirectX::SaveToDDSFile(compressed.GetImages(),compressed.GetImageCount(),compressed.GetMetadata(),DirectX::DDS_FLAGS_NONE,temporary.c_str())))throw std::runtime_error("Cooked texture write failed.");
-        std::filesystem::rename(temporary,companion);return true;
+        RenameWithRetry(temporary,companion);return true;
     }
     void EnableBackgroundCooking(bool enabled){Background().Enable(enabled);}
     void QueueCook(const std::filesystem::path& source,TextureColorSpace colorSpace,float alphaCutoff){Background().Queue(source,colorSpace,alphaCutoff);}

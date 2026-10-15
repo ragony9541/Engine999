@@ -1,6 +1,7 @@
 #include "Texture.h"
 #include "Engine/renderer/D3D12/D3D12CommandContext.h"
 #include "Engine/renderer/D3D12/D3D12NtcTexture.h"
+#include "Engine/renderer/D3D12/D3D12UploadQueue.h"
 #include "TextureCooking.h"
 #include <DirectXTex.h>
 #include <algorithm>
@@ -24,7 +25,7 @@ namespace e999
         device.GetDevice()->GetCopyableFootprints(&desc,0,1,0,&footprint,nullptr,nullptr,&bytes);
         D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_READBACK;D3D12_RESOURCE_DESC buffer{};buffer.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;buffer.Width=bytes;buffer.Height=1;buffer.DepthOrArraySize=1;buffer.MipLevels=1;buffer.SampleDesc.Count=1;buffer.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         Microsoft::WRL::ComPtr<ID3D12Resource> readback;if(FAILED(device.GetDevice()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&buffer,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&readback))))throw std::runtime_error("OMM alpha readback allocation failed.");
-        const auto state=m_ComputeReadable?D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE:D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        const auto state=m_Promotable?D3D12_RESOURCE_STATE_COMMON:m_ComputeReadable?D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE:D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         context.ExecuteCompute([&](ID3D12GraphicsCommandList* list){D3D12_RESOURCE_BARRIER barrier{};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;barrier.Transition={m_Resource.Get(),0,state,D3D12_RESOURCE_STATE_COPY_SOURCE};list->ResourceBarrier(1,&barrier);
             D3D12_TEXTURE_COPY_LOCATION source{};source.pResource=m_Resource.Get();source.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;D3D12_TEXTURE_COPY_LOCATION destination{};destination.pResource=readback.Get();destination.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;destination.PlacedFootprint=footprint;list->CopyTextureRegion(&destination,0,0,0,&source,nullptr);std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);list->ResourceBarrier(1,&barrier);});
         void* data=nullptr;D3D12_RANGE range{0,SIZE_T(bytes)};if(FAILED(readback->Map(0,&range,&data)))throw std::runtime_error("OMM alpha readback map failed.");std::vector<float> result(SIZE_T(desc.Width)*desc.Height);
@@ -38,7 +39,13 @@ namespace e999
     }
     void Texture::EnableComputeRead(D3D12CommandContext& context) const
     {
-        if(!m_ComputeReadable) { context.MakeComputeReadable(m_Resource.Get()); m_ComputeReadable=true; }
+        // Copy-queue textures stay in COMMON and are promoted implicitly on use.
+        if(!m_ComputeReadable) { if(!m_Promotable)context.MakeComputeReadable(m_Resource.Get()); m_ComputeReadable=true; }
+    }
+    void Texture::Submit(D3D12CommandContext& context,D3D12UploadQueue* queue,Microsoft::WRL::ComPtr<ID3D12Resource> upload,const std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>& footprints)
+    {
+        if(queue){queue->CopyTexture(m_Resource.Get(),std::move(upload),footprints);m_Promotable=true;}
+        else context.UploadTexture(m_Resource.Get(),upload.Get(),footprints);
     }
     Texture::Texture(const D3D12Device& device, D3D12CommandContext& context,
         UINT width, UINT height, const std::vector<std::uint8_t>& rgba, TextureColorSpace colorSpace, float alphaCutoff)
@@ -50,7 +57,7 @@ namespace e999
         UploadRgba(device, context, ImageData{ width, height, rgba }.GenerateMipChain(colorSpace, alphaCutoff), colorSpace);
     }
 
-    void Texture::UploadRgba(const D3D12Device& device, D3D12CommandContext& context, const std::vector<ImageData>& levels, TextureColorSpace colorSpace)
+    void Texture::UploadRgba(const D3D12Device& device, D3D12CommandContext& context, const std::vector<ImageData>& levels, TextureColorSpace colorSpace, D3D12UploadQueue* queue)
     {
         if (levels.empty() || levels[0].width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || levels[0].height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION)
             throw std::invalid_argument("Invalid RGBA texture mip chain.");
@@ -69,7 +76,7 @@ namespace e999
         desc.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
         desc.SampleDesc.Count = 1;
         if (FAILED(device.GetDevice()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE,
-            &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(m_Resource.GetAddressOf()))))
+            &desc, queue ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(m_Resource.GetAddressOf()))))
             throw std::runtime_error("Texture creation failed.");
 
         std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(m_MipCount);
@@ -102,15 +109,15 @@ namespace e999
         }
         const D3D12_RANGE writtenRange{ 0, static_cast<SIZE_T>(uploadBytes) };
         upload->Unmap(0, &writtenRange);
-        context.UploadTexture(m_Resource.Get(), upload.Get(), footprints);
+        Submit(context, queue, std::move(upload), footprints);
     }
 
-    void Texture::UploadCooked(const D3D12Device& device,D3D12CommandContext& context,const TextureData& data)
+    void Texture::UploadCooked(const D3D12Device& device,D3D12CommandContext& context,const TextureData& data,D3D12UploadQueue* queue)
     {
         const auto& meta=data.cooked.GetMetadata();m_MipCount=UINT(meta.mipLevels);m_ViewFormat=meta.format;
         D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;heap.CreationNodeMask=heap.VisibleNodeMask=1;
         D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;desc.Width=meta.width;desc.Height=UINT(meta.height);desc.DepthOrArraySize=1;desc.MipLevels=UINT16(meta.mipLevels);desc.Format=DXGI_FORMAT_BC7_TYPELESS;desc.SampleDesc.Count=1;
-        if(FAILED(device.GetDevice()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(m_Resource.GetAddressOf()))))throw std::runtime_error("Cooked texture creation failed.");
+        if(FAILED(device.GetDevice()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,queue?D3D12_RESOURCE_STATE_COMMON:D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(m_Resource.GetAddressOf()))))throw std::runtime_error("Cooked texture creation failed.");
         std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(meta.mipLevels);std::vector<UINT> rows(meta.mipLevels);std::vector<UINT64> rowBytes(meta.mipLevels);UINT64 uploadBytes=0;
         device.GetDevice()->GetCopyableFootprints(&desc,0,UINT(meta.mipLevels),0,footprints.data(),rows.data(),rowBytes.data(),&uploadBytes);
         heap.Type=D3D12_HEAP_TYPE_UPLOAD;D3D12_RESOURCE_DESC uploadDesc{};uploadDesc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;uploadDesc.Width=uploadBytes;uploadDesc.Height=1;uploadDesc.DepthOrArraySize=uploadDesc.MipLevels=1;uploadDesc.SampleDesc.Count=1;uploadDesc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -120,7 +127,7 @@ namespace e999
             // Block rows: each row holds one row of 4x4 blocks.
             for(UINT row=0;row<rows[mip];++row)std::memcpy(destination+SIZE_T(row)*footprints[mip].Footprint.RowPitch,source->pixels+SIZE_T(row)*source->rowPitch,SIZE_T(std::min<UINT64>(rowBytes[mip],source->rowPitch)));}
         const D3D12_RANGE writtenRange{0,SIZE_T(uploadBytes)};upload->Unmap(0,&writtenRange);
-        context.UploadTexture(m_Resource.Get(),upload.Get(),footprints);
+        Submit(context,queue,std::move(upload),footprints);
     }
 
     std::shared_ptr<TextureData> Texture::Decode(const std::filesystem::path& path,TextureColorSpace colorSpace,float alphaCutoff)
@@ -137,10 +144,10 @@ namespace e999
         return data;
     }
 
-    std::shared_ptr<Texture> Texture::Create(const D3D12Device& device,D3D12CommandContext& context,const TextureData& data)
+    std::shared_ptr<Texture> Texture::Create(const D3D12Device& device,D3D12CommandContext& context,const TextureData& data,D3D12UploadQueue* queue)
     {
         std::shared_ptr<Texture> texture(new Texture());
-        if(data.cooked.GetImageCount())texture->UploadCooked(device,context,data);else texture->UploadRgba(device,context,data.levels,data.colorSpace);
+        if(data.cooked.GetImageCount())texture->UploadCooked(device,context,data,queue);else texture->UploadRgba(device,context,data.levels,data.colorSpace,queue);
         const auto size=texture->m_Resource->GetDesc();
         auto companion=data.path;companion+=L".ntc";
         if(std::filesystem::is_regular_file(companion)){

@@ -148,6 +148,9 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource> m_DiReservoirs,m_DiSurfaces,m_DiNeighbors,m_EmissiveTriangles;bool m_ReStir=false,m_ReStirGi=false;
     Microsoft::WRL::ComPtr<ID3D12Resource> m_GiReservoirs,m_ReGirRis;bool m_ReGir=false;UINT64 m_ReGirDispatches=0;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_Objects;std::vector<unsigned char> m_ObjectData;std::vector<DirectX::XMFLOAT4X4> m_PreviousTransforms;
+    // Persistently mapped per-slot object buffers; only objects changed since the slot's last
+    // use are copied (A-6). Static large scenes no longer re-upload every object each frame.
+    std::array<void*,2> m_ObjectMapped{};std::array<std::vector<UINT>,2> m_ObjectDirty;std::array<std::vector<unsigned char>,2> m_ObjectDirtyFlag;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_Frames,m_Times;
     // Per frame slot: up to RT_MAX_LIGHTS current / previous local lights (root SRVs 24/25).
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_LightBuffers,m_PreviousLightBuffers;

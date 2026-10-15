@@ -74,7 +74,15 @@ int main(int argc,char** argv){try{
     auto start=std::chrono::steady_clock::now();renderer.Prepare(device,context,scene);context.WaitForGpu();
     const double prepare=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
     XMFLOAT3 colour{0,0,0};for(unsigned frame=0;frame<16;++frame){context.RenderRt(target.Get(),renderer,scene,vp,eye,false);auto c=CenterRadiance(device,context,renderer);colour.x+=c.x;colour.y+=c.y;colour.z+=c.z;}
-    std::cout<<count<<" RT objects prepared in "<<prepare<<" s; centre radiance "<<colour.x<<','<<colour.y<<','<<colour.z<<'\n';
+    // CPU recording cost of a static 65536-object frame (object constants, TLAS refit check).
+    double record=0;for(unsigned frame=0;frame<32;++frame){context.RenderRt(target.Get(),renderer,scene,vp,eye,false);record+=context.GetLastCpuRecordMilliseconds();}record/=32;
+    // One moving object must not cost a full-scene update.
+    double moving=0;for(unsigned frame=0;frame<32;++frame){scene.ObjectAt(5).transform.position.x+=.01f;context.RenderRt(target.Get(),renderer,scene,vp,eye,false);moving+=context.GetLastCpuRecordMilliseconds();}moving/=32;
+    // Application calls NeedsPrepare every frame before recording.
+    auto check=std::chrono::steady_clock::now();bool rebuild=false;for(unsigned frame=0;frame<32;++frame)rebuild|=renderer.NeedsPrepare(scene);const double needs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-check).count()/32;
+    Need(!rebuild,"A moved object forced an acceleration-structure rebuild");
+    std::cout<<count<<" RT objects prepared in "<<prepare<<" s; CPU record static "<<record<<" ms, one moving "<<moving<<" ms, NeedsPrepare "<<needs<<" ms; centre radiance "<<colour.x<<','<<colour.y<<','<<colour.z<<'\n';
+    Need(record<2&&moving<2&&needs<1,"Per-frame CPU cost of a 65536-object scene regressed");
     Need(colour.x>.01f,"Visible object is unlit");Need(colour.x>4*colour.y&&colour.x>4*colour.z,"Visible object sampled the wrong texture-table slot");
     Scene over=scene;{SceneObject o;o.mesh=cube;over.Add(o);}bool rejected=false;
     try{renderer.Prepare(device,context,over);}catch(const std::runtime_error& e){rejected=std::string(e.what()).find(std::to_string(RT_MAX_OBJECTS))!=std::string::npos;}

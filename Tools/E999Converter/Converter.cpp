@@ -1,6 +1,7 @@
 #include "Converter.h"
 #include "ImageCodec.h"
 #include "Engine/assets/E999File.h"
+#include "Engine/core/FileRetry.h"
 #include "cgltf.h"
 #include <DirectXMath.h>
 #include <algorithm>
@@ -295,9 +296,9 @@ namespace e999
                         const auto target = stagedTextures / image.name;
                         stagedFiles.push_back(target); SavePng(target, image.image);
                     }
-                    fs::rename(stagedTextures, textures); movedTextures = true;
+                    e999::RenameWithRetry(stagedTextures, textures); movedTextures = true;
                 }
-                fs::rename(stagedModel, output);
+                e999::RenameWithRetry(stagedModel, output);
                 cleanup();
             }
             catch (...)

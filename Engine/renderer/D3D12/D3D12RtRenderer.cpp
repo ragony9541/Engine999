@@ -1,5 +1,6 @@
 #include "D3D12RtRenderer.h"
 #include "RtSceneLimits.h"
+#include "Engine/core/Parallel.h"
 #include "D3D12Dlss.h"
 #include "D3D12Nrd.h"
 #include "D3D12Nrc.h"
@@ -256,7 +257,8 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
     std::vector<UINT> emitters;for(UINT i=0;i<scene.GetObjects().size();++i){auto& object=scene.GetObjects()[i];auto emission=object.material.emissiveColor;if(!object.material.glass&&object.material.windStrength==0&&(emission.x>0||emission.y>0||emission.z>0))emitters.push_back(i);}m_EmissiveCount=UINT(emitters.size());if(emitters.empty())emitters.push_back(0);m_EmissiveObjects=Upload(m_Device.Get(),emitters.size()*sizeof(UINT));void* emitterData=nullptr;D3D12_RANGE emitterRead{0,0};Check(m_EmissiveObjects->Map(0,&emitterRead,&emitterData),"RT emissive map failed");std::memcpy(emitterData,emitters.data(),emitters.size()*sizeof(UINT));m_EmissiveObjects->Unmap(0,nullptr);
     std::vector<std::array<UINT,2>> triangles;for(UINT id:emitters)if(m_EmissiveCount)for(UINT primitive=0;primitive<scene.GetObjects()[id].mesh->GetIndexCount()/3;++primitive)triangles.push_back({id,primitive});m_EmissiveTriangleCount=UINT(triangles.size());if(triangles.empty())triangles.push_back({0,0});m_EmissiveTriangles=Upload(m_Device.Get(),triangles.size()*sizeof(triangles[0]));void* triangleData=nullptr;Check(m_EmissiveTriangles->Map(0,&emitterRead,&triangleData),"RTXDI triangle upload failed");std::memcpy(triangleData,triangles.data(),triangles.size()*sizeof(triangles[0]));m_EmissiveTriangles->Unmap(0,nullptr);
     {void* mapping=nullptr;D3D12_RANGE read{0,0};Check(m_MeshStrides->Map(0,&read,&mapping),"RT mesh metadata map failed");std::memcpy(mapping,strides.data(),sizeof(strides));m_MeshStrides->Unmap(0,nullptr);}
-    m_ObjectData.resize(data.size()*sizeof(ObjectGpu));std::memcpy(m_ObjectData.data(),data.data(),m_ObjectData.size());m_PreviousTransforms.clear();for(auto& object:scene.GetObjects())m_PreviousTransforms.push_back(object.transform.GetMatrix());for(auto& frame:m_Objects)frame=Upload(m_Device.Get(),m_ObjectData.size());
+    m_ObjectData.resize(data.size()*sizeof(ObjectGpu));std::memcpy(m_ObjectData.data(),data.data(),m_ObjectData.size());m_PreviousTransforms.clear();for(auto& object:scene.GetObjects())m_PreviousTransforms.push_back(object.transform.GetMatrix());
+    for(UINT s=0;s<UINT(m_Objects.size());++s){m_Objects[s]=Upload(m_Device.Get(),m_ObjectData.size());D3D12_RANGE none{0,0};Check(m_Objects[s]->Map(0,&none,&m_ObjectMapped[s]),"RT object buffer map failed");std::memcpy(m_ObjectMapped[s],m_ObjectData.data(),m_ObjectData.size());m_ObjectDirty[s].clear();m_ObjectDirtyFlag[s].assign(data.size(),0);}
     m_Source=&scene; m_HasHistory=false; m_Samples=0;
 }
 void D3D12RtRenderer::SetDlssOptions(const D3D12Device& device,D3D12CommandContext& context,unsigned quality,unsigned model,unsigned multiplier,bool reconstruction){
@@ -343,19 +345,30 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     if(&scene!=m_Source || !m_Output) throw std::runtime_error("RT scene/size has not been prepared.");
     m_LastRecordedSlot=slot;list->EndQuery(m_Queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,slot*2);
     bool objectsChanged=m_Acceleration.Update(list,scene,slot,m_WindTime,m_WindEnabled);if(objectsChanged)m_Samples=0;
-    bool materialsChanged=false;auto data=m_ObjectData;
-    for(size_t i=0;i<scene.GetObjects().size();++i){
-        const auto& source=scene.GetObjects()[i];auto matrix=source.transform.GetMatrix();ObjectGpu object;
-        std::memcpy(&object,data.data()+i*sizeof(ObjectGpu),sizeof(object));ObjectGpu old=object;
-        const auto& material=source.material;object.optical={std::max(material.thickness,.0001f),material.scatter,material.wetness,material.anisotropy};
-        object.uvMesh.w=float((UINT(object.uvMesh.w)&15)|(m_NtcEnabled?1024:0)|(m_NtcDiagnostics?2048:0)|(material.characterType<<4)|(m_Acceleration.NativeCurveMesh(UINT(object.uvMesh.z))?512:0));
-        object.color=material.baseColor;object.properties={material.roughness,material.metallic,material.indexOfRefraction,material.transmission};
-        if(std::memcmp(&old.optical,&object.optical,sizeof(XMFLOAT4))||old.uvMesh.w!=object.uvMesh.w||std::memcmp(&old.color,&object.color,sizeof(XMFLOAT4)*2))materialsChanged=true;
-        XMStoreFloat4x4(&object.normal,XMMatrixTranspose(XMMatrixInverse(nullptr,XMLoadFloat4x4(&matrix))));object.world=matrix;object.previousWorld=m_HasHistory?m_PreviousTransforms[i]:matrix;
-        std::memcpy(data.data()+i*sizeof(ObjectGpu),&object,sizeof(object));m_PreviousTransforms[i]=matrix;
-    }
-    if(materialsChanged){objectsChanged=true;m_HasHistory=false;m_Samples=0;}m_ObjectData=data;
-    void* objectMapping=nullptr;D3D12_RANGE objectRead{0,0};Check(m_Objects[slot]->Map(0,&objectRead,&objectMapping),"RT frame objects map failed");std::memcpy(objectMapping,data.data(),data.size());m_Objects[slot]->Unmap(0,nullptr);
+    // Incremental object constants: unchanged objects (same matrix, settled previous matrix,
+    // same material) are skipped; changed ones are queued for every frame slot's buffer.
+    // Chunks run on the thread pool; each collects its own changed indices.
+    auto* objects=reinterpret_cast<ObjectGpu*>(m_ObjectData.data());const UINT ntcFlags=(m_NtcEnabled?1024:0)|(m_NtcDiagnostics?2048:0);
+    constexpr size_t objectChunk=4096;std::vector<std::vector<UINT>> changedChunks((scene.GetObjects().size()+objectChunk-1)/objectChunk);std::vector<unsigned char> materialChunks(changedChunks.size(),0);
+    ParallelChunks(scene.GetObjects().size(),objectChunk,[&](size_t begin,size_t end,size_t chunk){
+    for(size_t i=begin;i<end;++i){
+        const auto& source=scene.GetObjects()[i];const auto matrix=source.transform.GetMatrix();auto& object=objects[i];
+        const auto& material=source.material;const XMFLOAT4 optical{std::max(material.thickness,.0001f),material.scatter,material.wetness,material.anisotropy};
+        const float flags=float((UINT(object.uvMesh.w)&15)|ntcFlags|(material.characterType<<4)|(m_Acceleration.NativeCurveMesh(UINT(object.uvMesh.z))?512:0));
+        const XMFLOAT4 properties{material.roughness,material.metallic,material.indexOfRefraction,material.transmission};
+        const bool materialChanged=std::memcmp(&object.optical,&optical,sizeof(XMFLOAT4))||object.uvMesh.w!=flags||std::memcmp(&object.color,&material.baseColor,sizeof(XMFLOAT4))||std::memcmp(&object.properties,&properties,sizeof(XMFLOAT4));
+        const bool moved=std::memcmp(&matrix,&m_PreviousTransforms[i],sizeof(matrix))!=0;
+        const XMFLOAT4X4& previous=m_HasHistory?m_PreviousTransforms[i]:matrix;
+        if(!materialChanged&&!moved&&!std::memcmp(&object.previousWorld,&previous,sizeof(previous)))continue;
+        if(materialChanged){materialChunks[chunk]=1;object.optical=optical;object.uvMesh.w=flags;object.color=material.baseColor;object.properties=properties;}
+        if(moved||std::memcmp(&object.world,&matrix,sizeof(matrix))){XMStoreFloat4x4(&object.normal,XMMatrixTranspose(XMMatrixInverse(nullptr,XMLoadFloat4x4(&matrix))));object.world=matrix;}
+        object.previousWorld=previous;m_PreviousTransforms[i]=matrix;changedChunks[chunk].push_back(UINT(i));
+    }});
+    bool materialsChanged=false;for(size_t c=0;c<changedChunks.size();++c){materialsChanged|=materialChunks[c]!=0;
+        for(UINT i:changedChunks[c])for(UINT s=0;s<UINT(m_Objects.size());++s)if(!m_ObjectDirtyFlag[s][i]){m_ObjectDirtyFlag[s][i]=1;m_ObjectDirty[s].push_back(i);}}
+    if(materialsChanged){objectsChanged=true;m_HasHistory=false;m_Samples=0;}
+    for(UINT i:m_ObjectDirty[slot]){std::memcpy(static_cast<unsigned char*>(m_ObjectMapped[slot])+SIZE_T(i)*sizeof(ObjectGpu),objects+i,sizeof(ObjectGpu));m_ObjectDirtyFlag[slot][i]=0;}
+    m_ObjectDirty[slot].clear();
     FrameGpu frame{}; XMStoreFloat4x4(&frame.inverse,XMMatrixInverse(nullptr,XMLoadFloat4x4(&vp)));
     const bool rr=m_Dlss&&m_Dlss->RayReconstructionActive();const bool nrd=m_UseNrd&&!rr;const bool filter=m_Denoise&&!rr&&!nrd;
     frame.skinOptions={m_SkinRandomWalk?1.f:0.f,m_SkinMeanFreePath,m_SkinAnisotropy,float(m_SkinSteps)};frame.lightingOptions={float(m_EmissiveCount),float(m_TextureFilter),m_Character?1.f:0.f,m_Ctf?1.f:0.f};frame.pathOptions={m_DiffuseGi?1.f:0.f,float(m_Bounces),(filter||nrd)?1.f:0.f,rr?1.f:0.f};frame.eye={eye.x,eye.y,eye.z,1}; frame.counts.x=float(scene.GetLights().size());

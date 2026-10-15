@@ -1,5 +1,6 @@
 #include "D3D12RaytracingScene.h"
 #include "RtSceneLimits.h"
+#include "Engine/core/Parallel.h"
 #include "D3D12CommandContext.h"
 #include "D3D12Omm.h"
 #include "D3D12Lss.h"
@@ -20,7 +21,7 @@ namespace e999
     namespace
     {
         bool CurveEligible(const SceneObject& object){auto emission=object.material.emissiveColor;return object.mesh&&object.mesh->HasNativeCurves()&&object.material.characterType==3&&!object.material.alphaMasked&&!object.material.glass&&!object.skeleton&&object.mesh->GetMorphView().StrideInBytes==0&&emission.x==0&&emission.y==0&&emission.z==0;}
-        std::vector<uint64_t> OmmMaterials(const Scene& scene){std::vector<uint64_t> result;for(const auto& object:scene.GetObjects()){const auto& material=object.material;result.push_back(material.alphaMasked);if(!material.alphaMasked)continue;result.push_back(material.glass);result.push_back(reinterpret_cast<uintptr_t>(material.albedoTexture.get()));for(float value:{material.baseColor.w,material.uvScale.x,material.uvScale.y,material.alphaCutoff}){uint32_t bits;std::memcpy(&bits,&value,sizeof(bits));result.push_back(bits);}}return result;}
+        std::vector<uint64_t> OmmMaterials(const Scene& scene){std::vector<uint64_t> result;result.reserve(scene.GetObjects().size()+16);for(const auto& object:scene.GetObjects()){const auto& material=object.material;result.push_back(material.alphaMasked);if(!material.alphaMasked)continue;result.push_back(material.glass);result.push_back(reinterpret_cast<uintptr_t>(material.albedoTexture.get()));for(float value:{material.baseColor.w,material.uvScale.x,material.uvScale.y,material.alphaCutoff}){uint32_t bits;std::memcpy(&bits,&value,sizeof(bits));result.push_back(bits);}}return result;}
         Microsoft::WRL::ComPtr<ID3D12Resource> Buffer(ID3D12Device* device, UINT64 bytes,
             D3D12_RESOURCE_STATES state, bool upload = false)
         {
@@ -179,8 +180,18 @@ namespace e999
     }
     bool D3D12RaytracingScene::Update(ID3D12GraphicsCommandList* list,const Scene& scene,UINT slot,float windTime,bool windEnabled){
         if(slot>=m_InstanceUpload.size())throw std::out_of_range("DXR frame slot");CapturePrevious(list,slot);bool changed=Deform(list,scene,slot,windTime,windEnabled);
-        for(auto& instance:m_Instances){const auto& object=scene.GetObjects().at(instance.InstanceID);auto matrix=object.transform.GetMatrix();for(unsigned row=0;row<3;++row)for(unsigned column=0;column<4;++column){float value=matrix.m[column][row];if(!std::isfinite(value))throw std::runtime_error("Non-finite DXR update transform");if(instance.Transform[row][column]!=value){instance.Transform[row][column]=value;changed=true;}}UINT mask=object.castsShadow?3:1,flags=object.material.doubleSided?D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE:0;if(instance.InstanceMask!=mask||instance.Flags!=flags){instance.InstanceMask=mask;instance.Flags=flags;changed=true;}}
-        if(!changed)return false;void* mapped=nullptr;D3D12_RANGE read{0,0};if(FAILED(m_InstanceUpload[slot]->Map(0,&read,&mapped)))throw std::runtime_error("DXR update map failed");std::memcpy(mapped,m_Instances.data(),m_Instances.size()*sizeof(m_Instances[0]));m_InstanceUpload[slot]->Unmap(0,nullptr);
+        // Only changed instance descs are copied into this slot's upload buffer (A-6); the
+        // first refit of each slot after a build copies the whole array.
+        if(m_InstanceDirtyFlag[0].size()!=m_Instances.size())for(UINT s=0;s<2;++s){m_InstanceDirtyFlag[s].assign(m_Instances.size(),0);m_InstanceDirty[s].clear();m_InstanceFull[s]=true;}
+        constexpr size_t instanceChunk=4096;std::vector<std::vector<UINT>> changedChunks((m_Instances.size()+instanceChunk-1)/instanceChunk);
+        ParallelChunks(m_Instances.size(),instanceChunk,[&](size_t begin,size_t end,size_t chunk){
+        for(UINT index=UINT(begin);index<UINT(end);++index){auto& instance=m_Instances[index];const auto& object=scene.GetObjects().at(instance.InstanceID);auto matrix=object.transform.GetMatrix();bool instanceChanged=false;for(unsigned row=0;row<3;++row)for(unsigned column=0;column<4;++column){float value=matrix.m[column][row];if(!std::isfinite(value))throw std::runtime_error("Non-finite DXR update transform");if(instance.Transform[row][column]!=value){instance.Transform[row][column]=value;instanceChanged=true;}}UINT mask=object.castsShadow?3:1,flags=object.material.doubleSided?D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE:0;if(instance.InstanceMask!=mask||instance.Flags!=flags){instance.InstanceMask=mask;instance.Flags=flags;instanceChanged=true;}
+            if(instanceChanged)changedChunks[chunk].push_back(index);}});
+        for(auto& chunk:changedChunks)for(UINT index:chunk){changed=true;for(UINT s=0;s<2;++s)if(!m_InstanceDirtyFlag[s][index]){m_InstanceDirtyFlag[s][index]=1;m_InstanceDirty[s].push_back(index);}}
+        if(!changed)return false;void* mapped=nullptr;D3D12_RANGE read{0,0};if(FAILED(m_InstanceUpload[slot]->Map(0,&read,&mapped)))throw std::runtime_error("DXR update map failed");
+        if(m_InstanceFull[slot]){std::memcpy(mapped,m_Instances.data(),m_Instances.size()*sizeof(m_Instances[0]));m_InstanceFull[slot]=false;}
+        else for(UINT index:m_InstanceDirty[slot])std::memcpy(static_cast<unsigned char*>(mapped)+SIZE_T(index)*sizeof(m_Instances[0]),&m_Instances[index],sizeof(m_Instances[0]));
+        for(UINT index:m_InstanceDirty[slot])m_InstanceDirtyFlag[slot][index]=0;m_InstanceDirty[slot].clear();m_InstanceUpload[slot]->Unmap(0,nullptr);
         Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> commands;if(FAILED(list->QueryInterface(IID_PPV_ARGS(&commands))))throw std::runtime_error("DXR command list unavailable");D3D12_RESOURCE_BARRIER barrier{};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;commands->ResourceBarrier(1,&barrier);
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};build.Inputs.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;build.Inputs.Flags=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE|D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE|D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;build.Inputs.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;build.Inputs.NumDescs=UINT(m_Instances.size());build.Inputs.InstanceDescs=m_InstanceUpload[slot]->GetGPUVirtualAddress();build.SourceAccelerationStructureData=build.DestAccelerationStructureData=m_Top->GetGPUVirtualAddress();build.ScratchAccelerationStructureData=m_UpdateScratch->GetGPUVirtualAddress();commands->BuildRaytracingAccelerationStructure(&build,0,nullptr);commands->ResourceBarrier(1,&barrier);return true;
     }

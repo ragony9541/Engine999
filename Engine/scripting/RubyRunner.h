@@ -2,8 +2,11 @@
 #include "Engine/authoring/AuthoringSession.h"
 #include "Engine/core/Window.h"
 #include "Engine/core/EngineControls.h"
+#include <array>
 #include <filesystem>
+#include <ostream>
 #include <string>
+#include <unordered_map>
 namespace e999 {
 class RubyRunner {
 public:
@@ -17,8 +20,13 @@ public:
  bool Ready()const{return m_Ready;}
 private:
  void Write(const std::string&);
+ // Entity values (position, rotation, scale, colour) and world position the Ruby worker
+ // last knew. Ticks send only entities that differ (A-7); Ruby replies only entities its
+ // scripts changed, and replies merge field-wise against these values.
+ struct KnownEntity{std::array<float,12> values{};std::array<float,3> world{};};
+ std::unordered_map<std::uint64_t,KnownEntity> m_Known;
+ void SendEntities(std::ostream&,const AuthoringSession&);
  HANDLE m_Process=nullptr,m_Input=nullptr,m_Output=nullptr,m_Job=nullptr;
- std::vector<AuthoringObject> m_InputSnapshot;
  std::string m_StateJson;std::filesystem::path m_StateRoot;std::map<std::string,GameUiNode> m_UiStaging;
  std::string m_Buffer;bool m_Pending=false;
  ULONGLONG m_Sent=0;
