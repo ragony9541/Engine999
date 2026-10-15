@@ -9,7 +9,7 @@ namespace e999 {
 enum class RendererMode { Raster, RayTracing };
 enum class PreviewScene { Gallery, Features, Materials };
 struct EngineControls {
- std::map<std::string,GameUiNode> gameUi;std::vector<std::string> uiClicks;std::vector<std::uint64_t> audioFinished;std::vector<AudioCommand> audioCommands;std::map<std::uint64_t,AudioMeter> audioMeters;
+ std::map<std::string,GameUiNode> gameUi;std::vector<std::string> uiClicks,uiFonts;std::vector<std::uint64_t> audioFinished;std::vector<AudioCommand> audioCommands;std::map<std::uint64_t,AudioMeter> audioMeters;
  std::array<float,3> audioListener{},audioRight{1,0,0};bool cameraCollision=false;float cameraRadius=.2f;std::uint64_t cameraIgnore=0;
  std::string requestedScene;std::map<std::string,std::string> debugValues;
  RendererMode renderer=RendererMode::Raster;
@@ -24,6 +24,7 @@ struct EngineControls {
  bool rtOmm=false;unsigned rtOmmLevel=6;
  bool rtSer=false;bool rtNrc=false;float rtNrcBounds=1024.f,rtNrcThreshold=.1f,rtNrcLearningRate=.01f;unsigned rtNrcIterations=4; bool rtSharc=false;float rtSharcScale=64.f;
  bool rtAutoExposure=false,rtColorGrading=false;float rtAutoExposureSpeed=1.5f,rtSaturation=1,rtContrast=1,rtTemperature=0;
+ bool rtSky=false;float rtTimeOfDay=10,rtSunAzimuth=0,rtLatitude=40,rtSunIntensity=1,rtSkyHaze=1,rtSunSize=.53f;
  float rtExposure=0;bool rtGi=true,rtDenoise=true,rtRayReconstruction=false,rtNrd=false,rtReGir=false,rtReStirPt=false,rtMegaGeometry=false,rtReStirDi=false,rtReStirGi=false;unsigned rtBounces=3;
  bool vsync=false, bloom=true, ao=false, gtao=true, ssr=false, taa=true;
  bool fog=true, halfFog=true, sunScattering=false, localScattering=false;

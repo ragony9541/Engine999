@@ -82,6 +82,123 @@ end
   - Raster 프로필은 파티클을 그리지 않는다.
 - **아직 없는 것**: NVIDIA Flow 연기·불(볼륨 격자), 입자별 색, 스크립트에서 입자 위치 읽기.
 
+## 지형
+
+높이맵 지형이다. 텍스트 디스크립터 `.e999terrain` 하나가 높이맵, 스플랫 맵, 레이어 텍스처를 가리킨다. 엔진은 이를 청크 모델로 불러오므로 배치·선택·경계·배포는 일반 모델과 같다.
+
+- **만들기**: 에디터 Assets 패널의 `New terrain...`
+  - 높이맵, 스플랫 맵, 레이어 알베도 최대 4개를 고르고 크기·높이·타일 크기를 정한다.
+  - 파일을 `Assets/Terrain/<이름>/`에 복사하고 디스크립터를 써서 씬에 배치한다.
+  - 디스크립터는 텍스트라 직접 고쳐도 된다.
+
+```text
+E999TERRAIN 1
+heightmap height.png          # 16-bit/8-bit 회색 PNG·TIFF·BMP, 또는 정사각 16-bit LE .r16/.raw
+size 512 512                  # X(폭) Z(깊이) m, 1..100000
+height 60                     # 최대 높이 m, 0..10000
+chunk 64                      # 청크당 쿼드 8..256
+splat splat.png               # RGBA = 레이어 0..3 가중치(합으로 정규화)
+layer 8 0.85 grass.png        # 타일 크기 m(0.01..10000), 거칠기(0.045..1), 알베도(sRGB)
+normal 0 grass_n.png          # 레이어 0의 노멀 맵(선택)
+layer 4 0.7 rock.png
+```
+
+- **좌표**: 높이맵 샘플은 2..4097개/변이다. 이미지 위쪽이 +Z, 오른쪽이 +X이고, 지형 중심이 노드 원점이다. 노드의 위치·회전·스케일이 적용된다.
+- **충돌**: 지형은 body 설정과 관계없이 PhysX 정적 높이필드로 충돌한다(CPU·GPU). 렌더 메시와 삼각형 분할이 같아서 레이 질의 오차는 1 mm 미만이다. Dynamic/Kinematic body를 주면 오류다.
+- **RT 렌더링**: 스플랫 가중치로 레이어의 알베도·노멀·거칠기를 섞는다. 텍스처 크기와 밉 수는 객체 데이터에 함께 넣어 표면당 조회를 줄였다. 지형 레이어는 스트리밍하지 않고 바로 읽는다.
+- **래스터**: 스플랫과 레이어 평균색으로 만든 매크로 컬러 맵(최대 1024²)을 그린다. 레이어 디테일은 RT에서만 보인다.
+- **스크립트**: 지형 높이는 `physics.cast`로 아래 방향 레이를 쏘아 얻는다.
+- **아직 없는 것**: 에디터에서 높이·스플랫 페인팅, 거리별 지형 LOD, 홀(구멍), 풀·나무 자동 배치.
+
+## 컷신 시퀀서
+
+한 타임라인에 카메라 샷, FOV, 노드 애니메이션 클립, 스켈레탈 클립, 소리, 자막, 페이드, 레터박스, 이벤트를 놓는다.
+
+```ruby
+def start
+  sequencer.define('intro', duration: 8) do |s|
+    s.camera(0..4, eye: [[0, 2, -8], [4, 3, -6]], target: [0, 1, 0], ease: :in_out)
+    s.camera(4..8, path: [[4, 3, -6], [6, 2, 0], [2, 2, 6]], target: hero_id)   # Catmull-Rom 경로, 엔티티 주시
+    s.fov(0..8, from: 45, to: 35)
+    s.skeletal(1, hero_id, 'Wave');s.sound(1, 'Assets/Audio/wind.wav')
+    s.subtitle(1..3.5, ui.tr('intro.line1'))
+    s.fade(7..8, from: 0, to: 1)
+    s.event(5) { gameplay.emit('intro:door') }
+  end
+  sequencer.play('intro') { |completed| ui.label('hint', 'Go!') }
+end
+```
+
+- **카메라**:
+  - `eye: [시작, 끝]`은 직선 이동이고 `path:`(2..64점)은 Catmull-Rom 곡선이다.
+  - `target:`은 고정점, `[시작, 끝]`, 또는 엔티티 ID(움직이는 대상 추적)다.
+  - `ease:` :linear/:in/:out/:in_out.
+- **재생 중**:
+  - 따라가기/궤도 카메라를 멈췄다가 끝나면 되돌린다.
+  - 레터박스 막대는 0.5초 동안 나타나고 사라진다(`letterbox: false`로 끈다).
+  - 자막은 화면 아래 중앙에 그린다.
+- **건너뛰기**:
+  - `skippable: true`(기본)면 Escape나 게임패드 Start로 끝까지 건너뛴다. 남은 이벤트는 순서대로 실행한다.
+  - `sequencer.skip` / `stop` / `playing?` / `time`을 제공한다.
+  - 끝 콜백은 정상 종료와 건너뛰기에서 `true`, `stop`에서 `false`를 받는다.
+- **아직 없는 것**: 에디터 타임라인 편집기, 시퀀스 파일 저장, 카메라 셰이크·피사계 심도 키.
+
+## 네트워킹
+
+UDP 기반이다. 호스트 하나에 클라이언트 최대 32개가 붙는 별 구조이고, 클라이언트끼리 보낼 메시지는 호스트 스크립트가 중계한다.
+
+```ruby
+def start
+  net.host(7777, max_peers: 8)              # 서버. bind: '127.0.0.1'로 로컬만 받을 수도 있다
+  # net.connect('192.168.0.10', 7777)       # 클라이언트(이름 또는 IPv4)
+end
+
+def update(dt)
+  net.poll.each do |kind, peer, data|        # :connected / :disconnected / :message / :error
+    net.broadcast("#{peer}: #{data}") if kind == :message && net.host?
+  end
+  net.send_message(0, 'move 1 2', reliable: false) if net.connected? && !net.host?
+end
+```
+
+- **식별**: 호스트는 peer 0이고, 클라이언트는 접속 순서대로 1, 2, ...를 받는다. `net.id`, `net.peers`, `net.port`, `net.host?`, `net.connected?`로 상태를 읽는다.
+- **신뢰 메시지**(`reliable: true`, 기본): 확인 응답이 올 때까지 다시 보내고 보낸 순서대로 전달한다.
+- **비신뢰 메시지**: 도착하는 대로 전달한다. 위치 동기화처럼 최신 값만 중요할 때 쓴다.
+- **메시지**: 1200바이트 이하 문자열이다(바이너리 가능).
+- **연결 유지·종료**: 0.5초마다 생존 신호를 보내고, 5초 동안 소식이 없으면 끊긴 것으로 본다. `net.close`는 상대에게 종료를 알린다. Stop을 누르면 자동으로 닫힌다.
+- **오류 처리**: 포트 사용 중, 이름 해석 실패 같은 소켓 오류는 `:error` 이벤트로 받는다. 잘못된 인수는 스크립트 오류다.
+- **방화벽**: 다른 PC에서 접속하려면 Windows 방화벽에서 해당 포트를 허용해야 한다(처음 호스트할 때 Windows가 물어볼 수 있다).
+- **아직 없는 것**: 암호화·인증, NAT 통과(릴레이/홀펀칭), 엔티티 자동 복제(상태 동기화는 스크립트가 메시지로 한다), IPv6.
+
+## 게임 UI와 현지화
+
+UI는 GPU로 그린다. Direct2D/DirectWrite가 D3D11On12로 같은 큐에서 UI 레이어를 그리고(내용이 바뀔 때만), 프레임 끝에 백 버퍼 위에 합성한다. 좌표는 1280×720 가상 화면을 창에 맞춰 레터박스한 값이다. 이전의 Win32 자식 창 UI는 없앴다.
+
+```ruby
+def start
+  ui.load_font('Assets/Fonts/NotoSansKR-Regular.ttf')           # TTF/OTF/TTC, 최대 16개
+  ui.locale = 'ko'                                               # Assets/Locale/ko.txt
+  ui.panel('hud', rect: [10, 10, 330, 160], color: [0.05, 0.05, 0.07, 0.85])
+  ui.label('title', ui.tr('hud.title', name: 'Ari'), rect: [20, 20, 300, 40],
+    color: [0, 0, 0, 0], text_color: [1, 0.9, 0.6, 1], size: 28, align: :center, font: 'Noto Sans KR')
+  ui.button('save', ui.tr('menu.save'), rect: [20, 70, 150, 40])
+  ui.image('logo', 'Assets/UI/logo.png', rect: [1100, 20, 160, 80], opacity: 0.9)
+end
+```
+
+- **텍스트 옵션**: `text_color` RGBA 0..1, `size` 0(높이의 45%) 또는 6..200, `align` :left/:center/:right, `font`(시스템 글꼴 또는 load_font로 읽은 글꼴의 패밀리 이름).
+  - 한글처럼 글꼴에 없는 글자는 시스템 글꼴로 자동 대체된다. 줄바꿈(`\n`)이 있으면 여러 줄로 그리고, 넘치면 말줄임표로 줄인다.
+- **배경과 투명도**: `color`의 알파는 배경에만 적용된다(글자는 `text_color` 알파). 버튼은 모서리가 둥글다.
+- **이미지**: `ui.image`는 Assets의 PNG/JPG/BMP를 그린다.
+- **클릭**:
+  - 보이는 UI 위의 마우스 왼쪽 클릭은 게임 입력으로 가지 않는다.
+  - 맨 위 노드가 버튼이면 `ui.clicked?(id)`가 참이 된다(누를 때 판정).
+- **현지화 파일**: `ui.locale = 'ko'`는 `Assets/Locale/ko.txt`를 읽는다.
+  - 형식은 UTF-8 `키 = 문장` 줄이고 `#`은 주석, `\n`은 줄바꿈이다.
+  - `ui.tr('키', 이름: 값)`은 `{이름}`을 바꿔 넣는다. 키가 없으면 키를 그대로 돌려준다.
+- **프레임 생성(DLSS-G)**: UI가 있으면 UI를 합성하기 전 이미지를 HUD-less 색으로, UI 레이어를 UI 색·알파로 넘긴다. 그래서 UI는 보간하지 않는다.
+- **아직 없는 것**: 입력 칸(텍스트 입력), 스크롤 목록, 레이아웃 자동 배치, HDR 출력용 UI 밝기 조절(HDR10 단계에서 처리).
+
 ## 게임패드
 
 XInput 컨트롤러 0..3을 지원한다. 창에 포커스가 있을 때만 입력이 들어간다.
@@ -118,11 +235,11 @@ def update(dt)
 end
 ```
 
-UI는 1280×720 기준 좌표 `[x,y,width,height]`로 정의하고 실제 창에 맞춰 비율을 유지해 배치한다. 렌더링 해상도를 낮춰도 UI 글자는 창 해상도로 그린다. 화면 밖 숫자 범위는 ±16384, 크기는 1..16384, RGBA는 0..1이다. 엔진 viewport 위에 표시하며 TAA/블룸을 거치지 않는다.
+UI는 1280×720 기준 좌표 `[x,y,width,height]`로 정의하고 실제 창에 맞춰 비율을 유지해 배치한다. 렌더링 해상도를 낮춰도 UI 글자는 창 해상도로 그린다. 화면 밖 숫자 범위는 ±16384, 크기는 1..16384, RGBA는 0..1이다. 톤매핑·업스케일 뒤 백 버퍼에 합성하므로 TAA/블룸/DLSS를 거치지 않는다.
 
 `ui.label`, `ui.button`, `ui.panel`, `ui.progress` (값 0..1), `ui.text(id,text)`, `ui.visible(id,true/false)`, `ui.remove(id)`, `ui.clear`, `ui.clicked?(id)`를 지원한다. ID는 1~48개의 영문·숫자·밑줄·하이픈, 최대 128개 노드다. 생성 순서대로 뒤에서 앞으로 겹치며 텍스트는 최대 2048자다. 클릭은 다음 Ruby update에 전달하고 한 update 동안 유효하다. 게임 UI 변경은 편집 장면에 저장하지 않는다.
 
-현재는 텍스트·버튼·패널·막대의 기본 HUD/알림/메뉴 구성 기능이다. 이미지, 복잡한 레이아웃·스크롤, 텍스트 입력, 게임패드 포커스 탐색, UI 시각 편집기는 아직 없다. Qt editor UI와 게임 UI는 별개다.
+2026-10-16부터 GPU로 그리며 글자색·크기·정렬·글꼴, 이미지, 현지화가 추가됐다(아래 "게임 UI와 현지화"). 복잡한 레이아웃·스크롤, 텍스트 입력, 게임패드 포커스 탐색, UI 시각 편집기는 아직 없다. Qt editor UI와 게임 UI는 별개다.
 
 ## 키프레임 애니메이션
 

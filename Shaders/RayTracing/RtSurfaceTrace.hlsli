@@ -28,6 +28,7 @@ RAB_RayPayload RAB_TraceSurfaceFrame(RayDesc ray,uint mask,bool previous){
         float3 color=o.color.rgb;float roughness=max(o.properties.x,.045),metallic=o.properties.y;
         uint seed=asuint(ray.Origin.x)^asuint(ray.Origin.y)*747796405u^asuint(ray.Direction.z)*2891336453u^(uint(parameters.z)-(previous?1:0))*277803737u;
         float4 materialSamples[4];SampleMaterialMaps(id,flags,uv,footprint,seed,materialSamples);
+        [branch]if((flags&32768)!=0)TerrainSurface(o,uv,footprint,flags,materialSamples);
         if((flags&1)!=0){color*=materialSamples[0].rgb;}
         if((flags&2)!=0){float2 d1=uv1-uv0,d2=uv2-uv0;float determinant=d1.x*d2.y-d1.y*d2.x;if(abs(determinant)>1e-8){float3 tangent=((p1-p0)*d2.y-(p2-p0)*d1.y)/determinant;tangent-=n*dot(tangent,n);if(dot(tangent,tangent)>1e-12){tangent=normalize(tangent);float3 derivativeBitangent=(-(p1-p0)*d2.x+(p2-p0)*d1.x)/determinant;float3 bitangent=normalize(cross(n,tangent))*sign(dot(cross(n,tangent),derivativeBitangent));float3 mapped=materialSamples[1].xyz*2-1;mapped.xy*=o.materialOptions.z;n=normalize(tangent*mapped.x+bitangent*mapped.y+n*mapped.z);if(dot(n,ray.Direction)>0)n=-n;}}}
         if((flags&4)!=0){roughness=max(.045,roughness*materialSamples[2].r);}

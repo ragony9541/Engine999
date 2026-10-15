@@ -162,6 +162,14 @@ def configure_graphics
   graphics.rt.contrast = 1.0 # 0.5..2. 중간 회색 기준 대비.
   graphics.rt.temperature = 0.0 # -1(차갑게)..1(따뜻하게). 밝기는 유지.
   graphics.rt.wind = true # RT 씬의 바람 변형.
+  # 물리 기반 하늘·태양(RT 전용). false면 기존 단색 그라디언트 하늘. 켜면 낮 야외가 크게 밝아지므로 auto_exposure=true 또는 exposure 0 부근을 권장합니다.
+  graphics.rt.sky = false # true: 레일리/미 산란 하늘 + 태양 광원(부드러운 그림자, 안개 빛줄기). 기본 조명 2개는 씬 설정에서 끌 수 있습니다.
+  graphics.rt.time_of_day = 10.0 # 0..24시. 실행 중 매 프레임 바꾸면 낮/밤 순환(바꿀 때 하늘 LUT를 약 1 ms 동안 다시 계산).
+  graphics.rt.sun_azimuth = 0.0 # 0..360도. 태양 경로 회전(0이면 +Z가 북쪽, +X가 동쪽).
+  graphics.rt.latitude = 40.0 # -89..89도. 태양 고도(정오 높이)를 정합니다.
+  graphics.rt.sun_intensity = 1.0 # 0..100. 태양·하늘 밝기 배율.
+  graphics.rt.sky_haze = 1.0 # 0..10. 대기 에어로졸(뿌연 정도, 해 주변 광륜).
+  graphics.rt.sun_size = 0.53 # 0.1..5도. 태양 겉보기 지름. 클수록 그림자 가장자리가 부드러움.
 
   # DLSS 4.5 (DLSS 5 제외). GPU 지원 여부는 에디터 상태 표시에서 확인하세요.
   graphics.rt.dlss = true # true=DLAA/SR 사용, false=네이티브 해상도. 지원하지 않는 GPU는 네이티브로 동작합니다.
@@ -193,6 +201,8 @@ end
 # 적용되고, AO는 간접 확산광에만 곱합니다(직접광은 그대로). Raster 프로필은 이미시브 색만 쓰고 두 맵은 아직 쓰지 않습니다.
 # 파티클(RT 전용, 그래픽 옵션 없음): physics.particle_system / emit_particles로 만든 PhysX GPU PBD 입자는 RT에서 입자당 팔면체로
 # 그려지고 매 프레임 BLAS를 새로 빌드합니다. emissive 입자는 빛나 보이지만 광원으로 샘플링되지 않습니다. Raster는 그리지 않습니다. Docs/GameSystems.md 참고.
+# 지형(그래픽 옵션 없음): .e999terrain 모델은 RT에서 스플랫(RGBA) 가중치로 레이어 최대 4개의 알베도·노멀·거칠기를 섞습니다.
+# Raster는 스플랫과 레이어 평균색으로 구운 매크로 컬러 맵(최대 1024²)만 그립니다. 에디터 Assets > New terrain..., Docs/GameSystems.md 참고.
 # 텍스처 스트리밍(스크립트 옵션 없음): 에디터 편집 중에는 텍스처를 백그라운드 스레드에서 읽고 프레임당 약 4 ms 예산으로 GPU에 올립니다.
 # 도착 전에는 재질 색으로 보입니다. 알파 테스트 albedo는 OMM 때문에 즉시 로드합니다. Play 시작 시 첫 씬은 모든 텍스처를 기다린 뒤 시작합니다.
 # Mega Geometry의 계층 생성/화면 오차 선택과 선택 결과의 native CLAS/BLAS GPU 검사를 통과했습니다. 기존 RT 옵션은 전체 해상도이며 자동 LOD·스트리밍·테셀레이션은 아직 연결되지 않았습니다. Docs/MegaGeometry.md 참고.

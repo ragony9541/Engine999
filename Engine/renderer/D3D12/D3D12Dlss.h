@@ -14,7 +14,7 @@ public:
  void Configure(unsigned quality,unsigned model,UINT width,UINT height,UINT& inputWidth,UINT& inputHeight);
  void Evaluate(ID3D12GraphicsCommandList*,ID3D12Resource* color,ID3D12Resource* depth,ID3D12Resource* motion,ID3D12Resource* output,
   const DirectX::XMFLOAT4X4& vp,const DirectX::XMFLOAT4X4& previous,const DirectX::XMFLOAT3& eye,float jitterX,float jitterY,bool reset,ID3D12Resource* normalRoughness=nullptr,ID3D12Resource* diffuseAlbedo=nullptr,ID3D12Resource* specularAlbedo=nullptr,ID3D12Resource* specularDistance=nullptr);
- void TagGeneration(ID3D12GraphicsCommandList*,ID3D12Resource* back,ID3D12Resource* depth,ID3D12Resource* motion,UINT inputWidth,UINT inputHeight,UINT outputWidth,UINT outputHeight,unsigned multiplier,bool preserveAspect);
+ void TagGeneration(ID3D12GraphicsCommandList*,ID3D12Resource* back,ID3D12Resource* depth,ID3D12Resource* motion,UINT inputWidth,UINT inputHeight,UINT outputWidth,UINT outputHeight,unsigned multiplier,bool preserveAspect,ID3D12Resource* hudless=nullptr,ID3D12Resource* ui=nullptr);
  Microsoft::WRL::ComPtr<IUnknown> NativeInterface(IUnknown* object);
  void DisableGeneration();void FreeSuperResolution();
  void SetRayReconstruction(bool enabled);bool RayReconstructionSupported()const;bool RayReconstructionActive()const;

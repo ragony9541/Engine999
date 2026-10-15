@@ -1,0 +1,69 @@
+#include "Atmosphere.h"
+#include "Engine/core/Parallel.h"
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+namespace e999 {
+namespace {
+constexpr double Pi=3.14159265358979323846,GroundRadius=6360e3,TopRadius=6420e3,ViewerAltitude=2;
+// Hillaire 2020 "A Scalable and Production Ready Sky and Atmosphere Rendering Technique" (Earth).
+constexpr double RayleighScattering[3]={5.802e-6,13.558e-6,33.1e-6},MieScattering=3.996e-6,MieExtinction=4.40e-6,OzoneAbsorption[3]={.650e-6,1.881e-6,.085e-6};
+constexpr double RayleighHeight=8000,MieHeight=1200,MieG=.8,GroundAlbedo=.3,SolarIrradiance=3.2;
+constexpr double SolarColor[3]={1.0,.97,.93},NightRadiance[3]={.0004,.0006,.0012};
+struct Vec{double x,y,z;};
+double Dot(Vec a,Vec b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+// Distance along d from p to the sphere of radius r (outer intersection), or -1.
+double SphereExit(Vec p,Vec d,double r){double b=Dot(p,d),c=Dot(p,p)-r*r,disc=b*b-c;if(disc<0)return -1;return -b+std::sqrt(disc);}
+double GroundHit(Vec p,Vec d){double b=Dot(p,d),c=Dot(p,p)-GroundRadius*GroundRadius,disc=b*b-c;if(disc<0||b>0)return -1;double t=-b-std::sqrt(disc);return t>0?t:-1;}
+struct Extinction{double value[3];};
+Extinction ExtinctionAt(double height,double haze){double r=std::exp(-height/RayleighHeight),m=std::exp(-height/MieHeight)*haze,o=std::max(0.,1-std::abs(height-25000)/15000);Extinction e;for(int c=0;c<3;++c)e.value[c]=RayleighScattering[c]*r+MieExtinction*m+OzoneAbsorption[c]*o;return e;}
+// Transmittance from p towards the sun (0 when the planet blocks it).
+void SunTransmittance(Vec p,Vec sun,double haze,double out[3]){
+ if(GroundHit(p,sun)>0){out[0]=out[1]=out[2]=0;return;}
+ const double length=SphereExit(p,sun,TopRadius);double depth[3]{};const int steps=12;
+ for(int i=0;i<steps;++i){double t=(i+.5)/steps*length;Vec q{p.x+sun.x*t,p.y+sun.y*t,p.z+sun.z*t};auto e=ExtinctionAt(std::sqrt(Dot(q,q))-GroundRadius,haze);for(int c=0;c<3;++c)depth[c]+=e.value[c]*length/steps;}
+ for(int c=0;c<3;++c)out[c]=std::exp(-depth[c]);
+}
+}
+void ValidateAtmosphere(const AtmosphereSettings& s){
+ auto in=[](float v,float lo,float hi){return std::isfinite(v)&&v>=lo&&v<=hi;};
+ if(!in(s.timeOfDay,0,24)||!in(s.azimuth,0,360)||!in(s.latitude,-89,89)||!in(s.sunIntensity,0,100)||!in(s.haze,0,10)||!in(s.sunSize,.1f,5))
+  throw std::invalid_argument("RT sky: time_of_day 0..24, sun_azimuth 0..360, latitude -89..89, sun_intensity 0..100, sky_haze 0..10, sun_size 0.1..5.");
+}
+DirectX::XMFLOAT3 SunDirection(float timeOfDay,float azimuth,float latitude){
+ // Declination of early May. East/North/Up from the hour angle, then rotate the path about +Y.
+ const double declination=15*Pi/180,hour=(double(timeOfDay)-12)*15*Pi/180,phi=double(latitude)*Pi/180;
+ const double east=-std::cos(declination)*std::sin(hour),north=std::sin(declination)*std::cos(phi)-std::cos(declination)*std::cos(hour)*std::sin(phi),up=std::sin(declination)*std::sin(phi)+std::cos(declination)*std::cos(hour)*std::cos(phi);
+ const double a=double(azimuth)*Pi/180,x=east*std::cos(a)+north*std::sin(a),z=-east*std::sin(a)+north*std::cos(a),length=std::sqrt(x*x+up*up+z*z);
+ return {float(x/length),float(up/length),float(z/length)};
+}
+DirectX::XMFLOAT3 AtmosphereLutDirection(unsigned x,unsigned y){
+ const double u=(x+.5)/AtmosphereState::LutWidth,v=(y+.5)/AtmosphereState::LutHeight,s=v-.5,latitude=(s<0?-1:1)*(4*s*s)*Pi*.5,azimuth=(u-.5)*2*Pi;
+ return {float(std::cos(latitude)*std::cos(azimuth)),float(std::sin(latitude)),float(std::cos(latitude)*std::sin(azimuth))};
+}
+AtmosphereState ComputeAtmosphere(const AtmosphereSettings& s){
+ ValidateAtmosphere(s);AtmosphereState state;state.sunDirection=SunDirection(s.timeOfDay,s.azimuth,s.latitude);state.sunCosine=float(std::cos(double(s.sunSize)*.5*Pi/180));
+ const Vec sun{state.sunDirection.x,state.sunDirection.y,state.sunDirection.z},origin{0,GroundRadius+ViewerAltitude,0};const double haze=s.haze,irradiance=SolarIrradiance*s.sunIntensity;
+ {double t[3];SunTransmittance(origin,sun,haze,t);state.sunIrradiance={float(irradiance*SolarColor[0]*t[0]),float(irradiance*SolarColor[1]*t[1]),float(irradiance*SolarColor[2]*t[2])};}
+ state.lut.resize(size_t(AtmosphereState::LutWidth)*AtmosphereState::LutHeight);
+ ParallelChunks(state.lut.size(),256,[&](size_t begin,size_t end,size_t){
+  for(size_t texel=begin;texel<end;++texel){
+   const auto dir=AtmosphereLutDirection(unsigned(texel%AtmosphereState::LutWidth),unsigned(texel/AtmosphereState::LutWidth));const Vec d{dir.x,dir.y,dir.z};
+   const double ground=GroundHit(origin,d),length=ground>0?ground:SphereExit(origin,d,TopRadius),mu=Dot(d,sun);
+   const double rayleighPhase=3/(16*Pi)*(1+mu*mu),miePhase=3/(8*Pi)*((1-MieG*MieG)*(1+mu*mu))/((2+MieG*MieG)*std::pow(1+MieG*MieG-2*MieG*mu,1.5));
+   double radiance[3]{},depth[3]{};const int steps=40;
+   for(int i=0;i<steps;++i){
+    // Quadratic spacing concentrates samples near the viewer, where density is highest.
+    const double t0=length*double(i*i)/(steps*steps),t1=length*double((i+1)*(i+1))/(steps*steps),t=(t0+t1)*.5,dt=t1-t0;
+    const Vec q{origin.x+d.x*t,origin.y+d.y*t,origin.z+d.z*t};const double height=std::sqrt(Dot(q,q))-GroundRadius;
+    const auto e=ExtinctionAt(height,haze);const double rayleigh=std::exp(-height/RayleighHeight),mie=std::exp(-height/MieHeight)*haze;double sunT[3];SunTransmittance(q,sun,haze,sunT);
+    for(int c=0;c<3;++c){const double view=std::exp(-(depth[c]+e.value[c]*dt*.5));radiance[c]+=view*(RayleighScattering[c]*rayleigh*rayleighPhase+MieScattering*mie*miePhase)*sunT[c]*irradiance*SolarColor[c]*dt;depth[c]+=e.value[c]*dt;}
+   }
+   if(ground>0){const Vec g{origin.x+d.x*ground,origin.y+d.y*ground,origin.z+d.z*ground};const double up=std::max(0.,Dot(g,sun)/std::sqrt(Dot(g,g)));double sunT[3];SunTransmittance(g,sun,haze,sunT);
+    for(int c=0;c<3;++c)radiance[c]+=std::exp(-depth[c])*GroundAlbedo/Pi*irradiance*SolarColor[c]*sunT[c]*up;}
+   const double night=std::clamp(d.y*4+.25,0.,1.);
+   state.lut[texel]={float(radiance[0]+NightRadiance[0]*night),float(radiance[1]+NightRadiance[1]*night),float(radiance[2]+NightRadiance[2]*night),1};
+  }});
+ return state;
+}
+}

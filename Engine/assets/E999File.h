@@ -53,9 +53,16 @@ namespace e999
         std::string emissiveTexture;
         std::string occlusionTexture;
         float occlusionStrength = 1;
+        // Terrain (B-4): generated from a .e999terrain descriptor, never written to E999 files.
+        // The RGBA splat map weights layers 0..3 (tiled every layerMeters, own roughness).
+        bool terrain = false;
+        std::string splatTexture;
+        std::array<std::string, 4> layerAlbedo, layerNormal;
+        std::array<float, 4> layerMeters{ 1, 1, 1, 1 }, layerRoughness{ 1, 1, 1, 1 };
+        std::array<float, 2> terrainSize{ 1, 1 };
         // Every texture reference (import copy, rename, export and validation walk these).
-        std::array<std::string*, 6> TexturePaths() { return { &albedoTexture, &normalTexture, &roughnessTexture, &metallicTexture, &emissiveTexture, &occlusionTexture }; }
-        std::array<const std::string*, 6> TexturePaths() const { return { &albedoTexture, &normalTexture, &roughnessTexture, &metallicTexture, &emissiveTexture, &occlusionTexture }; }
+        std::array<std::string*, 15> TexturePaths() { return { &albedoTexture, &normalTexture, &roughnessTexture, &metallicTexture, &emissiveTexture, &occlusionTexture, &splatTexture, &layerAlbedo[0], &layerAlbedo[1], &layerAlbedo[2], &layerAlbedo[3], &layerNormal[0], &layerNormal[1], &layerNormal[2], &layerNormal[3] }; }
+        std::array<const std::string*, 15> TexturePaths() const { return { &albedoTexture, &normalTexture, &roughnessTexture, &metallicTexture, &emissiveTexture, &occlusionTexture, &splatTexture, &layerAlbedo[0], &layerAlbedo[1], &layerAlbedo[2], &layerAlbedo[3], &layerNormal[0], &layerNormal[1], &layerNormal[2], &layerNormal[3] }; }
     };
 
     struct AssetObject

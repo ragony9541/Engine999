@@ -12,6 +12,47 @@
 
 namespace e999
 {
+    namespace
+    {
+        float Linear(std::uint8_t value) { float v = value / 255.f; return v <= .04045f ? v / 12.92f : std::pow((v + .055f) / 1.055f, 2.4f); }
+        std::uint8_t Srgb(float v) { v = std::clamp(v, 0.f, 1.f); return std::uint8_t(std::lround((v <= .0031308f ? v * 12.92f : 1.055f * std::pow(v, 1 / 2.4f) - .055f) * 255)); }
+        // Terrain layers load synchronously (they are few and always visible). The macro map
+        // (splat x layer mean colours, at most 1024 square) is what raster and distant views use.
+        void LoadTerrainMaterial(const D3D12Device& device, D3D12CommandContext& context, const std::filesystem::path& directory, const AssetMaterial& source, Material& material)
+        {
+            const auto file = [&](const std::string& path) { return directory / std::filesystem::u8path(path); };
+            material.terrain = true; material.textureRequests = {}; material.uvScale = { 1, 1 };
+            material.terrainAspect = source.terrainSize[1] / source.terrainSize[0];
+            std::array<std::array<float, 3>, 4> means{};
+            for (unsigned i = 0; i < 4 && !source.layerAlbedo[i].empty(); ++i)
+            {
+                material.terrainLayers = i + 1;
+                const auto image = ImageData::Load(file(source.layerAlbedo[i]));
+                double sum[3]{}; const size_t pixels = size_t(image.width) * image.height;
+                for (size_t p = 0; p < pixels; ++p) for (int c = 0; c < 3; ++c) sum[c] += Linear(image.pixels[p * 4 + c]);
+                for (int c = 0; c < 3; ++c) means[i][c] = float(sum[c] / double(pixels));
+                material.terrainAlbedo[i] = Texture::LoadFromFile(device, context, file(source.layerAlbedo[i]), TextureColorSpace::SRGB);
+                if (!source.layerNormal[i].empty()) material.terrainNormal[i] = Texture::LoadFromFile(device, context, file(source.layerNormal[i]), TextureColorSpace::Linear);
+                material.terrainRepeats[i] = source.terrainSize[0] / source.layerMeters[i]; material.terrainRoughness[i] = source.layerRoughness[i];
+            }
+            if (!material.terrainLayers) { material.terrain = false; return; }
+            ImageData splat{ 1, 1, { 255, 0, 0, 0 } };
+            if (!source.splatTexture.empty()) { splat = ImageData::Load(file(source.splatTexture)); material.terrainSplat = Texture::LoadFromFile(device, context, file(source.splatTexture), TextureColorSpace::Linear); }
+            const std::uint32_t width = std::min(splat.width, 1024u), height = std::min(splat.height, 1024u);
+            std::vector<std::uint8_t> macro(size_t(width) * height * 4, 255);
+            for (std::uint32_t y = 0; y < height; ++y) for (std::uint32_t x = 0; x < width; ++x)
+            {
+                const auto* w = &splat.pixels[(size_t(y * splat.height / height) * splat.width + x * splat.width / width) * 4];
+                float weights[4]{}, total = 0;
+                for (unsigned i = 0; i < material.terrainLayers; ++i) total += weights[i] = w[i] / 255.f;
+                if (total < 1e-4f) { weights[0] = 1; total = 1; }
+                for (int c = 0; c < 3; ++c) { float value = 0; for (unsigned i = 0; i < material.terrainLayers; ++i) value += weights[i] * means[i][c]; macro[(size_t(y) * width + x) * 4 + c] = Srgb(value / total); }
+            }
+            material.albedoTexture = std::make_shared<Texture>(device, context, width, height, macro, TextureColorSpace::SRGB);
+            material.normalTexture = material.roughnessTexture = material.metallicTexture = material.emissiveTexture = material.occlusionTexture = {};
+        }
+    }
+
     Scene ModelLoader::Load(const D3D12Device& device, D3D12CommandContext& context,
         const std::filesystem::path& path, TextureStreamer* streamer)
     {
@@ -99,6 +140,7 @@ namespace e999
                 sourceRequest(source.normalTexture, TextureColorSpace::Linear), sourceRequest(source.roughnessTexture, TextureColorSpace::Linear),
                 sourceRequest(source.metallicTexture, TextureColorSpace::Linear), sourceRequest(source.emissiveTexture, TextureColorSpace::SRGB),
                 sourceRequest(source.occlusionTexture, TextureColorSpace::Linear) };
+            if (source.terrain) LoadTerrainMaterial(device, context, directory, source, material);
             materials.push_back(std::move(material));
         }
         Scene scene;

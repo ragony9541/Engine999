@@ -16,7 +16,7 @@ PtSuffixEvaluation PtEvaluateSuffix(PtRecordedPath path,RTXDI_PTReservoir reserv
   if(environment){direction=normalize(asfloat(path.light.yzw));RayDesc ray;ray.Origin=OffsetRayOrigin(surface.position,surface.geometry.xyz);ray.Direction=direction;ray.TMin=.00001;ray.TMax=300;if(RAB_IsSurfaceValid(RAB_TraceSurfaceFrame(ray,1,previous).surface))return result;}
   else {uint4 next=path.vertices[vertexIndex+1];if(next.x==0)return result;float3 nextPosition=PtRecordedPosition(next,previous),delta=nextPosition-surface.position;float distanceSquared=dot(delta,delta);if(distanceSquared<1e-10)return result;direction=delta*rsqrt(distanceSquared);RAB_Surface nextSurface=PtRecordedSurface(next,surface.position,previous);if(!RAB_IsSurfaceValid(nextSurface))return result;geometryMeasure=abs(dot(nextSurface.geometry.xyz,-direction))*PtRecordedArea(next,previous)/distanceSquared;}
   float pdf;float3 brdf=EvaluateBrdf(surface.normal,surface.view,direction,surface.color,surface.roughness,surface.metallic,pdf);if(pdf<=1e-12||geometryMeasure<=1e-20)return result;throughput*=brdf*max(dot(surface.normal,direction),0)/pdf;result.logMeasure+=log2(pdf*geometryMeasure);if(vertexIndex==first)result.rcPdf=pdf;previousPdf=pdf;
-  if(environment){float mis=reservoir.pathLength>2?1:PowerHeuristic(pdf,SkyPdf(direction));result.radiance=throughput*Sky(direction)*mis;result.valid=all(isfinite(result.radiance));return result;}
+  if(environment){float mis=reservoir.pathLength>2?1:PowerHeuristic(pdf,SkyPdf(direction));result.radiance=throughput*(Sky(direction)*mis+SunMiss(direction,pdf,reservoir.pathLength>2));result.valid=all(isfinite(result.radiance));return result;}
   from=surface.position;
  }
  return result;

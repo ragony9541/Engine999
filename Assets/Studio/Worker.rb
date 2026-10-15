@@ -47,8 +47,8 @@ class StudioGraphicsGroup
   end
 end
 class StudioGraphics
-  KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure renderer width height bloom_strength exposure fog_density fog_start environment sun rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_skin_mean_free_path rt_skin_anisotropy rt_skin_steps rt_texture_filter rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_omm_level rt_ser rt_nrc rt_nrc_bounds rt_nrc_threshold rt_nrc_iterations rt_nrc_learning_rate rt_sharc rt_sharc_scale rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_focus_distance rt_lens_radius rt_motion_blur rt_shutter_fraction rt_advanced_glass rt_glass_dispersion rt_advanced_volume rt_volume_height_falloff rt_volume_noise rt_volume_anisotropy rt_volume_bounces rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise rt_bounces dlss_quality dlss_model frame_multiplier half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug ao_samples ssr_steps normal_strength preserve_aspect rt_accumulation rt_exposure rt_auto_exposure rt_auto_exposure_speed rt_color_grading rt_saturation rt_contrast rt_temperature]
-  BOOLEAN_KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_ser rt_nrc rt_sharc rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_motion_blur rt_advanced_glass rt_advanced_volume rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug preserve_aspect rt_accumulation rt_auto_exposure rt_color_grading].freeze
+  KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure renderer width height bloom_strength exposure fog_density fog_start environment sun rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_skin_mean_free_path rt_skin_anisotropy rt_skin_steps rt_texture_filter rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_omm_level rt_ser rt_nrc rt_nrc_bounds rt_nrc_threshold rt_nrc_iterations rt_nrc_learning_rate rt_sharc rt_sharc_scale rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_focus_distance rt_lens_radius rt_motion_blur rt_shutter_fraction rt_advanced_glass rt_glass_dispersion rt_advanced_volume rt_volume_height_falloff rt_volume_noise rt_volume_anisotropy rt_volume_bounces rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise rt_bounces dlss_quality dlss_model frame_multiplier half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug ao_samples ssr_steps normal_strength preserve_aspect rt_accumulation rt_exposure rt_auto_exposure rt_auto_exposure_speed rt_color_grading rt_saturation rt_contrast rt_temperature rt_sky rt_time_of_day rt_sun_azimuth rt_latitude rt_sun_intensity rt_sky_haze rt_sun_size]
+  BOOLEAN_KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_ser rt_nrc rt_sharc rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_motion_blur rt_advanced_glass rt_advanced_volume rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug preserve_aspect rt_accumulation rt_auto_exposure rt_color_grading rt_sky].freeze
   RASTER=%i[ssao gtao ssr bloom taa fog dynamic_probe auto_exposure half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight ao_debug motion_debug cascade_debug ao_samples ssr_steps bloom_strength exposure fog_density fog_start environment sun normal_strength].to_h { |k| [k,k] }.freeze
   RT=KEYS.select { |k| k.to_s.start_with?('rt_') }.to_h { |k| [k.to_s.delete_prefix('rt_').to_sym,k] }.merge(%i[bloom bloom_strength fog fog_density fog_start wind dlss_quality dlss_model frame_multiplier].to_h { |k| [k,k] }).merge(dlss: :dlss_quality, frame_generation: :frame_multiplier, texture_filtering: :rt_texture_filter, transformer_model: :dlss_model).freeze
   def initialize; @changes={}; @profiles={raster:{},rt:{}}; @renderer=:raster; @profile_dirty=false; end
@@ -216,6 +216,27 @@ class StudioGamepad
   def down?(button);@buttons&bit(button)!=0;end
   def pressed?(button);mask=bit(button);@buttons&mask!=0&&@previous&mask==0;end
 end
+# UDP networking (Docs/GameSystems.md): one host and up to 32 clients; the host relays.
+#   net.host(7777, max_peers: 8)          net.connect('192.168.0.10', 7777)
+#   net.send_message(peer, 'text', reliable: true)   net.broadcast('text', reliable: false)
+#   net.poll.each { |kind, peer, data| ... }  # kind :connected / :disconnected / :message / :error
+# Messages are strings up to 1200 bytes (binary safe). The host is peer 0; clients get 1, 2, ...
+class StudioNet
+  attr_reader :commands, :mode, :id, :port, :peers
+  def initialize;@commands=[];@events=[];@mode=:none;@id=nil;@port=0;@peers=[];end
+  def host(port=7777,max_peers:8,bind:'0.0.0.0');check_port(port,true);raise 'max_peers must be 1..32' unless max_peers.is_a?(Integer)&&max_peers.between?(1,32);raise 'bind must be an IPv4 address' unless bind.is_a?(String)&&bind.match?(/\A\d{1,3}(\.\d{1,3}){3}\z/);@commands<<['NET','host',port,max_peers,bind];end
+  def connect(address,port=7777);raise 'Address must be a host name or IPv4 address' unless address.is_a?(String)&&address.size.between?(1,253)&&!address.match?(/[\s]/);check_port(port,false);@commands<<['NET','connect',address,port];end
+  def send_message(peer,data,reliable:true);target=peer==:all ? 'all' : Integer(peer);raise 'Network peer must be :all or 0..4294967294' if target.is_a?(Integer)&&!target.between?(0,4294967294);bytes=data.to_s.b;raise 'Network messages are limited to 1200 bytes' if bytes.bytesize>1200;@commands<<['NET','send',target,reliable ? 1 : 0,bytes.unpack1('H*')];end
+  def broadcast(data,reliable:true);send_message(:all,data,reliable:reliable);end
+  def disconnect(peer);@commands<<['NET','disconnect',Integer(peer)];end
+  def close;@commands<<['NET','close'];end
+  def host?;@mode==:host;end
+  def connected?;@mode==:host||@mode==:client;end
+  def poll;events=@events;@events=[];events;end
+  def state_assign(fields);@mode=%i[none host connecting client].fetch(Integer(fields[0]));@id=fields[1]=='' ? nil : Integer(fields[1]);@port=Integer(fields[2]);@peers=(fields[3]||'').split(',').map { |v| Integer(v) };end
+  def event(fields);kind=fields[0].to_sym;raise 'Unknown network event' unless %i[connected disconnected message error].include?(kind);data=[fields[2]||''].pack('H*');@events<<(kind==:connected||kind==:disconnected ? [kind,Integer(fields[1])] : [kind,Integer(fields[1]),data.force_encoding('UTF-8')]);end
+  private def check_port(port,allow_zero);raise 'Port must be 1..65535' unless port.is_a?(Integer)&&port.between?(allow_zero ? 0 : 1,65535);end
+end
 class StudioCamera
   attr_reader :commands, :yaw
   def initialize(entities);@entities=entities;@commands=[];@follow=nil;@orbit=nil;@yaw=0;end
@@ -225,6 +246,9 @@ class StudioCamera
   def fov=(value);raise 'Camera FOV must be 10..120' unless value.is_a?(Numeric)&&value.finite?&&value>=10&&value<=120;@commands<<['CAMERA','fov',value];end
   def removed(id);release if @follow&&@follow[0]==id;end
   def release;@follow=nil;@orbit=nil;@commands<<['CAMERA','free'];end
+  # Sequencer: hand the camera to a cutscene and give it back (free camera if none was set).
+  def suspend;state=[@follow,@orbit,@eye];@follow=nil;@orbit=nil;state;end
+  def resume(state);@follow,@orbit,@eye=state||[nil,nil,nil];@commands<<['CAMERA','free'] unless @follow;end
   def orbit(id,input:,distance:5,height:0.6,sensitivity:0.003,smoothing:12)
     raise 'Invalid orbit camera settings' unless [[distance,0.5,30],[height,-5,10],[sensitivity,0.0001,0.05],[smoothing,0.1,100]].all? { |v,lo,hi| v.is_a?(Numeric)&&v.finite?&&v.between?(lo,hi) }
     follow(id);@orbit={input:input,distance:distance,height:height,sensitivity:sensitivity,smoothing:smoothing,pitch:0.2};@eye=nil
@@ -370,15 +394,15 @@ class StudioMotionMachine
   def update;@transitions.each { |from,to,condition| if from==@state&&condition.call;change(to);break;end };end
 end
 class StudioBehaviour
-  attr_reader :entity, :graphics, :physics, :input, :camera, :scene, :debug, :state, :audio, :ui, :animation, :skeletal, :gameplay
-  def initialize(entity,graphics=nil,physics=nil,input=nil,camera=nil,scene=nil,debug=nil,state=nil,audio=nil,ui=nil,animation=nil,skeletal=nil,gameplay=nil); @gameplay=gameplay;@entity=entity; @graphics=graphics; @physics=physics;@input=input;@camera=camera;@scene=scene;@debug=debug;@state=state;@audio=audio;@ui=ui;@animation=animation;@skeletal=skeletal; end
+  attr_reader :entity, :graphics, :physics, :input, :camera, :scene, :debug, :state, :audio, :ui, :animation, :skeletal, :gameplay, :net, :sequencer
+  def initialize(entity,graphics=nil,physics=nil,input=nil,camera=nil,scene=nil,debug=nil,state=nil,audio=nil,ui=nil,animation=nil,skeletal=nil,gameplay=nil,net=nil,sequencer=nil); @net=net;@sequencer=sequencer;@gameplay=gameplay;@entity=entity; @graphics=graphics; @physics=physics;@input=input;@camera=camera;@scene=scene;@debug=debug;@state=state;@audio=audio;@ui=ui;@animation=animation;@skeletal=skeletal; end
   def character(speed: 4,jump: 5,radius:0.35,height:1.8,step:0.3,slope:50);physics.body(entity.id,type: :dynamic,mass:80,friction:0,restitution:0) if entity;physics.capsule(entity.id,radius:radius,height:height,step:step,slope:slope) if entity;raise 'Character script needs an entity' unless entity;StudioCharacter.new(entity.id,physics,input,speed: speed,jump: jump);end
   def configure_graphics; end
   def start; end
   def update(dt); end
   def on_collision(*ids); end
 end
-entities={}; behaviours={}; logs=[]; graphics=StudioGraphics.new; config=nil; physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio)
+entities={}; behaviours={}; logs=[]; graphics=StudioGraphics.new; config=nil; physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input)
 $stdout=StudioOutput.new(logs)
 escape=->(value){value.to_s.gsub(/[\\\t\n\r]/) { |c| {"\\"=>"\\\\", "\t"=>"\\t", "\n"=>"\\n", "\r"=>""}[c] }}
 while (line=STDIN.gets)
@@ -386,7 +410,7 @@ while (line=STDIN.gets)
   begin
     case command
     when 'RESET'
-      entities={};behaviours={};logs.clear;graphics=StudioGraphics.new;config=nil;physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio)
+      entities={};behaviours={};logs.clear;graphics=StudioGraphics.new;config=nil;physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input)
     when 'SERVICES'
       state=StudioState.new(fields[0],fields[1]);state.load;gameplay=StudioGameplay.new(entities,physics,input,scene,state,ui,skeletal)
     when 'STATE_RESTORE'
@@ -415,6 +439,10 @@ while (line=STDIN.gets)
       input.assign(fields)
     when 'GAMEPAD'
       input.gamepad_assign(fields)
+    when 'NET_STATE'
+      net.state_assign(fields)
+    when 'NET_EVENT'
+      net.event(fields)
     when 'ENTITY'
       id=fields.shift.to_i; values=fields.map { |v| Float(v) }
       if entities[id]; entities[id].assign(values); else entities[id]=StudioEntity.new(id,values); end
@@ -422,11 +450,12 @@ while (line=STDIN.gets)
       PreviewGraphics.load(fields[0],graphics)
       graphics.preview_scope=fields[1]=='2' ? :rt : fields[1]=='1' ? :raster : nil
     when 'CONFIG'
-      path=fields[0]; config=StudioBehaviour.new(nil,graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay)
+      path=fields[0]; config=StudioBehaviour.new(nil,graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay,net,sequencer)
+      ui.root=File.dirname(File.dirname(File.expand_path(path)))
       config.instance_eval(File.read(path,encoding:'BOM|UTF-8'),path,1); config.configure_graphics; config.start
     when 'SCRIPT' 
       id=fields[0].to_i; path=fields[1]
-      behaviour=StudioBehaviour.new(entities.fetch(id),graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay)
+      behaviour=StudioBehaviour.new(entities.fetch(id),graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay,net,sequencer)
       behaviour.instance_eval(File.read(path,encoding:'UTF-8'),path,1)
       behaviour.start
       behaviours[id]=behaviour
@@ -434,19 +463,21 @@ while (line=STDIN.gets)
       a=Integer(fields[0]); b=Integer(fields[1]); config&.on_collision(a,b); behaviours[a]&.on_collision(b); behaviours[b]&.on_collision(a)
     when 'TICK'
       dt=Float(fields[0]);gameplay&.update(dt); config&.update(dt); behaviours.each_value { |b| b.update(dt) }
-      animation.update(dt);skeletal.update(dt);camera.update(dt);camera.commands.each { |command| protocol.puts(command.join("\t")) };camera.commands.clear
+      sequencer.update(dt);animation.update(dt);skeletal.update(dt);camera.update(dt);camera.commands.each { |command| protocol.puts(command.join("\t")) };camera.commands.clear
       entities.each_value { |e| next unless e.changed?; protocol.puts(['ENTITY',e.id,*e.validate].join("\t")); e.mark_sent }
       unless logs.empty?; protocol.puts("LOG\t#{escape.call(logs.join)}"); end; logs.clear
       graphics.drain.each { |key,value| protocol.puts(['GRAPHICS',key,value].join("\t")) }
       physics.commands.each { |command| protocol.puts(command.join("\t")) }; physics.commands.clear
       input.commands.each { |command| protocol.puts(command.join("\t")) }; input.commands.clear
+      net.commands.each { |command| protocol.puts(command.join("\t")) }; net.commands.clear
       scene.commands.each { |command| protocol.puts(command.join("\t")) };scene.commands.clear
       debug.values.each { |name,value| protocol.puts("WATCH\t#{escape.call(name)}\t#{escape.call(value)}") }
       skeletal.commands.each { |command| protocol.puts(command.join("\t")) };skeletal.commands.clear
       audio.commands.each { |command| protocol.puts(command.join("\t")) };audio.commands.clear
       if state&&(json=state.packet);protocol.puts("STATE_DATA\t#{json}");end
       protocol.puts('UI_BEGIN')
-      ui.nodes.each_with_index { |(id,node),order| kind,text,rect,color,value,visible=node;protocol.puts(['UI',id,kind,order,*rect,*color,value,visible ? 1 : 0,escape.call(text)].join("\t")) }
+      if (fonts=ui.font_update);protocol.puts(['UI_FONTS',*fonts].join("\t"));end
+      ui.nodes.each_with_index { |(id,node),order| kind,text,rect,color,value,visible,style=node;style||={text_color:[0.96,0.96,0.97,1],size:0,align:0,font:'',image:''};protocol.puts(['UI',id,kind,order,*rect,*color,value,visible ? 1 : 0,*style[:text_color],style[:size],style[:align],style[:font].empty? ? '-' : style[:font],style[:image].empty? ? '-' : style[:image],escape.call(text)].join("\t")) }
       protocol.puts('UI_END');ui.end_frame
       protocol.puts('DONE');protocol.flush
     when 'EXIT' 

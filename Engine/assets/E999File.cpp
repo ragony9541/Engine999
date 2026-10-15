@@ -1,4 +1,5 @@
 #include "E999File.h"
+#include "Terrain.h"
 
 #include <cmath>
 #include <cstring>
@@ -125,6 +126,8 @@ namespace e999
             Finite(material.emissive); for (float v : material.emissive) Unit(v);
             Require(std::isfinite(material.emissiveStrength) && material.emissiveStrength >= 0 && material.emissiveStrength <= 1000, "emissive strength outside 0..1000");
             Unit(material.occlusionStrength); TexturePath(material.emissiveTexture); TexturePath(material.occlusionTexture);
+            for (auto* path : material.TexturePaths()) TexturePath(*path);
+            for (unsigned i = 0; i < 4; ++i) Require(std::isfinite(material.layerMeters[i]) && material.layerMeters[i] > 0, "invalid terrain layer tiling"), Unit(material.layerRoughness[i]);
         }
         for (const auto& object : asset.objects)
         {
@@ -138,6 +141,7 @@ namespace e999
     void E999File::Save(const std::filesystem::path& path, const ModelAsset& asset)
     {
         Validate(asset);
+        for (const auto& m : asset.materials) Require(!m.terrain, "terrain materials are generated from .e999terrain and cannot be saved");
         Writer w;
         w.U32(0x39393945); w.U32(Version); w.U32(0); w.U32(0);
         w.U32(static_cast<std::uint32_t>(asset.meshes.size()));
@@ -180,6 +184,7 @@ namespace e999
 
     ModelAsset E999File::Load(const std::filesystem::path& path)
     {
+        if (IsTerrainFile(path)) return TerrainModel(*LoadTerrain(path));
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         Require(static_cast<bool>(file), "cannot open input file");
         const auto size = file.tellg();

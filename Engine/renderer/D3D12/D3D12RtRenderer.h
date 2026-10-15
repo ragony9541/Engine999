@@ -2,6 +2,7 @@
 #include <stdexcept>
 #include <cmath>
 #include "D3D12RaytracingScene.h"
+#include "Engine/renderer/scene/Atmosphere.h"
 #include <DirectXMath.h>
 #include <array>
 #include <chrono>
@@ -56,6 +57,11 @@ public:
     // temperature -1 (cool) .. 1 (warm), applied in the tone pass.
     void SetAutoExposure(bool enabled,float speed);
     void SetColorGrading(bool enabled,float saturation,float contrast,float temperature);
+    // Physical sky + sun (B-6). Disabled keeps the original gradient sky. Changing the time of
+    // day recomputes the sky LUT on the CPU (about 1 ms) and restarts accumulation only.
+    void SetAtmosphere(const AtmosphereSettings& settings);
+    const AtmosphereState& Atmosphere()const{return m_Atmosphere;}
+    UINT64 AtmosphereUpdates()const{return m_AtmosphereUpdates;}
     UINT64 ExposureDispatches()const{return m_ExposureDispatches;}
     void AdvanceWind(float seconds);
     void SetWindEnabled(bool enabled){if(m_WindEnabled!=enabled){m_WindEnabled=enabled;m_HasHistory=false;}}
@@ -104,7 +110,9 @@ public:
     UINT64 GiMotionSpatialDispatchCount()const{return m_GiSpatialDispatches;}
     void SetPathOptions(bool diffuseGi,unsigned bounces,bool denoise=true);
     void SetDlssOptions(const D3D12Device&,D3D12CommandContext&,unsigned quality,unsigned model,unsigned multiplier,bool reconstruction=false);
-    void TagGeneration(ID3D12GraphicsCommandList*,ID3D12Resource*,bool preserveAspect);
+    // hudless / ui: pre-UI copy and UI layer from a frame overlay (game UI), when present.
+    void TagGeneration(ID3D12GraphicsCommandList*,ID3D12Resource*,bool preserveAspect,ID3D12Resource* hudless=nullptr,ID3D12Resource* ui=nullptr);
+    bool FrameGenerationRequested()const{return m_Dlss&&m_Multiplier>1;}
     D3D12Dlss* Dlss()const{return m_Dlss;}UINT InputWidth()const{return m_InputWidth;}UINT InputHeight()const{return m_InputHeight;}unsigned DlssQuality()const{return m_ActiveQuality;}
 private:
     Microsoft::WRL::ComPtr<ID3D12Resource> m_PtMotionPaths,m_PtRcPrevious;
@@ -161,6 +169,7 @@ private:
     // use are copied (A-6). Static large scenes no longer re-upload every object each frame.
     std::array<void*,2> m_ObjectMapped{};std::array<std::vector<UINT>,2> m_ObjectDirty;std::array<std::vector<unsigned char>,2> m_ObjectDirtyFlag;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_Frames,m_Times;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_SkyLut;Microsoft::WRL::ComPtr<ID3D12Resource> m_SkyTexture;D3D12_RESOURCE_STATES m_SkyTextureState=D3D12_RESOURCE_STATE_COMMON;UINT64 m_SkyTextureVersion=0;AtmosphereSettings m_AtmosphereSettings;AtmosphereState m_Atmosphere;UINT64 m_AtmosphereUpdates=0;
     // Per frame slot: up to RT_MAX_LIGHTS current / previous local lights (root SRVs 24/25).
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_LightBuffers,m_PreviousLightBuffers;
     std::array<bool,2> m_Pending{};

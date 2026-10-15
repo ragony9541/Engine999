@@ -10,7 +10,10 @@ namespace e999 {
 struct GameUiNode {
  unsigned order=0;std::string kind,text;std::array<float,4> rect{0,0,100,30};
  std::array<float,4> color{.08f,.08f,.1f,1};float value=0;bool visible=true;
- bool operator==(const GameUiNode& o)const{return order==o.order&&kind==o.kind&&text==o.text&&rect==o.rect&&color==o.color&&value==o.value&&visible==o.visible;}
+ // B-8/B-10: text colour, size (0 = 45% of the rect height), alignment 0 left / 1 centre /
+ // 2 right, font family (system or a loaded font file) and image path (kind "image").
+ std::array<float,4> textColor{.96f,.96f,.97f,1};float fontSize=0;unsigned align=0;std::string font,image;
+ bool operator==(const GameUiNode& o)const{return order==o.order&&kind==o.kind&&text==o.text&&rect==o.rect&&color==o.color&&value==o.value&&visible==o.visible&&textColor==o.textColor&&fontSize==o.fontSize&&align==o.align&&font==o.font&&image==o.image;}
 };
 struct AudioCommand {std::string kind,path;std::uint64_t id=0;float volume=1,pitch=1;bool loop=false,spatial=false;std::array<float,3> position{};};
 struct AudioMeter {float amplitude=0;double seconds=0;};

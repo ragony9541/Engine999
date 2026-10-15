@@ -58,12 +58,17 @@ add_library(EngineRuntime STATIC
     Engine/assets/Skeleton.cpp
     Engine/gameplay/GameServices.h
     Engine/gameplay/GameAudio.cpp
-    Engine/gameplay/GameUi.h
-    Engine/gameplay/GameUi.cpp
+    Engine/gameplay/GameNetwork.h
+    Engine/gameplay/GameNetwork.cpp
+    Engine/gameplay/GameUiRenderer.h
+    Engine/gameplay/GameUiRenderer.cpp
+    Engine/renderer/D3D12/D3D12FrameOverlay.h
     Engine/assets/HairCurves.cpp
     Engine/assets/HairCurves.h
     Engine/assets/E999File.cpp
     Engine/assets/E999File.h
+    Engine/assets/Terrain.h
+    Engine/assets/Terrain.cpp
     Engine/assets/ModelLoader.h
     Engine/assets/ModelLoader.cpp
     Engine/core/Application.cpp
@@ -153,6 +158,8 @@ add_library(EngineRuntime STATIC
     Engine/renderer/scene/GalleryScene.cpp
     Engine/renderer/scene/GalleryScene.h
     Engine/renderer/scene/Camera.cpp
+    Engine/renderer/scene/Atmosphere.h
+    Engine/renderer/scene/Atmosphere.cpp
     Engine/renderer/scene/Camera.h
     Engine/renderer/scene/Visibility.h
 )
@@ -160,7 +167,7 @@ add_library(EngineRuntime STATIC
 add_executable(Engine Engine/core/Engine.cpp)
 target_link_libraries(EngineRuntime PUBLIC xaudio2 user32 gdi32 d3d12 dxgi d3dcompiler windowscodecs ole32 dbghelp)
 target_link_libraries(EngineRuntime PRIVATE DirectXTex d3d11)
-target_link_libraries(EngineRuntime PUBLIC xinput mfplat mfreadwrite mfuuid)
+target_link_libraries(EngineRuntime PUBLIC xinput mfplat mfreadwrite mfuuid ws2_32 d3d11 d2d1 dwrite)
 target_link_libraries(EngineRuntime PUBLIC PhysX PhysXCommon PhysXFoundation PhysXExtensions PhysXCooking PhysXPvdSDK)
 target_include_directories(EngineRuntime SYSTEM PRIVATE "${E999_PHYSX_ROOT}/include")
 target_include_directories(EngineRuntime SYSTEM PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
@@ -432,7 +439,8 @@ if(BUILD_TESTING AND E999_BUILD_GPU_TESTS)
     endif()
 endif()
 if(BUILD_TESTING)
-    add_executable(E999FileTests Tests/E999FileTests.cpp Engine/assets/E999File.cpp)
+    add_executable(E999FileTests Tests/E999FileTests.cpp Engine/assets/E999File.cpp Engine/assets/Terrain.cpp)
+    target_link_libraries(E999FileTests PRIVATE windowscodecs ole32)
     target_include_directories(E999FileTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_features(E999FileTests PRIVATE cxx_std_17)
     set_target_properties(E999FileTests PROPERTIES CXX_EXTENSIONS OFF)
@@ -448,7 +456,8 @@ endif()
 
 
 add_executable(CreateE999Sample EXCLUDE_FROM_ALL Tools/CreateE999Sample.cpp
-    Engine/assets/E999File.cpp Engine/renderer/resources/CubeMesh.cpp)
+    Engine/assets/E999File.cpp Engine/assets/Terrain.cpp Engine/renderer/resources/CubeMesh.cpp)
+target_link_libraries(CreateE999Sample PRIVATE windowscodecs ole32)
 target_include_directories(CreateE999Sample PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(CreateE999Sample PRIVATE cxx_std_17)
 if(MSVC)
@@ -467,7 +476,7 @@ add_dependencies(Engine E999SampleAsset)
 add_library(cgltf STATIC ThirdParty/cgltf/cgltf.cpp)
 target_include_directories(cgltf SYSTEM PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/cgltf")
 set_property(SOURCE ThirdParty/cgltf/cgltf.cpp APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/cgltf/cgltf.h")
-add_library(E999Conversion STATIC Tools/E999Converter/Converter.cpp Tools/E999Converter/ImageCodec.cpp Engine/assets/E999File.cpp)
+add_library(E999Conversion STATIC Tools/E999Converter/Converter.cpp Tools/E999Converter/ImageCodec.cpp Engine/assets/E999File.cpp Engine/assets/Terrain.cpp)
 target_include_directories(E999Conversion PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(E999Conversion PUBLIC cxx_std_17)
 target_compile_definitions(E999Conversion PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -906,6 +915,14 @@ if(BUILD_TESTING)
  endif()
  add_test(NAME RubyProtocolScaleTests COMMAND RubyProtocolScaleTests)
  set_tests_properties(RubyProtocolScaleTests PROPERTIES TIMEOUT 180)
+ add_executable(NetworkTests Tests/NetworkTests.cpp)
+ target_link_libraries(NetworkTests PRIVATE EngineRuntime)
+ add_dependencies(NetworkTests StudioAssets)
+ if(TARGET RubyRuntime)
+  add_dependencies(NetworkTests RubyRuntime)
+ endif()
+ add_test(NAME NetworkTests COMMAND NetworkTests)
+ set_tests_properties(NetworkTests PROPERTIES TIMEOUT 300 LABELS gameplay)
  if(E999_RUBY)
   add_test(NAME GameplayRubyTests COMMAND "${E999_RUBY}" "${CMAKE_CURRENT_SOURCE_DIR}/Tests/GameplayRubyTests.rb")
  endif()
@@ -1254,6 +1271,20 @@ target_link_libraries(RtMaterialMapsTests PRIVATE EngineRuntime d3dcompiler)
 add_dependencies(RtMaterialMapsTests DxrShaders)
 add_test(NAME RtMaterialMapsTests COMMAND RtMaterialMapsTests)
 set_tests_properties(RtMaterialMapsTests PROPERTIES TIMEOUT 3600 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+add_executable(GameUiTests Tests/GameUiTests.cpp)
+target_link_libraries(GameUiTests PRIVATE EngineRuntime)
+add_test(NAME GameUiTests COMMAND GameUiTests)
+set_tests_properties(GameUiTests PROPERTIES TIMEOUT 300 LABELS gpu RUN_SERIAL TRUE)
+add_executable(RtAtmosphereTests Tests/RtAtmosphereTests.cpp)
+target_link_libraries(RtAtmosphereTests PRIVATE EngineRuntime d3dcompiler)
+add_dependencies(RtAtmosphereTests DxrShaders)
+add_test(NAME RtAtmosphereTests COMMAND RtAtmosphereTests)
+set_tests_properties(RtAtmosphereTests PROPERTIES TIMEOUT 3600 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+add_executable(TerrainTests Tests/TerrainTests.cpp)
+target_link_libraries(TerrainTests PRIVATE EngineRuntime d3dcompiler)
+add_dependencies(TerrainTests DxrShaders PhysXGpuRuntime)
+add_test(NAME TerrainTests COMMAND TerrainTests)
+set_tests_properties(TerrainTests PROPERTIES TIMEOUT 3600 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
 add_executable(RtPostTests Tests/RtPostTests.cpp)
 target_link_libraries(RtPostTests PRIVATE EngineRuntime d3dcompiler)
 add_dependencies(RtPostTests DxrShaders)

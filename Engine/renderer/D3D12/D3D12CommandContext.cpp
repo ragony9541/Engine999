@@ -7,6 +7,7 @@
 #include "D3D12Pipeline.h"
 #include "D3D12RtRenderer.h"
 #include "D3D12DisplayScaler.h"
+#include "D3D12FrameOverlay.h"
 
 #include <stdexcept>
 #include <limits>
@@ -32,7 +33,8 @@ namespace e999
         if(FAILED(frame.allocator->Reset()) || FAILED(m_CommandList->Reset(frame.allocator.Get(),nullptr))) throw std::runtime_error("RT frame reset failed.");
         if(renderer.Dlss())renderer.Dlss()->SimulationEnd();renderer.Record(m_CommandList.Get(),back,scene,vp,eye,m_NextFrame);
         if(display) display->Record(m_CommandList.Get(),displayBack,display->preserveAspect);
-        renderer.TagGeneration(m_CommandList.Get(),display?displayBack:back,display?display->preserveAspect:true);
+        const bool overlay=m_Overlay&&m_Overlay->Visible();if(overlay)m_Overlay->Record(m_CommandList.Get(),display?displayBack:back,renderer.FrameGenerationRequested());
+        renderer.TagGeneration(m_CommandList.Get(),display?displayBack:back,display?display->preserveAspect:true,overlay?m_Overlay->Hudless():nullptr,overlay?m_Overlay->Layer():nullptr);
         if(FAILED(m_CommandList->Close())) throw std::runtime_error("RT frame close failed.");
         if(renderer.Dlss())renderer.Dlss()->Submit(false);ID3D12CommandList* lists[]={m_CommandList.Get()}; m_CommandQueue->ExecuteCommandLists(1,lists);if(renderer.Dlss())renderer.Dlss()->Submit(true);
         renderer.Submitted(m_CommandQueue.Get());
@@ -156,6 +158,7 @@ namespace e999
         m_CommandList->ResourceBarrier(1, &barrier);
 
         if(display) display->Record(m_CommandList.Get(),displayBack,display->preserveAspect);
+        if(m_Overlay&&m_Overlay->Visible())m_Overlay->Record(m_CommandList.Get(),display?displayBack:backBuffer,false);
         if (FAILED(m_CommandList->Close()))
         {
             throw std::runtime_error("Command list close failed.");

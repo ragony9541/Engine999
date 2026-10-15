@@ -46,15 +46,15 @@ ComPtr<ID3D12Resource> Upload(ID3D12Device* device,UINT64 bytes,bool readback=fa
     ComPtr<ID3D12Resource> resource;
     Check(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,readback?D3D12_RESOURCE_STATE_COPY_DEST:D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(&resource)),"RT buffer allocation failed."); return resource;
 }
-struct ObjectGpu { XMFLOAT4X4 normal,previousWorld,world; XMFLOAT4 color,properties,emissionGlass,uvMesh,materialOptions,optical,ntcChannels; XMUINT4 textures; XMUINT4 textures2; };
+struct ObjectGpu { XMFLOAT4X4 normal,previousWorld,world; XMFLOAT4 color,properties,emissionGlass,uvMesh,materialOptions,optical,ntcChannels; XMUINT4 textures; XMUINT4 textures2; XMUINT4 terrainNormals; XMFLOAT4 layerTiling; };
 // RtSceneLimits.h spells HLSL registers as literals; keep them on the table layout.
 static_assert(RT_INDEX_SLOT==2+RT_MAX_MESHES && RT_TEXTURE_SLOT==2+2*RT_MAX_MESHES && RT_TEXTURE_SLOT+RT_MAX_TEXTURES==2+RT_SRV_COUNT);
 static_assert(RT_EMISSIVE_SLOT==RT_SRV_COUNT+2 && RT_PREVIOUS_SLOT==RT_SRV_COUNT+6 && RT_LIGHT_SLOT==RT_LIGHT_SHADER_REGISTER);
 static_assert(Scene::MaxObjects==RT_MAX_OBJECTS && RT_NTC_WEIGHT_SLOT==RT_NTC_TEXTURES && RT_NTC_CONSTANT_SLOT==2*RT_NTC_TEXTURES);
 struct LightGpu { XMFLOAT4 positionRange,colorIntensity,directionInner,options; };
 // Lights moved to structured buffers (RT_MAX_LIGHTS); keep this layout in sync with PureRt.hlsl's Frame cbuffer.
-struct FrameGpu { XMFLOAT4X4 inverse; XMFLOAT4 eye,parameters; XMFLOAT4 counts;XMFLOAT4X4 current,previous;XMFLOAT4 jitter,previousEye,pathOptions,lightingOptions,diOptions; XMFLOAT4 giOptions,postOptions,fogOptions,cameraForward,nrdOptions,regirOptions,ptOptions,lensOptions,motionOptions,volumeOptions,glassOptions,sharcOptions,skinOptions,exposureOptions,gradeOptions; };
-static_assert(sizeof(ObjectGpu)==336 && sizeof(LightGpu)==64 && sizeof(FrameGpu)==560);
+struct FrameGpu { XMFLOAT4X4 inverse; XMFLOAT4 eye,parameters; XMFLOAT4 counts;XMFLOAT4X4 current,previous;XMFLOAT4 jitter,previousEye,pathOptions,lightingOptions,diOptions; XMFLOAT4 giOptions,postOptions,fogOptions,cameraForward,nrdOptions,regirOptions,ptOptions,lensOptions,motionOptions,volumeOptions,glassOptions,sharcOptions,skinOptions,exposureOptions,gradeOptions,sunDirection,sunIrradiance,skyOptions; };
+static_assert(sizeof(ObjectGpu)==368 && sizeof(LightGpu)==64 && sizeof(FrameGpu)==608);
 }
 D3D12RtRenderer::D3D12RtRenderer(const D3D12Device& device,bool omm,UINT ommLevel):m_Device(device.GetDevice()),m_Dlss(device.Dlss()),m_Omm(omm),m_OmmLevel(ommLevel) {
     if(ommLevel>8)throw std::invalid_argument("OMM subdivision level must be 0..8");
@@ -112,7 +112,10 @@ D3D12RtRenderer::D3D12RtRenderer(const D3D12Device& device,bool omm,UINT ommLeve
     Check(m_Device->CreateQueryHeap(&queries,IID_PPV_ARGS(&m_Queries)),"RT timestamps failed.");
     Check(device.GetCommandQueue()->GetTimestampFrequency(&m_Frequency),"RT frequency failed.");
     std::array<XMFLOAT2,256> offsets;for(unsigned i=0;i<offsets.size();++i){float radius=std::sqrt((i+.5f)/offsets.size()),angle=i*2.39996323f;offsets[i]={radius*std::cos(angle),radius*std::sin(angle)};}m_DiNeighbors=Upload(m_Device.Get(),sizeof(offsets));void* neighborData=nullptr;D3D12_RANGE neighborRead{0,0};Check(m_DiNeighbors->Map(0,&neighborRead,&neighborData),"RTXDI neighbor upload failed");std::memcpy(neighborData,offsets.data(),sizeof(offsets));m_DiNeighbors->Unmap(0,nullptr);
-    for(UINT i=0;i<2;++i) { m_Frames[i]=Upload(m_Device.Get(),(sizeof(FrameGpu)+255)&~size_t(255)); m_Times[i]=Upload(m_Device.Get(),16,true); m_LightBuffers[i]=Upload(m_Device.Get(),RT_MAX_LIGHTS*sizeof(LightGpu)); m_PreviousLightBuffers[i]=Upload(m_Device.Get(),RT_MAX_LIGHTS*sizeof(LightGpu)); }
+    for(UINT i=0;i<2;++i) { m_Frames[i]=Upload(m_Device.Get(),(sizeof(FrameGpu)+255)&~size_t(255)); m_Times[i]=Upload(m_Device.Get(),16,true); m_LightBuffers[i]=Upload(m_Device.Get(),RT_MAX_LIGHTS*sizeof(LightGpu)); m_PreviousLightBuffers[i]=Upload(m_Device.Get(),RT_MAX_LIGHTS*sizeof(LightGpu)); m_SkyLut[i]=Upload(m_Device.Get(),AtmosphereState::LutWidth*AtmosphereState::LutHeight*sizeof(XMFLOAT4)); }
+    {D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;desc.Width=AtmosphereState::LutWidth;desc.Height=AtmosphereState::LutHeight;desc.DepthOrArraySize=desc.MipLevels=1;desc.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;desc.SampleDesc.Count=1;
+     Check(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&m_SkyTexture)),"RT sky LUT texture allocation failed");}
+    m_Atmosphere=ComputeAtmosphere(m_AtmosphereSettings);
     // Warm the driver's shader cache for optional paths (PT, NRC, SHaRC, NTC) on a low-priority
     // thread. The PSOs are discarded: the first synchronous enable then hits the driver cache
     // instead of a cold compile. Only device/root references are captured, so the renderer may
@@ -212,6 +215,7 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
     for(UINT i=0;i<RT_MAX_MESHES;++i) { view.Format=DXGI_FORMAT_R32_TYPELESS; view.Buffer.Flags=D3D12_BUFFER_SRV_FLAG_RAW; view.Buffer.NumElements=1; m_Device->CreateShaderResourceView(nullptr,&view,descriptor(i)); view.Format=DXGI_FORMAT_R32_UINT; view.Buffer.Flags=D3D12_BUFFER_SRV_FLAG_NONE; m_Device->CreateShaderResourceView(nullptr,&view,descriptor(RT_MAX_MESHES+i)); }
     D3D12_SHADER_RESOURCE_VIEW_DESC texture{}; texture.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; texture.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D; texture.Format=DXGI_FORMAT_R8G8B8A8_UNORM; texture.Texture2D.MipLevels=1;
     for(UINT i=0;i<RT_MAX_TEXTURES;++i) m_Device->CreateShaderResourceView(nullptr,&texture,descriptor(2*RT_MAX_MESHES+i));
+    {D3D12_SHADER_RESOURCE_VIEW_DESC sky=texture;sky.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;sky.Texture2D.MipLevels=1;m_Device->CreateShaderResourceView(m_SkyTexture.Get(),&sky,descriptor(2*RT_MAX_MESHES+RT_SKY_TEXTURE));}
     std::unordered_map<const Texture*,UINT> textureSlots;
     m_NtcTextures=0;
     D3D12_SHADER_RESOURCE_VIEW_DESC ntcLatent{};ntcLatent.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;ntcLatent.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2DARRAY;ntcLatent.Format=DXGI_FORMAT_B4G4R4A4_UNORM;ntcLatent.Texture2DArray.MipLevels=1;ntcLatent.Texture2DArray.ArraySize=1;
@@ -238,13 +242,14 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
         gpu.uvMesh={material.uvScale.x,material.uvScale.y,float(found->second),float((material.albedoTexture?1:0)|(material.normalTexture?2:0)|(material.roughnessTexture?4:0)|(material.metallicTexture?8:0)|(material.characterType<<4)|(m_Acceleration.NativeCurveMesh(UINT(found->second))?512:0)|(material.emissiveTexture?4096:0)|(material.occlusionTexture?8192:0)|(object.particles?16384:0))};
         gpu.optical={std::max(material.thickness,.0001f),material.scatter,material.wetness,material.anisotropy};
         gpu.materialOptions={material.alphaMasked?1.f:0.f,material.alphaCutoff,material.normalStrength,float(object.mesh->GetIndexCount()/3)};
-        std::array<std::shared_ptr<const Texture>,6> maps{material.albedoTexture,material.normalTexture,material.roughnessTexture,material.metallicTexture,material.emissiveTexture,material.occlusionTexture};
+        // Terrain objects bind their layers below; the baked macro map is for raster only.
+        std::array<std::shared_ptr<const Texture>,6> maps{};if(!material.terrain)maps={material.albedoTexture,material.normalTexture,material.roughnessTexture,material.metallicTexture,material.emissiveTexture,material.occlusionTexture};
         // Shared textures get one table slot (and one NTC companion) no matter how many objects use them.
         UINT slots[6]{RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE};
         for(UINT map=0;map<6;++map)if(maps[map]){
             auto [entry,added]=textureSlots.emplace(maps[map].get(),UINT(textureSlots.size()));slots[map]=entry->second;
             if(!added)continue;
-            if(entry->second>=RT_MAX_TEXTURES)throw std::runtime_error("RT scene exceeds "+std::to_string(RT_MAX_TEXTURES)+" unique material textures.");
+            if(entry->second>=RT_SKY_TEXTURE)throw std::runtime_error("RT scene exceeds "+std::to_string(RT_MAX_TEXTURES)+" unique material textures.");
             maps[map]->EnableComputeRead(context);texture.Format=maps[map]->GetViewFormat();texture.Texture2D.MipLevels=maps[map]->GetMipCount();m_Device->CreateShaderResourceView(maps[map]->GetResource(),&texture,descriptor(2*RT_MAX_MESHES+entry->second));
             // NTC decodes the four PBR maps only; emissive/occlusion use their source texture.
             if(auto* compressed=map<4?maps[map]->Ntc():nullptr){
@@ -254,6 +259,14 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
             }
         }
         gpu.textures={slots[0],slots[1],slots[2],slots[3]};UINT occlusionBits;const float occlusionStrength=std::clamp(material.occlusionStrength,0.f,1.f);std::memcpy(&occlusionBits,&occlusionStrength,4);gpu.textures2={slots[4],slots[5],occlusionBits,0};
+        if(material.terrain){
+            const auto tableSlot=[&](const std::shared_ptr<const Texture>& map)->UINT{if(!map)return RT_NO_TEXTURE;auto [entry,added]=textureSlots.emplace(map.get(),UINT(textureSlots.size()));if(added){if(entry->second>=RT_SKY_TEXTURE)throw std::runtime_error("RT scene exceeds "+std::to_string(RT_MAX_TEXTURES)+" unique material textures.");map->EnableComputeRead(context);texture.Format=map->GetViewFormat();texture.Texture2D.MipLevels=map->GetMipCount();m_Device->CreateShaderResourceView(map->GetResource(),&texture,descriptor(2*RT_MAX_MESHES+entry->second));}return entry->second;};
+            // textures: splat, albedo 0..2; textures2: albedo 3, aspect bits, roughness unorm8 x4, layer count | normal mask<<4 | splat<<8.
+            UINT albedo[4],normals[4],roughness=0,info=std::min(material.terrainLayers,4u)|(material.terrainSplat?256u:0u),aspect;std::memcpy(&aspect,&material.terrainAspect,4);
+            for(UINT layer=0;layer<4;++layer){albedo[layer]=layer<material.terrainLayers?tableSlot(material.terrainAlbedo[layer]):RT_NO_TEXTURE;normals[layer]=layer<material.terrainLayers?tableSlot(material.terrainNormal[layer]):RT_NO_TEXTURE;if(normals[layer]!=RT_NO_TEXTURE)info|=16u<<layer;roughness|=UINT(std::lround(std::clamp(material.terrainRoughness[layer],0.f,1.f)*255))<<(8*layer);}
+            gpu.textures={tableSlot(material.terrainSplat),albedo[0],albedo[1],albedo[2]};gpu.textures2={albedo[3],aspect,roughness,info};gpu.terrainNormals={normals[0],normals[1],normals[2],normals[3]};
+            gpu.layerTiling={material.terrainRepeats[0],material.terrainRepeats[1],material.terrainRepeats[2],material.terrainRepeats[3]};gpu.uvMesh.w=float(32768|(material.characterType<<4));
+        }
         for(UINT map=0;map<4;++map)if(maps[map]&&maps[map]->Ntc()){
             const auto& groups=maps[map]->Ntc()->ChannelGroups();if(groups.size()!=1||groups[0].channels<(map<2?3u:1u))throw std::runtime_error("NTC material companion channel group does not match its texture role.");
             float& channel=map==0?gpu.ntcChannels.x:map==1?gpu.ntcChannels.y:map==2?gpu.ntcChannels.z:gpu.ntcChannels.w;channel=float(groups[0].firstChannel+1);
@@ -333,7 +346,7 @@ void D3D12RtRenderer::Resize(UINT width,UINT height) {
  m_NtcStatsZero=Upload(m_Device.Get(),16);void* ntcZero=nullptr;D3D12_RANGE ntcEmpty{};Check(m_NtcStatsZero->Map(0,&ntcEmpty,&ntcZero),"NTC statistics zero upload failed");std::memset(ntcZero,0,16);m_NtcStatsZero->Unmap(0,nullptr);
  m_Width=width;m_Height=height;m_HasHistory=false;m_Samples=0;
 }
-void D3D12RtRenderer::TagGeneration(ID3D12GraphicsCommandList* list,ID3D12Resource* back,bool aspect){if(m_Dlss&&m_Depth&&m_Motion)m_Dlss->TagGeneration(list,back,m_Depth.Get(),m_Motion.Get(),m_InputWidth,m_InputHeight,m_Width,m_Height,m_Multiplier,aspect);}
+void D3D12RtRenderer::TagGeneration(ID3D12GraphicsCommandList* list,ID3D12Resource* back,bool aspect,ID3D12Resource* hudless,ID3D12Resource* ui){if(m_Dlss&&m_Depth&&m_Motion)m_Dlss->TagGeneration(list,back,m_Depth.Get(),m_Motion.Get(),m_InputWidth,m_InputHeight,m_Width,m_Height,m_Multiplier,aspect,hudless,ui);}
 void D3D12RtRenderer::Complete(UINT slot) {
     if(!m_Pending[slot]) return; void* pointer=nullptr; D3D12_RANGE range{0,16};
     Check(m_Times[slot]->Map(0,&range,&pointer),"RT timestamp map failed.");
@@ -350,6 +363,10 @@ void D3D12RtRenderer::SetAutoExposure(bool enabled,float speed){if(!std::isfinit
 void D3D12RtRenderer::SetColorGrading(bool enabled,float saturation,float contrast,float temperature){
     if(!std::isfinite(saturation)||saturation<0||saturation>2||!std::isfinite(contrast)||contrast<.5f||contrast>2||!std::isfinite(temperature)||temperature<-1||temperature>1)throw std::invalid_argument("RT grading: saturation 0..2, contrast 0.5..2, temperature -1..1.");
     m_ColorGrading=enabled;m_Saturation=saturation;m_Contrast=contrast;m_Temperature=temperature;}
+void D3D12RtRenderer::SetAtmosphere(const AtmosphereSettings& settings){
+    ValidateAtmosphere(settings);if(settings==m_AtmosphereSettings)return;
+    const bool toggled=settings.enabled!=m_AtmosphereSettings.enabled;m_AtmosphereSettings=settings;m_Atmosphere=ComputeAtmosphere(settings);++m_AtmosphereUpdates;
+    m_Samples=0;if(toggled){m_HasHistory=false;m_Serial=0;}}
 void D3D12RtRenderer::SetExposureEV(float ev) { if(!std::isfinite(ev)) throw std::invalid_argument("RT exposure must be finite."); m_ExposureEV=std::clamp(ev,-5.f,5.f); }
 void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* back,const Scene& scene,const XMFLOAT4X4& vp,const XMFLOAT3& eye,UINT slot) {
     if(&scene!=m_Source || !m_Output) throw std::runtime_error("RT scene/size has not been prepared.");
@@ -364,7 +381,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     for(size_t i=begin;i<end;++i){
         const auto& source=scene.GetObjects()[i];const auto matrix=source.transform.GetMatrix();auto& object=objects[i];
         const auto& material=source.material;const XMFLOAT4 optical{std::max(material.thickness,.0001f),material.scatter,material.wetness,material.anisotropy};
-        const float flags=float((UINT(object.uvMesh.w)&(15|4096|8192|16384))|ntcFlags|(material.characterType<<4)|(m_Acceleration.NativeCurveMesh(UINT(object.uvMesh.z))?512:0));
+        const float flags=float((UINT(object.uvMesh.w)&(15|4096|8192|16384|32768))|ntcFlags|(material.characterType<<4)|(m_Acceleration.NativeCurveMesh(UINT(object.uvMesh.z))?512:0));
         const XMFLOAT4 properties{material.roughness,material.metallic,material.indexOfRefraction,material.transmission};
         const bool materialChanged=std::memcmp(&object.optical,&optical,sizeof(XMFLOAT4))||object.uvMesh.w!=flags||std::memcmp(&object.color,&material.baseColor,sizeof(XMFLOAT4))||std::memcmp(&object.properties,&properties,sizeof(XMFLOAT4));
         const bool moved=std::memcmp(&matrix,&m_PreviousTransforms[i],sizeof(matrix))!=0;
@@ -413,6 +430,13 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     {const auto now=std::chrono::steady_clock::now();const float dt=m_LastExposureTime.time_since_epoch().count()?std::clamp(std::chrono::duration<float>(now-m_LastExposureTime).count(),0.f,.25f):0.f;m_LastExposureTime=now;
      frame.exposureOptions={m_AutoExposureSpeed,dt,m_ExposureEV,m_ExposureReset?1.f:0.f};if(m_AutoExposure)m_ExposureReset=false;}
     frame.gradeOptions={m_Saturation,m_Contrast,m_Temperature,m_ColorGrading?1.f:0.f};
+    {const bool sky=m_AtmosphereSettings.enabled;const auto& a=m_Atmosphere;const bool sun=sky&&(a.sunIrradiance.x+a.sunIrradiance.y+a.sunIrradiance.z)>0;
+     frame.sunDirection={a.sunDirection.x,a.sunDirection.y,a.sunDirection.z,a.sunCosine};frame.sunIrradiance={a.sunIrradiance.x,a.sunIrradiance.y,a.sunIrradiance.z,sun?1.f:0.f};frame.skyOptions={sky?1.f:0.f,float(AtmosphereState::LutWidth),float(AtmosphereState::LutHeight),0};
+     // The LUT texture (material table slot RT_SKY_TEXTURE) is refreshed from this slot's upload copy when the sky changes.
+     if(m_SkyTextureVersion!=m_AtmosphereUpdates+1){void* lut=nullptr;D3D12_RANGE nothing{0,0};Check(m_SkyLut[slot]->Map(0,&nothing,&lut),"RT sky LUT map failed.");std::memcpy(lut,a.lut.data(),a.lut.size()*sizeof(XMFLOAT4));m_SkyLut[slot]->Unmap(0,nullptr);
+      D3D12_RESOURCE_BARRIER toCopy{};toCopy.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;toCopy.Transition={m_SkyTexture.Get(),0,m_SkyTextureState,D3D12_RESOURCE_STATE_COPY_DEST};if(m_SkyTextureState!=D3D12_RESOURCE_STATE_COPY_DEST)list->ResourceBarrier(1,&toCopy);
+      D3D12_TEXTURE_COPY_LOCATION destination{};destination.pResource=m_SkyTexture.Get();destination.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;D3D12_TEXTURE_COPY_LOCATION source{};source.pResource=m_SkyLut[slot].Get();source.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;source.PlacedFootprint.Footprint={DXGI_FORMAT_R32G32B32A32_FLOAT,AtmosphereState::LutWidth,AtmosphereState::LutHeight,1,AtmosphereState::LutWidth*16};
+      list->CopyTextureRegion(&destination,0,0,0,&source,nullptr);D3D12_RESOURCE_BARRIER toRead=toCopy;toRead.Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_DEST;toRead.Transition.StateAfter=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;list->ResourceBarrier(1,&toRead);m_SkyTextureState=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;m_SkyTextureVersion=m_AtmosphereUpdates+1;}}
     frame.giOptions={m_ReStirGi&&!m_ReStirPt&&m_DiffuseGi&&m_Bounces>1?1.f:0.f,objectsChanged?1.f:0.f,m_GiMotionSpatial&&(objectsChanged||!m_GiPtTemporal)?1.f:0.f,m_GiPtTemporal?1.f:0.f};
     if(frame.giOptions.x<.5)frame.giOptions.z=0;
     const bool neural=bool(m_Nrc)&&m_DiffuseGi&&m_Bounces>1;

@@ -12,6 +12,7 @@ namespace e999
     class D3D12Pipeline;
     class D3D12RtRenderer;
     class D3D12DisplayScaler;
+    class D3D12FrameOverlay;
 
     class D3D12CommandContext
     {
@@ -26,6 +27,9 @@ namespace e999
             ) = delete;
 
         void WaitForGpu();
+        ID3D12CommandQueue* Queue() const { return m_CommandQueue.Get(); }
+        // Optional end-of-frame layer (game UI) composited onto the presented buffer.
+        void SetFrameOverlay(D3D12FrameOverlay* overlay) { m_Overlay = overlay; }
         void ExecuteCompute(const std::function<void(ID3D12GraphicsCommandList*)>& record);
         void MakeComputeReadable(ID3D12Resource* texture);
         void RenderRt(ID3D12Resource* back,D3D12RtRenderer& renderer,const Scene& scene,
@@ -56,6 +60,7 @@ namespace e999
 
     private:
         double m_LastCpuRecordMilliseconds = 0;
+        D3D12FrameOverlay* m_Overlay = nullptr;
         void WaitForFence(UINT64 value);
         struct Frame
         {

@@ -19,7 +19,9 @@ struct ObjectData {
     float4 optical; // reference absorption thickness (scene units)
     float4 ntcChannels; // first channel + 1 for each compressed material map, 0 absent
     uint4 textures; // albedo, normal, roughness, metallic texture-table slots (RT_NO_TEXTURE absent)
-    uint4 textures2; // emissive slot, occlusion slot, occlusion strength (float bits), unused
+    uint4 textures2; // emissive slot, occlusion slot, occlusion strength (float bits), unused; terrain: see TerrainSurface
+    uint4 terrainNormals; // terrain layer normal-map slots
+    float4 layerTiling; // terrain layer repeats across the terrain width
 };
 StructuredBuffer<ObjectData> objects : register(t1);
 ByteAddressBuffer vertices[RT_MAX_MESHES] : register(t2);
@@ -59,7 +61,11 @@ cbuffer Frame : register(b0) {
     float4 cameraForward,nrdOptions,regirOptions,ptOptions,lensOptions,motionOptions,volumeOptions,glassOptions,sharcOptions,skinOptions;
     float4 exposureOptions; // auto-exposure speed (/s), frame dt (s), compensation EV, reset
     float4 gradeOptions; // saturation, contrast, temperature, enabled
+    float4 sunDirection; // towards the sun, cos(angular radius)
+    float4 sunIrradiance; // ground irradiance after the atmosphere, sun above horizon
+    float4 skyOptions; // physical sky enabled, LUT width, LUT height
 };
+
 // Up to RT_MAX_LIGHTS local lights (counts.x); previous frame for temporal reuse.
 StructuredBuffer<LightData> lights : register(RT_LIGHT_REGISTER);
 StructuredBuffer<LightData> previousLights : register(RT_PREVIOUS_LIGHT_REGISTER);
@@ -81,7 +87,32 @@ float Random(inout uint state) {
 }
 #include "RtNtcMaterial.hlsli"
 #include "RtTextureFilter.hlsli"
-float3 Sky(float3 d) { return lerp(float3(.012,.016,.024),float3(.12,.17,.24),saturate(d.y*.5+.5)); }
+// Physical sky radiance (B-6): lat-long LUT with sqrt latitude spacing in the last material
+// texture slot (see Atmosphere.cpp). Bilinear wrap in longitude, clamped at the poles.
+float3 PhysicalSky(float3 d){
+    const float latitude=asin(clamp(d.y,-1,1))/1.5707963,halfTexel=.5/skyOptions.z;
+    const float2 uv=float2(atan2(d.z,d.x)/6.2831853+.5,clamp(.5+.5*sign(latitude)*sqrt(abs(latitude)),halfTexel,1-halfTexel));
+    return materialTextures[RT_SKY_TEXTURE].SampleLevel(wrapSampler,uv,0).rgb;
+}
+float3 Sky(float3 d) { [branch]if(skyOptions.x>.5)return PhysicalSky(d); return lerp(float3(.012,.016,.024),float3(.12,.17,.24),saturate(d.y*.5+.5)); }
+// The sun is a cone light (uniform cone sampling). Sun radiance = irradiance / cone solid angle.
+float SunPdf(){return 1/(6.2831853*(1-sunDirection.w));}
+float3 SunDisk(float3 d){return sunIrradiance.w>.5&&dot(d,sunDirection.xyz)>=sunDirection.w?sunIrradiance.rgb*SunPdf():0;}
+float3 SampleSun(inout uint seed){
+    const float c=1-Random(seed)*(1-sunDirection.w),s=sqrt(max(0,1-c*c)),phi=6.2831853*Random(seed);const float3 w=sunDirection.xyz;
+    const float3 a=abs(w.y)<.99?float3(0,1,0):float3(1,0,0),t=normalize(cross(a,w)),b=cross(w,t);return normalize(t*(s*cos(phi))+b*(s*sin(phi))+w*c);
+}
+// Environment light samples: k=0 the sun (only when it is up), k=1 the sky. Callers loop
+// [loop] k=SkyLightFirst()..1 so the BSDF/shadow code is emitted once per call site.
+uint SkyLightFirst(){return sunIrradiance.w>.5?0:1;}
+float SkyPdf(float3 direction);float3 SampleSky(inout uint seed);
+void SkyLightSample(uint k,inout uint seed,out float3 direction,out float3 radiance,out float pdf,out float distance){
+    [branch]if(k==0){direction=SampleSun(seed);pdf=SunPdf();radiance=sunIrradiance.rgb*pdf;distance=20000;}
+    else{direction=SampleSky(seed);pdf=SkyPdf(direction);radiance=Sky(direction);distance=300;}
+}
+// BSDF-sampled rays that leave the scene: sun disk weighted against sun NEE (noNee: no NEE was taken).
+float PowerHeuristic(float a,float b);
+float3 SunMiss(float3 d,float bsdfPdf,bool noNee){[branch]if(sunIrradiance.w<.5)return 0;return SunDisk(d)*(noNee?1:PowerHeuristic(bsdfPdf,SunPdf()));}
 float3 VertexNormal(uint mesh,uint index) { return asfloat(vertices[NonUniformResourceIndex(mesh)].Load3(index*meshStrides[mesh]+28)); }
 float2 VertexUv(uint mesh,uint index) { return asfloat(vertices[NonUniformResourceIndex(mesh)].Load2(index*meshStrides[mesh]+40)); }
 float3 VertexPosition(uint mesh,uint index){return asfloat(vertices[NonUniformResourceIndex(mesh)].Load3(index*meshStrides[mesh]));}
@@ -101,6 +132,26 @@ float3 EmissionMapAtTriangle(ObjectData o,uint primitive,float2 bary){
 float3 EmissionAtTriangle(ObjectData o,uint primitive,float2 bary){return o.emissionGlass.rgb*EmissionMapAtTriangle(o,primitive,bary);}
 // Ambient occlusion darkens indirect diffuse only; direct light keeps its own visibility.
 float OcclusionAt(ObjectData o,float2 uv,float footprint){[branch]if((uint(o.uvMesh.w)&8192)==0)return 1;float ao=materialTextures[NonUniformResourceIndex(o.textures2.y)].SampleLevel(wrapSampler,uv,TableLod(o.textures2.y,footprint)).r;return lerp(1,ao,asfloat(o.textures2.z));}
+// Terrain (flag 32768). textures: splat, layer albedo 0..2; textures2: layer albedo 3, depth/width
+// aspect (float bits), four unorm8 layer roughness values, layer count | normal mask<<4 | splat<<8.
+// Produces the albedo / tangent normal / roughness samples of the ordinary material path.
+// (Measured: packing texture sizes to skip GetDimensions and a [loop] over layers were both slower.)
+float4 TerrainSample(uint slot,float2 uv,float footprint){return materialTextures[NonUniformResourceIndex(slot)].SampleLevel(wrapSampler,uv,TableLod(slot,footprint));}
+void TerrainSurface(ObjectData o,float2 uv,float footprint,inout uint flags,inout float4 samples[4]){
+    uint info=o.textures2.w,count=info&15;float4 w=1;
+    [branch]if((info&256)!=0)w=TerrainSample(o.textures.x,uv,footprint);
+    w*=float4(1,count>1,count>2,count>3);float total=dot(w,1);w=total>1e-4?w/total:float4(1,0,0,0);
+    const uint4 albedo=uint4(o.textures.yzw,o.textures2.x);const float2 scale=float2(1,asfloat(o.textures2.y));
+    float3 color=0,normal=0;float roughness=0;
+    [unroll]for(uint i=0;i<4;++i){[branch]if(w[i]>.002){
+        const float2 layerUv=uv*scale*o.layerTiling[i];const float layerFootprint=footprint*o.layerTiling[i];
+        color+=w[i]*TerrainSample(albedo[i],layerUv,layerFootprint).rgb;
+        roughness+=w[i]*float((o.textures2.z>>(8*i))&255)/255;
+        float3 mapped=float3(0,0,1);[branch]if((info&(16u<<i))!=0)mapped=TerrainSample(o.terrainNormals[i],layerUv,layerFootprint).xyz*2-1;
+        normal+=w[i]*mapped;}}
+    samples[0]=float4(color,1);samples[2]=roughness;flags|=5;
+    [branch]if((info&240)!=0){samples[1]=float4(normalize(normal)*.5+.5,1);flags|=2;}
+}
 #if E999_NO_MATERIAL_MAPS || E999_NO_EMISSION_MAPS // diagnostic A/B builds only
 #define EmissionAt(o,uv,footprint) ((o).emissionGlass.rgb)
 #define EmissionAtTriangle(o,primitive,bary) ((o).emissionGlass.rgb)
@@ -240,10 +291,16 @@ float3 SampleSky(inout uint seed){
     float y=clamp((-mean+sqrt((mean-slope)*(mean-slope)+4*mean*slope*Random(seed)))/slope,-1,1);
     float phi=6.2831853*Random(seed),r=sqrt(max(0,1-y*y));return float3(r*cos(phi),y,r*sin(phi));
 }
-float3 DirectSky(float3 p,float3 n,float3 v,float3 color,float roughness,float metallic,inout uint seed,bool continuation,out float3 diffuseLight){
-    diffuseLight=0;float3 direction=SampleSky(seed);float cosine=dot(n,direction);if(cosine<=0)return 0;
-    float pdf;float3 brdf=EvaluateBrdf(n,v,direction,color,roughness,metallic,pdf);float skyPdf=SkyPdf(direction);
-    float3 lighting=Sky(direction)*cosine*((continuation?PowerHeuristic(skyPdf,pdf):1)/skyPdf)*ShadowTransmittance(OffsetRayOrigin(p,n),p+direction*300);diffuseLight=DiffuseBrdf(n,v,direction,color,metallic)*lighting;return brdf*lighting;
+// Sun + sky NEE with MIS against BSDF hits. includeSky=false samples the sun only (no-GI mode).
+// Sun shadow rays reach 20 km so distant terrain shadows; sky rays 300 m.
+float3 DirectSky(float3 p,float3 n,float3 v,float3 color,float roughness,float metallic,inout uint seed,bool continuation,out float3 diffuseLight,bool includeSky=true){
+    diffuseLight=0;float3 result=0;const uint last=includeSky?2:1;
+    [loop]for(uint k=SkyLightFirst();k<last;++k){
+        float3 direction,radiance;float lightPdf,distance;SkyLightSample(k,seed,direction,radiance,lightPdf,distance);float cosine=dot(n,direction);if(cosine<=0)continue;
+        float pdf;float3 brdf=EvaluateBrdf(n,v,direction,color,roughness,metallic,pdf);
+        float3 lighting=radiance*cosine*((continuation?PowerHeuristic(lightPdf,pdf):1)/lightPdf)*ShadowTransmittance(OffsetRayOrigin(p,n),p+direction*distance);diffuseLight+=DiffuseBrdf(n,v,direction,color,metallic)*lighting;result+=brdf*lighting;
+    }
+    return result;
 }
 // Directional specular reflectance fit recommended by the Streamline RR guide.
 float3 SpecularReflectance(float3 f0,float alpha,float ndv){float4 x=float4(1,abs(ndv),ndv*ndv,abs(ndv)*ndv*ndv),y=float4(1,alpha,alpha*alpha,alpha*alpha*alpha);float2x2 m1=float2x2(.99044,-1.28514,1.29678,-.755907);float3x3 m2=float3x3(1,2.92338,59.4188,20.3225,-27.0302,222.592,121.563,626.13,316.627);float2x2 m3=float2x2(.0365463,3.32707,9.0632,-9.04756);float3x3 m4=float3x3(1,3.59685,-1.36772,9.04401,-16.3174,9.22949,5.56589,19.7886,-20.2123);float bias=dot(mul(m1,x.xy),y.xy)/max(dot(mul(m2,x.xyw),y.xyw),1e-6),scale=dot(mul(m3,x.xy),y.xy)/max(dot(mul(m4,x.xzw),y.xyw),1e-6);bias*=saturate(f0.g*50);return saturate(f0*max(0,scale)+max(0,bias));}
@@ -278,7 +335,8 @@ float3 CameraFogWithTransmission(float3 color,RayDesc cameraRay,float depth,inou
         float2 lightUv;lightUv.x=Random(seed);lightUv.y=Random(seed);RAB_LightSample light=RAB_SamplePolymorphicLight(RAB_LoadLightInfo(index,false),volume,lightUv);ApplyEmissionMap(light,index,lightUv);
         float3 delta=light.position-position;if(dot(delta,delta)>1e-8)scattering+=light.incident*float(lightCount)*FogPhase(dot(normalize(delta),cameraRay.Direction))*(light.shadow?ShadowTransmittance(position,light.position):1);
     }
-    float3 skyDirection=SampleSky(seed);scattering+=Sky(skyDirection)*(FogPhase(dot(skyDirection,cameraRay.Direction))/SkyPdf(skyDirection))*ShadowTransmittance(position,position+skyDirection*300);
+    // Sky and sun in-scattering (shadowed sun samples give light shafts).
+    [loop]for(uint k=SkyLightFirst();k<2;++k){float3 skyDirection,skyRadiance;float skyPdf,skyDistance;SkyLightSample(k,seed,skyDirection,skyRadiance,skyPdf,skyDistance);scattering+=skyRadiance*(FogPhase(dot(skyDirection,cameraRay.Direction))/skyPdf)*ShadowTransmittance(position,position+skyDirection*skyDistance);}
     // Free-flight samples next to a local light hit the 1/d^2 singularity.
     return color*transmission+ClampExposed(scattering*(mass*fogOptions.z),1);
 }
@@ -330,7 +388,7 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
         RayQuery<RAY_FLAG_NONE> q;
         q.TraceRayInline(scene,RAY_FLAG_NONE,1,ray); while(q.Proceed()){if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE&&AcceptAlpha(q.CandidateInstanceID(),(q.CandidatePrimitiveIndex()+q.CandidateGeometryIndex()),q.CandidateTriangleBarycentrics()))q.CommitNonOpaqueTriangleHit();}
         if(q.CommittedStatus()==COMMITTED_NOTHING) {
-            float3 sky=Sky(ray.Direction)*(previousDelta?1:PowerHeuristic(previousPdf,SkyPdf(ray.Direction)));
+            float3 sky=Sky(ray.Direction)*(previousDelta?1:PowerHeuristic(previousPdf,SkyPdf(ray.Direction)))+SunMiss(ray.Direction,previousPdf,previousDelta);
 #if SHARC_UPDATE
             SharcUpdateMiss(cache,cacheState,sky);
 #endif
@@ -373,6 +431,7 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
         float footprint=coneWidth*max(length(uv1-uv0)/max(length(p1-p0),1e-6),length(uv2-uv0)/max(length(p2-p0),1e-6));uint flags=(uint)o.uvMesh.w;
         float3 color=o.color.rgb;float roughness=max(o.properties.x,.045),metallic=o.properties.y;
         float4 materialSamples[4];SampleMaterialMaps(id,flags,uv,footprint,seed,materialSamples);
+        [branch]if((flags&32768)!=0)TerrainSurface(o,uv,footprint,flags,materialSamples);
         if((flags&1)!=0){color*=materialSamples[0].rgb;}
         if((flags&2)!=0){float2 d1=uv1-uv0,d2=uv2-uv0;float determinant=d1.x*d2.y-d1.y*d2.x;if(abs(determinant)>1e-8){float3 tangent=((p1-p0)*d2.y-(p2-p0)*d1.y)/determinant;tangent-=n*dot(tangent,n);if(dot(tangent,tangent)>1e-12){tangent=normalize(tangent);float3 derivativeBitangent=(-(p1-p0)*d2.x+(p2-p0)*d1.x)/determinant;float3 bitangent=normalize(cross(n,tangent))*sign(dot(cross(n,tangent),derivativeBitangent));float3 mapped=materialSamples[1].xyz*2-1;mapped.xy*=o.materialOptions.z;n=normalize(tangent*mapped.x+bitangent*mapped.y+n*mapped.z);if(dot(n,ray.Direction)>0)n=-n;}}}
         if((flags&4)!=0){roughness=max(.045,roughness*materialSamples[2].r);}
@@ -476,7 +535,7 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
         float3 direct,directDiffuse=0,emissiveDiffuse=0,skyDiffuse=0;
         if(bounce==0&&diOptions.x>.5&&character==0){RAB_Surface surface=RAB_EmptySurface();surface.position=p;surface.depth=length(p-eye.xyz);surface.normal=n;surface.roughness=roughness;surface.color=color;surface.metallic=metallic;surface.view=-ray.Direction;surface.objectId=id+1;direct=DirectRtxdi(pixel,surface,previousPosition,directDiffuse);restirPrimaryUsed=true;}
         else {direct=Direct(p,n,-ray.Direction,color,roughness,metallic,seed,directDiffuse);if(pathOptions.x>.5)direct+=DirectEmissive(p,n,-ray.Direction,color,roughness,metallic,seed,bounce+1<(uint)pathOptions.y,emissiveDiffuse);directDiffuse+=emissiveDiffuse;}
-        if(pathOptions.x>.5)direct+=DirectSky(p,n,-ray.Direction,color,roughness,metallic,seed,bounce+1<(uint)pathOptions.y,skyDiffuse);directDiffuse+=skyDiffuse;
+        direct+=DirectSky(p,n,-ray.Direction,color,roughness,metallic,seed,bounce+1<(uint)pathOptions.y,skyDiffuse,pathOptions.x>.5);directDiffuse+=skyDiffuse;
         bool skinWalk=skinOptions.x>.5&&character==1&&front&&o.materialOptions.x<.5&&pathOptions.x>.5;
         float skinAmount=skinWalk?saturate(o.optical.y):0;
         if(skinWalk){direct-=skinAmount*directDiffuse;directDiffuse*=1-skinAmount;}

@@ -51,6 +51,14 @@ namespace e999
         std::shared_ptr<const Texture> emissiveTexture;
         std::shared_ptr<const Texture> occlusionTexture;
         float occlusionStrength = 1.0f;
+        // Terrain (B-4): RT blends up to four tiled layers by the RGBA splat map; raster draws
+        // albedoTexture, a macro colour map baked from the splat and the layers' mean colours.
+        bool terrain = false;
+        unsigned terrainLayers = 0;
+        std::shared_ptr<const Texture> terrainSplat;
+        std::array<std::shared_ptr<const Texture>, 4> terrainAlbedo, terrainNormal;
+        std::array<float, 4> terrainRepeats{ 1, 1, 1, 1 }, terrainRoughness{ 1, 1, 1, 1 }; // repeats across the terrain width
+        float terrainAspect = 1; // depth / width
         static constexpr unsigned TextureSlots = 6;
         // albedo, normal, roughness, metallic, emissive, occlusion sources; a slot whose texture is null is still streaming.
         std::array<TextureRequest, TextureSlots> textureRequests;

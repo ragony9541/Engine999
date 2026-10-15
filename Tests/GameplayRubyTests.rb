@@ -40,4 +40,22 @@ physics.emit_particles('water',position:[0,3,0],count:500,spread:0.2);physics.cl
 need(physics.commands.map(&:first)==%w[PARTICLE_SYSTEM PARTICLE_EMIT PARTICLE_CLEAR]&&physics.commands[0].size==14&&physics.commands[1].size==10,'Particle commands malformed')
 [->{physics.particle_system('x',capacity:10)},->{physics.particle_system('x',radius:2)},->{physics.particle_system('x',color:[2,0,0])},->{physics.emit_particles('x',position:[0,0,0],count:0)},->{physics.emit_particles("a\tb",position:[0,0,0])}].each { |bad| rejected=false;begin;bad.call;rescue RuntimeError;rejected=true;end;need(rejected,'Invalid particle request accepted') }
 physics.commands.clear;puts 'Particle commands and validation passed.'
+net=StudioNet.new;net.host(7777,max_peers:4,bind:'127.0.0.1');net.connect('example.com',7000);net.send_message(2,"a\tb\n".b+[0,255].pack('C*'),reliable:false);net.broadcast('all');net.disconnect(2);net.close
+need(net.commands==[['NET','host',7777,4,'127.0.0.1'],['NET','connect','example.com',7000],['NET','send',2,0,'6109620a00ff'],['NET','send','all',1,'616c6c'],['NET','disconnect',2],['NET','close']],'Network commands malformed')
+[->{net.host(70000)},->{net.host(1,max_peers:33)},->{net.host(1,bind:'any')},->{net.connect('a b',1)},->{net.connect('x',0)},->{net.send_message(1,'x'*1201)},->{net.send_message(-1,'x')}].each { |bad| rejected=false;begin;bad.call;rescue RuntimeError,ArgumentError,TypeError;rejected=true;end;need(rejected,'Invalid network request accepted') }
+net.state_assign(%w[1 0 7777 1,2]);net.event(%w[connected 2]);net.event(['message','2','6869']);net.event(%w[disconnected 2])
+need(net.host?&&net.connected?&&net.id==0&&net.port==7777&&net.peers==[1,2]&&net.poll==[[:connected,2],[:message,2,'hi'],[:disconnected,2]]&&net.poll.empty?,'Network state/events not assigned')
+net.state_assign(%w[2 _ 0].map { |v| v=='_' ? '' : v });need(net.mode==:connecting&&net.id.nil?&&!net.connected?,'Connecting state wrong')
+puts 'Network commands, validation and events passed.'
+seq_ui=StudioUi.new;seq_camera=StudioCamera.new(entities);seq_input=StudioInput.new;skip_now=false;seq_input.define_singleton_method(:pressed?) { |k| k==27&&skip_now };fired=[];ended=nil
+sequencer=StudioSequencer.new(entities,seq_camera,StudioAnimation.new(entities),skeletal,audio,seq_ui,seq_input)
+sequencer.define('intro',duration:4) { |s| s.camera(0..2,eye:[[0,0,0],[2,0,0]],target:[0,0,5]);s.camera(2..4,path:[[2,0,0],[2,2,0],[0,2,0]],target:1,ease: :in_out);s.fov(0..4,from:45,to:30);s.subtitle(1..3,'hello');s.fade(3..4,from:0,to:1);s.event(1.5) { fired<<:a };s.event(3.5) { fired<<:b } }
+seq_camera.follow(1);seq_camera.commands.clear;sequencer.play('intro') { |done| ended=done };sequencer.send(:update,1.0)
+look=seq_camera.commands.select { |c| c[0..1]==['CAMERA','look'] }.last;need(look[2..4].map { |v| v.round(6) }==[1,0,0]&&look[5..7]==[0,0,5],'Sequence camera move wrong');need(seq_ui.nodes['seq_subtitle']&&seq_ui.nodes['seq_bar_top'],'Subtitle / letterbox missing')
+sequencer.update(0.6);need(fired==[:a]&&sequencer.playing?,'Sequence event timing wrong')
+sequencer.update(0.9);look=seq_camera.commands.select { |c| c[0..1]==['CAMERA','look'] }.last;need((look[2..4].zip([2,0.5,0]).all? { |a,b| (a-b).abs<0.6 })&&look[5..7]==entities[1].world_position,'Spline shot / entity target wrong')
+skip_now=true;sequencer.update(0.01);need(fired==[:a,:b]&&ended==true&&!sequencer.playing?,'Skip did not finish the sequence');need(%w[seq_subtitle seq_fade seq_bar_top seq_bar_bottom].none? { |id| seq_ui.nodes.key?(id) },'Sequence UI left behind')
+seq_camera.commands.clear;seq_camera.update(0.016);need(seq_camera.commands.any? { |c| c[0..1]==['CAMERA','look'] },'Follow camera not restored')
+[->{sequencer.define('bad',duration:0)},->{sequencer.define('bad',duration:2) { |s| s.camera(0..3,eye:[[0,0,0],[1,1,1]],target:[0,0,0]) }},->{sequencer.play('missing')},->{sequencer.define('bad',duration:2) { |s| s.fade(0..1,from:0,to:2) }}].each { |bad| rejected=false;begin;bad.call;rescue RuntimeError,KeyError;rejected=true;end;need(rejected,'Invalid sequence accepted') }
+puts 'Sequencer shots / spline / FOV / subtitles / letterbox / events / skip / camera restore passed.'
 puts 'Combat obstruction / factions / cooldown / death / reward once / inventory persistence / interaction LOS / dialogue / checkpoint / AI obstruction / smooth movement / dodge / orbit / audio lips / visemes passed.'

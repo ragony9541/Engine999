@@ -7,6 +7,8 @@
 #include <ostream>
 #include <string>
 #include <unordered_map>
+#include <memory>
+#include "Engine/gameplay/GameNetwork.h"
 namespace e999 {
 class RubyRunner {
 public:
@@ -33,6 +35,9 @@ private:
  double m_Accumulated=0;
  std::array<bool,256> m_Pressed{};float m_MouseX=0,m_MouseY=0;
  EngineControls* m_Graphics=nullptr;bool m_Ready=false;bool m_Preview=false;
+ // Script networking (NET commands); created on first use, closed by Stop().
+ std::unique_ptr<GameNetwork> m_Network;std::vector<std::string> m_NetErrors;
+ void NetCommand(const std::string& line);void NetTick(std::ostream&);
 };
 }
 

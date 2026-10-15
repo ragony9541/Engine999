@@ -79,19 +79,47 @@ class StudioAudio
   def stop(id);@voices.delete(id);@commands<<['AUDIO','stop',id,'-',1,1,0,0,0,0,0];end
   def stop_all;@voices.clear;@commands<<['AUDIO','stop_all',0,'-',1,1,0,0,0,0,0];end
 end
+# GPU game UI on a 1280x720 canvas (letterboxed). Text nodes take text_color (RGBA 0..1), size
+# (0 = 45% of the height, else 6..200 canvas px), align (:left/:center/:right) and font (family
+# name: system font or one loaded with ui.load_font('Assets/Fonts/x.ttf')). Korean and other
+# scripts fall back to system fonts automatically. ui.image shows PNG/JPG/BMP files from Assets.
+# Localisation: ui.locale='ko' reads Assets/Locale/ko.txt (UTF-8 "key = text" lines, # comments);
+# ui.tr('menu.start', name: 'Ari') returns the text with {name} replaced (the key when missing).
 class StudioUi
-  attr_reader :nodes
-  def initialize;@nodes={};@clicked=[];end
-  def put(id,kind,text,rect,color,value=0,visible=true)
+  attr_reader :nodes, :fonts, :locale
+  attr_accessor :root
+  ALIGN={left:0,center:1,right:2}.freeze
+  def initialize;@nodes={};@clicked=[];@fonts=[];@fonts_sent=nil;@strings={};@locale=nil;@root=nil;end
+  def put(id,kind,text,rect,color,value=0,visible=true,text_color:[0.96,0.96,0.97,1],size:0,align: :left,font:'',image:'')
     id=id.to_s;raise 'UI id must use 1..48 letters/digits/underscore/dash' unless id.match?(/\A[a-zA-Z0-9_-]{1,48}\z/)
     raise 'UI limit is 128' if @nodes.size>=128&&!@nodes.key?(id)
     raise 'UI needs finite rect / RGBA' unless rect.size==4&&color.size==4&&[*rect,*color,value].all? { |n| n.is_a?(Numeric)&&n.finite? }&&rect[0,2].all? { |n| n.between?(-16384,16384) }&&rect[2,2].all? { |n| n.between?(1,16384) }&&color.all? { |n| n.between?(0,1) }&&value.between?(0,1)
-    @nodes[id]=[kind,text.to_s[0,2048],rect.dup,color.dup,value,!!visible];id
+    raise 'UI text_color must be RGBA 0..1' unless text_color.is_a?(Array)&&text_color.size==4&&text_color.all? { |n| n.is_a?(Numeric)&&n.finite?&&n.between?(0,1) }
+    raise 'UI text size must be 0 (auto) or 6..200' unless size.is_a?(Numeric)&&size.finite?&&(size==0||size.between?(6,200))
+    raise 'UI align must be :left, :center or :right' unless ALIGN.key?(align)
+    raise 'UI font must be a family name up to 64 characters' unless font.is_a?(String)&&font.size<=64&&!font.match?(/[\t\r\n]/)
+    asset!(image,%w[.png .jpg .jpeg .bmp]) unless image.empty?
+    @nodes[id]=[kind,text.to_s[0,2048],rect.dup,color.dup,value,!!visible,{text_color:text_color.dup,size:size,align:ALIGN[align],font:font,image:image}];id
   end
-  def label(id,text,rect:[20,20,400,40],color:[0.08,0.08,0.1,1]);put(id,'label',text,rect,color);end
-  def button(id,text,rect:[20,70,200,40],color:[0.15,0.25,0.35,1]);put(id,'button',text,rect,color);end
+  def label(id,text,rect:[20,20,400,40],color:[0.08,0.08,0.1,1],**style);put(id,'label',text,rect,color,**style);end
+  def button(id,text,rect:[20,70,200,40],color:[0.15,0.25,0.35,1],**style);put(id,'button',text,rect,color,**style);end
   def panel(id,rect:,color:[0.08,0.08,0.1,1]);put(id,'panel','',rect,color);end
   def progress(id,value,rect:[20,120,200,20],color:[0.2,0.65,0.4,1]);put(id,'progress','',rect,color,value);end
+  def image(id,path,rect:,opacity:1);raise 'UI image needs an Assets path' if path.to_s.empty?;put(id,'image','',rect,[1,1,1,opacity],image:path.to_s);end
+  def load_font(path);asset!(path,%w[.ttf .otf .ttc]);raise 'Font limit is 16' if @fonts.size>=16&&!@fonts.include?(path);@fonts<<path unless @fonts.include?(path);path;end
+  # Engine protocol: returns the font list once after it changes.
+  def font_update;return nil if @fonts_sent==@fonts||(@fonts_sent.nil?&&@fonts.empty?);@fonts_sent=@fonts.dup;@fonts;end
+  def locale=(name)
+    name=name.to_s;raise 'Locale must be 1..16 letters, digits, - or _' unless name.match?(/\A[A-Za-z0-9_-]{1,16}\z/);raise 'Locale needs the project folder' unless @root
+    file=File.join(@root,'Assets','Locale',name+'.txt');raise "Missing locale file Assets/Locale/#{name}.txt" unless File.file?(file)
+    strings={};File.foreach(file,encoding:'BOM|UTF-8').with_index(1) { |line,number| line=line.chomp;next if line.strip.empty?||line.lstrip.start_with?('#');key,text=line.split('=',2);raise "Locale #{name}.txt line #{number}: expected key = text" unless text&&!key.strip.empty?;strings[key.strip]=text.strip.gsub('\n',"\n") }
+    @strings=strings;@locale=name
+  end
+  def tr(key,**values);text=@strings.fetch(key.to_s,key.to_s).dup;values.each { |name,value| text.gsub!("{#{name}}",value.to_s) };text;end
+  def asset!(path,extensions)
+    text=path.to_s;raise "UI asset must be a relative Assets/... path (#{extensions.join('/')})" unless text.start_with?('Assets/')&&!text.include?('..')&&!text.include?('\\')&&extensions.include?(File.extname(text).downcase)&&!text.match?(/[\t\r\n]/)
+    raise "Missing UI asset #{text}" if @root&&!File.file?(File.join(@root,text))
+  end
   def text(id,value);@nodes.fetch(id.to_s)[1]=value.to_s[0,2048];end
   def visible(id,value);@nodes.fetch(id.to_s)[5]=!!value;end
   def remove(id);@nodes.delete(id.to_s);end
@@ -166,5 +194,84 @@ class StudioAnimation
     end
     @players.reject! { |p| p.target==0&&p.weight<=0 }
     @base.clear if @players.empty?
+  end
+end
+# Cutscene sequencer (B-9): one timeline of camera shots (straight moves or Catmull-Rom paths,
+# fixed / moving / entity targets, eased), FOV, node animation clips, skeletal clips, sounds,
+# subtitles, fades, letterbox bars and timed events. The follow/orbit camera is suspended
+# while a sequence plays and restored after it; skip (Escape / gamepad Start when skippable)
+# jumps to the end, firing the remaining events in order.
+#   sequencer.define('intro', duration: 8) do |s|
+#     s.camera(0..4, eye: [[0,2,-8],[4,3,-6]], target: [0,1,0], ease: :in_out)
+#     s.camera(4..8, path: [[4,3,-6],[6,2,0],[2,2,6]], target: hero_id)
+#     s.subtitle(1..3.5, ui.tr('intro.line1'));s.sound(1, 'Assets/Audio/wind.wav')
+#     s.fade(7..8, from: 0, to: 1);s.event(5) { gameplay.emit('intro:door') }
+#   end
+#   sequencer.play('intro') { puts 'done' }
+class StudioSequence
+  EASE={linear:->(t){t},in:->(t){t*t},out:->(t){1-(1-t)*(1-t)},in_out:->(t){t*t*(3-2*t)}}.freeze
+  attr_reader :duration, :skippable, :letterbox, :shots, :fovs, :cues, :subtitles, :fades
+  def initialize(duration,skippable,letterbox);@duration=duration;@skippable=skippable;@letterbox=letterbox;@shots=[];@fovs=[];@cues=[];@subtitles=[];@fades=[];end
+  def camera(range,eye:nil,path:nil,target:,ease: :linear)
+    range=span(range);raise 'Camera needs eye: [from, to] or path: [3..64 points]' unless (eye&&!path&&eye.is_a?(Array)&&eye.size==2)||(path&&!eye&&path.is_a?(Array)&&path.size.between?(2,64));points=(eye||path).map { |p| vector(p) }
+    target=target.is_a?(Integer) ? target : target.is_a?(Array)&&target.size==2&&target.all? { |t| t.is_a?(Array) } ? target.map { |t| vector(t) } : [vector(target),vector(target)]
+    @shots<<{range:range,points:points,spline:!!path,target:target,ease:easing(ease)};self
+  end
+  def fov(range,from:,to:,ease: :linear);range=span(range);raise 'FOV must be 10..120' unless [from,to].all? { |v| v.is_a?(Numeric)&&v.between?(10,120) };@fovs<<{range:range,from:from,to:to,ease:easing(ease)};self;end
+  def clip(at,name,loop:false,speed:1);cue(at) { |s| s.animation.play(name,loop:loop,speed:speed) };end
+  def skeletal(at,id,clip,loop:false,speed:1,fade:0.2);cue(at) { |s| s.skeletal.play(id,clip,loop:loop,speed:speed,fade:fade) };end
+  def sound(at,path,volume:1,position:nil);cue(at) { |s| s.audio.play(path,volume:volume,position:position) };end
+  def event(at,&block);raise 'event needs a block' unless block;cue(at) { |_| block.call };end
+  def subtitle(range,text);@subtitles<<{range:span(range),text:text.to_s[0,512]};self;end
+  def fade(range,from:,to:,color:[0,0,0]);raise 'Fade alpha must be 0..1 and color RGB 0..1' unless [from,to,*color].all? { |v| v.is_a?(Numeric)&&v.between?(0,1) }&&color.size==3;@fades<<{range:span(range),from:from,to:to,color:color};self;end
+  def cue(at,&action);raise "Cue time must be 0..#{@duration}" unless at.is_a?(Numeric)&&at.finite?&&at.between?(0,@duration);@cues<<[at.to_f,action];@cues.sort_by!(&:first);self;end
+  private
+  def span(range);raise "Range must lie inside 0..#{@duration}" unless range.is_a?(Range)&&range.begin.is_a?(Numeric)&&range.end.is_a?(Numeric)&&range.begin>=0&&range.end<=@duration&&range.end>range.begin;range.begin.to_f..range.end.to_f;end
+  def vector(v);raise 'Expected [x, y, z]' unless v.is_a?(Array)&&v.size==3&&v.all? { |n| n.is_a?(Numeric)&&n.finite?&&n.abs<=1_000_000 };v.map(&:to_f);end
+  def easing(name);EASE.fetch(name) { raise 'ease must be :linear, :in, :out or :in_out' };end
+end
+class StudioSequencer
+  attr_reader :camera, :animation, :skeletal, :audio, :ui, :time, :current
+  def initialize(entities,camera,animation,skeletal,audio,ui,input);@entities=entities;@camera=camera;@animation=animation;@skeletal=skeletal;@audio=audio;@ui=ui;@input=input;@sequences={};@current=nil;@time=0;end
+  def define(name,duration:,skippable:true,letterbox:true)
+    raise 'Sequence duration must be 0.1..3600 s' unless duration.is_a?(Numeric)&&duration.finite?&&duration.between?(0.1,3600);raise 'Sequence limit is 64' if @sequences.size>=64&&!@sequences.key?(name.to_s)
+    sequence=StudioSequence.new(duration.to_f,skippable,letterbox);yield sequence if block_given?;@sequences[name.to_s]=sequence
+  end
+  def play(name,&on_end);stop if @current;@sequence=@sequences.fetch(name.to_s) { raise "Unknown sequence #{name}" };@current=name.to_s;@time=0;@next_cue=0;@on_end=on_end;@camera_state=@camera.suspend;update(0);end
+  def playing?;!@current.nil?;end
+  def skip;return unless @current;advance(@sequence.duration-@time);end
+  def stop;return unless @current;finish(false);end
+  def update(dt)
+    return unless @current
+    if @sequence.skippable&&(@input.pressed?(27)||@input.gamepad(0).pressed?(:start));skip;return;end
+    advance(dt)
+  end
+  private
+  def advance(dt)
+    @time=[@time+dt,@sequence.duration].min
+    while @next_cue<@sequence.cues.size&&@sequence.cues[@next_cue][0]<=@time;action=@sequence.cues[@next_cue][1];@next_cue+=1;action.call(self);return unless @current;end
+    apply;finish(true) if @time>=@sequence.duration
+  end
+  def active(items);items.select { |item| item[:range].cover?(@time) }.max_by { |item| item[:range].begin };end
+  def apply
+    shot=active(@sequence.shots)
+    if shot
+      r=shot[:range];t=shot[:ease].call(((@time-r.begin)/(r.end-r.begin)).clamp(0,1));eye=shot[:spline] ? spline(shot[:points],t) : mix(shot[:points][0],shot[:points][1],t)
+      target=shot[:target].is_a?(Integer) ? @entities.fetch(shot[:target]).world_position : mix(shot[:target][0],shot[:target][1],t);@camera.look_at(eye,target)
+    end
+    if (fov=active(@sequence.fovs));r=fov[:range];@camera.fov=fov[:from]+(fov[:to]-fov[:from])*fov[:ease].call(((@time-r.begin)/(r.end-r.begin)).clamp(0,1));end
+    if (line=active(@sequence.subtitles));@ui.label('seq_subtitle',line[:text],rect:[140,600,1000,56],color:[0,0,0,0.55],text_color:[1,1,1,1],size:26,align: :center);else @ui.remove('seq_subtitle');end
+    if (fade=active(@sequence.fades));r=fade[:range];alpha=fade[:from]+(fade[:to]-fade[:from])*((@time-r.begin)/(r.end-r.begin)).clamp(0,1);@ui.panel('seq_fade',rect:[0,0,1280,720],color:[*fade[:color],alpha]);else @ui.remove('seq_fade');end
+    if @sequence.letterbox;bar=72*[[@time/0.5,1].min,[(@sequence.duration-@time)/0.5,1].min].min;if bar>=1;@ui.panel('seq_bar_top',rect:[0,0,1280,bar],color:[0,0,0,1]);@ui.panel('seq_bar_bottom',rect:[0,720-bar,1280,bar],color:[0,0,0,1]);else %w[seq_bar_top seq_bar_bottom].each { |id| @ui.remove(id) };end;end
+  end
+  def finish(completed)
+    %w[seq_subtitle seq_fade seq_bar_top seq_bar_bottom].each { |id| @ui.remove(id) }
+    callback=@on_end;@current=nil;@camera.resume(@camera_state);@camera_state=nil;callback&.call(completed)
+  end
+  def mix(a,b,t);3.times.map { |i| a[i]+(b[i]-a[i])*t };end
+  # Uniform Catmull-Rom through the points (end points duplicated).
+  def spline(points,t)
+    segments=points.size-1;u=t*segments;i=[u.floor,segments-1].min;f=u-i;p0=points[[i-1,0].max];p1=points[i];p2=points[i+1];p3=points[[i+2,points.size-1].min]
+    3.times.map { |k| 0.5*((2*p1[k])+(-p0[k]+p2[k])*f+(2*p0[k]-5*p1[k]+4*p2[k]-p3[k])*f*f+(-p0[k]+3*p1[k]-3*p2[k]+p3[k])*f*f*f) }
   end
 end

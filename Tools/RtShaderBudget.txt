@@ -2,11 +2,13 @@
 # shader exceeds its budget: on 2026-10-13 an unnoticed 2x growth made driver PSO
 # compilation take hours. If growth is intentional, measure PSO creation time and raise
 # the number here deliberately. Budgets were set to current size + 15% on 2026-10-15.
+# 2026-10-16: terrain layers (+67 KB PureRt) and sun/sky NEE (+7 KB, shared [loop] call sites;
+# separate sun calls were +180 KB) fit; HistorySurface +19 B (frame constants) was raised.
 PureRt.cso 730453
 PureRtBloom.cso 7158
 PureRtDenoise.cso 6422
 PureRtGiSpatial.cso 78035
-PureRtHistorySurface.cso 35489
+PureRtHistorySurface.cso 37300
 PureRtMotionBlur.cso 8437
 PureRtNrcComposite.cso 9472
 PureRtNrcQuery.cso 737091
