@@ -10,6 +10,7 @@
 namespace e999
 {
     class Scene;
+    struct SceneObject;
     class Mesh;
     class D3D12CommandContext;
     class D3D12Omm;
@@ -49,6 +50,10 @@ namespace e999
         std::vector<std::array<float,12>> m_LastMorphs;
         std::vector<DirectX::XMFLOAT4> m_LastWind;
         std::vector<int> m_DynamicObjects;std::vector<bool> m_DeformedReadable;
+        // Particle clouds: expanded by RtParticles.cso and rebuilt (not refit) when they move.
+        std::vector<bool> m_ParticleMeshes,m_ParticleStill;std::vector<std::uint64_t> m_ParticleRevision;std::vector<std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2>> m_ParticleUpload;
+        Microsoft::WRL::ComPtr<ID3D12RootSignature> m_ParticleRoot;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_ParticleState;
+        bool DeformParticles(ID3D12GraphicsCommandList*,const SceneObject&,size_t mesh,UINT slot);
         std::vector<UINT> m_ObjectMeshes;
         std::vector<bool> m_CurveMeshes;bool m_NativeHair=false;UINT m_CurveSegments=0;
         std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> m_Geometry;

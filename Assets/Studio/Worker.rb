@@ -174,6 +174,21 @@ class StudioPhysics
     end
   end
   def gravity=(value); @commands << ['PHYSICS','gravity',0,*vector(value)]; end
+  # Particles (PhysX GPU PBD; CPU ballistic fallback). Up to 8 systems / 65536 particles.
+  #   physics.particle_system('water', capacity: 8000, radius: 0.04, color: [0.2,0.4,0.9], fluid: true, lifetime: 20)
+  #   physics.emit_particles('water', position: [0,3,0], velocity: [0,0,0], count: 500, spread: 0.2)
+  #   physics.clear_particles('water')
+  def particle_system(name,capacity:4096,radius:0.05,color:[1,1,1],emissive:0,roughness:0.4,metallic:0,fluid:false,lifetime:5,viscosity:0.01,cohesion:0.01)
+    name=particle_name(name);raise 'Particle color must be three values 0..1' unless color.is_a?(Array)&&color.size==3&&color.all? { |v| v.is_a?(Numeric)&&v.between?(0,1) }
+    raise 'Invalid particle system settings (capacity 16..65536, radius 0.005..1, emissive 0..1000, roughness/metallic 0..1, lifetime 0.05..600, viscosity/cohesion 0..10)' unless capacity.is_a?(Integer)&&capacity.between?(16,65536)&&[[radius,0.005,1],[emissive,0,1000],[roughness,0,1],[metallic,0,1],[lifetime,0.05,600],[viscosity,0,10],[cohesion,0,10]].all? { |v,lo,hi| v.is_a?(Numeric)&&v.finite?&&v.between?(lo,hi) }
+    @commands << ['PARTICLE_SYSTEM',name,capacity,radius,*color,emissive,roughness,metallic,fluid ? 1 : 0,lifetime,viscosity,cohesion]
+  end
+  def emit_particles(name,position:,velocity:[0,0,0],count:1,spread:0.2)
+    raise 'Particle count must be 1..65536 and spread 0..100' unless count.is_a?(Integer)&&count.between?(1,65536)&&spread.is_a?(Numeric)&&spread.finite?&&spread.between?(0,100)
+    @commands << ['PARTICLE_EMIT',particle_name(name),*vector(position),*vector(velocity),count,spread]
+  end
+  def clear_particles(name);@commands << ['PARTICLE_CLEAR',particle_name(name)];end
+  def particle_name(name);text=name.to_s;raise 'Particle system name must be 1..64 characters without tabs' unless text.size.between?(1,64)&&!text.match?(/[\t\r\n]/);text;end
 end
 class StudioInput
   KEYS={space:32,shift:16,ctrl:17,left:37,up:38,right:39,down:40,mouse_left:1,mouse_right:2}

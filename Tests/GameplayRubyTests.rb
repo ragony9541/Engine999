@@ -35,4 +35,9 @@ input.gamepad_assign(%w[0 1 4096 0 0 0 0 0 0]);need(pad.down?(:a)&&!pad.pressed?
 input.rumble(0,0.5,1);need(input.commands.last==['RUMBLE',0,0.5,1],'Rumble command missing');bad=false;begin;input.rumble(0,2,0);rescue RuntimeError;bad=true;end;need(bad,'Rumble range not validated')
 bad=false;begin;pad.down?(:turbo);rescue RuntimeError;bad=true;end;need(bad,'Unknown gamepad button accepted')
 puts 'Gamepad state / edges / rumble passed.'
+physics.commands.clear;physics.particle_system('water',capacity:8000,radius:0.04,color:[0.2,0.4,0.9],fluid:true,lifetime:20)
+physics.emit_particles('water',position:[0,3,0],count:500,spread:0.2);physics.clear_particles('water')
+need(physics.commands.map(&:first)==%w[PARTICLE_SYSTEM PARTICLE_EMIT PARTICLE_CLEAR]&&physics.commands[0].size==14&&physics.commands[1].size==10,'Particle commands malformed')
+[->{physics.particle_system('x',capacity:10)},->{physics.particle_system('x',radius:2)},->{physics.particle_system('x',color:[2,0,0])},->{physics.emit_particles('x',position:[0,0,0],count:0)},->{physics.emit_particles("a\tb",position:[0,0,0])}].each { |bad| rejected=false;begin;bad.call;rescue RuntimeError;rejected=true;end;need(rejected,'Invalid particle request accepted') }
+physics.commands.clear;puts 'Particle commands and validation passed.'
 puts 'Combat obstruction / factions / cooldown / death / reward once / inventory persistence / interaction LOS / dialogue / checkpoint / AI obstruction / smooth movement / dodge / orbit / audio lips / visemes passed.'

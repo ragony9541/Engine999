@@ -31,3 +31,4 @@ RtClusterPack.cso 4329
 RtHairResolve.cso 4587
 RtHistoryProbe.cso 4154
 RtSkin.cso 9463
+RtParticles.cso 5331

@@ -140,6 +140,9 @@ add_library(EngineRuntime STATIC
     Engine/renderer/resources/TextureCooking.cpp
     Engine/renderer/resources/TextureStreamer.h
     Engine/renderer/resources/TextureStreamer.cpp
+    Engine/renderer/resources/ParticleMesh.h
+    Engine/renderer/resources/ParticleMesh.cpp
+    Engine/world/Particles.h
     Engine/renderer/D3D12/D3D12UploadQueue.h
     Engine/renderer/D3D12/D3D12UploadQueue.cpp
     Engine/world/Transform.h
@@ -308,6 +311,7 @@ if(E999_DXC)
     e999_dxr_shader(-I "${E999_NTC_HEADERS}" -I "${E999_RTXDI_INCLUDE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/NRD-4.17.3/Shaders" -nologo -T cs_6_5 -E DenoiseMain "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/PureRt.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/PureRtDenoise.cso")
     e999_dxr_shader(-I "${E999_NTC_HEADERS}" -I "${E999_RTXDI_INCLUDE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/NRD-4.17.3/Shaders" -nologo -T cs_6_5 -E BloomMain "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/PureRt.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/PureRtBloom.cso")
     e999_dxr_shader(-nologo -T cs_6_5 -E Main "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/RtSkin.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/RtSkin.cso")
+    e999_dxr_shader(-nologo -T cs_6_5 -E Main "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/RtParticles.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/RtParticles.cso")
     e999_dxr_shader(-nologo -T cs_6_5 -E Main "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/RtHistoryProbe.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/RtHistoryProbe.cso")
     e999_dxr_shader(-I "${E999_NTC_HEADERS}" -I "${E999_RTXDI_INCLUDE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/NRD-4.17.3/Shaders" -nologo -T cs_6_5 -E NrdCompositeMain "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/PureRt.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/PureRtNrdComposite.cso")
     # NTC inference is compiled only into this base-path variant; its PSO is
@@ -1240,6 +1244,11 @@ target_link_libraries(TextureCookingTests PRIVATE EngineRuntime DirectXTex d3dco
 add_dependencies(TextureCookingTests DxrShaders)
 add_test(NAME TextureCookingTests COMMAND TextureCookingTests)
 set_tests_properties(TextureCookingTests PROPERTIES TIMEOUT 600 LABELS gpu RUN_SERIAL TRUE)
+add_executable(ParticleTests Tests/ParticleTests.cpp)
+target_link_libraries(ParticleTests PRIVATE EngineRuntime d3dcompiler)
+add_dependencies(ParticleTests DxrShaders PhysXGpuRuntime)
+add_test(NAME ParticleTests COMMAND ParticleTests)
+set_tests_properties(ParticleTests PROPERTIES TIMEOUT 3600 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
 add_executable(RtMaterialMapsTests Tests/RtMaterialMapsTests.cpp)
 target_link_libraries(RtMaterialMapsTests PRIVATE EngineRuntime d3dcompiler)
 add_dependencies(RtMaterialMapsTests DxrShaders)

@@ -191,6 +191,8 @@ end
 # 재질 이미시브/AO 맵(RT, 스크립트 옵션 없음): GLB의 emissiveFactor×KHR_materials_emissive_strength, emissiveTexture(sRGB),
 # occlusionTexture(R 채널, strength 0..1)를 E999 v5로 가져옵니다. 이미시브 맵은 직접 보이는 면과 광원 샘플링(NEE/ReSTIR DI/PT)에 모두
 # 적용되고, AO는 간접 확산광에만 곱합니다(직접광은 그대로). Raster 프로필은 이미시브 색만 쓰고 두 맵은 아직 쓰지 않습니다.
+# 파티클(RT 전용, 그래픽 옵션 없음): physics.particle_system / emit_particles로 만든 PhysX GPU PBD 입자는 RT에서 입자당 팔면체로
+# 그려지고 매 프레임 BLAS를 새로 빌드합니다. emissive 입자는 빛나 보이지만 광원으로 샘플링되지 않습니다. Raster는 그리지 않습니다. Docs/GameSystems.md 참고.
 # 텍스처 스트리밍(스크립트 옵션 없음): 에디터 편집 중에는 텍스처를 백그라운드 스레드에서 읽고 프레임당 약 4 ms 예산으로 GPU에 올립니다.
 # 도착 전에는 재질 색으로 보입니다. 알파 테스트 albedo는 OMM 때문에 즉시 로드합니다. Play 시작 시 첫 씬은 모든 텍스처를 기다린 뒤 시작합니다.
 # Mega Geometry의 계층 생성/화면 오차 선택과 선택 결과의 native CLAS/BLAS GPU 검사를 통과했습니다. 기존 RT 옵션은 전체 해상도이며 자동 LOD·스트리밍·테셀레이션은 아직 연결되지 않았습니다. Docs/MegaGeometry.md 참고.

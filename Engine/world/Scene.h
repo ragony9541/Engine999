@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Transform.h"
+#include "Particles.h"
 #include "Engine/assets/Skeleton.h"
 #include "Engine/renderer/scene/Light.h"
 #include "Engine/renderer/resources/Material.h"
@@ -41,6 +42,9 @@ namespace e999
         // Only solid, opaque box meshes may be marked as occluders.
         bool boxOccluder = false;
         bool receivesDecals = true;
+        // Particle cloud (B-3): mesh is a capacity-sized octahedron template; RT expands live
+        // particles every frame and rebuilds the BLAS. Raster skips particle objects.
+        std::shared_ptr<const ParticleCloud> particles;
     };
 
     class Scene

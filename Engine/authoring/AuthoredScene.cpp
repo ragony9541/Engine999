@@ -7,6 +7,7 @@
 #include "Engine/renderer/resources/Mesh.h"
 #include "Engine/renderer/resources/Texture.h"
 #include "Engine/renderer/resources/TextureStreamer.h"
+#include "Engine/renderer/resources/ParticleMesh.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -31,6 +32,7 @@ void AuthoredScene::AdvanceAnimations(AuthoringSession& session,double dt,Physic
 void AuthoredScene::Lights(Scene& scene,const AuthoringSession& document){std::vector<Light> lights;if(document.defaultLights){Light key;key.position={-3,6,-4};key.intensity=35;key.range=25;key.color={1,.92f,.8f};lights.push_back(key);key.position={4,4,2};key.intensity=22;key.color={.65f,.8f,1};lights.push_back(key);}hierarchy::WorldTable worlds(document.objects);for(auto& node:document.objects)if(node.primitive==4||node.primitive==5){Light light;auto world=worlds.World(node.id);DirectX::XMFLOAT4X4 matrix;DirectX::XMStoreFloat4x4(&matrix,world);light.position={matrix._41,matrix._42,matrix._43};DirectX::XMStoreFloat3(&light.direction,DirectX::XMVector3Normalize(DirectX::XMVector3TransformNormal(DirectX::XMVectorSet(0,0,1,0),world)));light.type=node.primitive==5?LightType::Spot:LightType::Point;light.color={node.color[0],node.color[1],node.color[2]};light.intensity=node.lightIntensity;light.range=node.lightRange;light.innerAngle=node.innerAngle;light.outerAngle=node.outerAngle;light.enabled=node.enabled;light.castsShadow=node.castsShadow;lights.push_back(light);}if(lights.size()>Scene::MaxLights)throw std::runtime_error("Scene light limit is 1024.");scene.ClearLights();for(auto& light:lights)scene.AddLight(light);}
 bool AuthoredScene::Update(const D3D12Device& device,D3D12CommandContext& context,const AuthoringSession& document,std::shared_ptr<const Mesh> cube,std::shared_ptr<const Mesh> sphere){
  const bool arrived=m_Streamer&&m_Streamer->Pump(device,context,m_StreamBudget)&&ApplyStreamed();
+ {std::string signature;for(auto& pair:document.particles)signature+=pair.first+'\t'+std::to_string(pair.second->settings.capacity)+'\t'+std::to_string(reinterpret_cast<std::uintptr_t>(pair.second.get()))+'\n';if(signature!=m_ParticleSignature){m_ParticleSignature=signature;m_Structure=0;}}
  if(m_Revision==document.revision&&m_Structure==document.structure&&m_Root==document.assetRoot)return arrived;
  if(m_Assets!=document.assets||m_Root!=document.assetRoot){context.WaitForGpu();m_Models.clear();if(m_Streamer)m_Streamer->Clear();m_Structure=0;m_Assets=document.assets;m_Root=document.assetRoot;}
  if(m_Structure==document.structure){hierarchy::WorldTable worlds(document.objects);for(size_t i=0;i<m_Bindings.size();++i){auto& binding=m_Bindings[i];auto* found=worlds.Node(binding.id);if(!found)throw std::runtime_error("Invalid scene revision.");auto& node=*found;Transform parent;parent.position={node.position[0],node.position[1],node.position[2]};parent.rotation={node.rotation[0],node.rotation[1],node.rotation[2]};parent.scale={node.scale[0],node.scale[1],node.scale[2]};auto local=binding.local.GetMatrix();DirectX::XMFLOAT4X4 world;DirectX::XMStoreFloat4x4(&world,worlds.World(node.id));auto& object=m_Scene.ObjectAt(i);DirectX::XMStoreFloat4x4(&object.transform.worldOverride,DirectX::XMLoadFloat4x4(&local)*DirectX::XMLoadFloat4x4(&world));object.transform.position={object.transform.worldOverride._41,object.transform.worldOverride._42,object.transform.worldOverride._43};if(node.primitive!=2||node.overrideMaterial){object.material.baseColor={node.color[0],node.color[1],node.color[2],1};object.material.roughness=node.roughness;object.material.metallic=node.metallic;}}Lights(m_Scene,document);m_Revision=document.revision;m_Nodes=document.objects;return true;}
@@ -50,6 +52,10 @@ bool AuthoredScene::Update(const D3D12Device& device,D3D12CommandContext& contex
    part.receivesDecals=false;next.Add(std::move(part));
   }
  }
+ for(auto& pair:document.particles){const auto& cloud=pair.second;const auto& s=cloud->settings;auto& mesh=m_ParticleMeshes[s.capacity];if(!mesh)mesh=CreateParticleMesh(device,context,s.capacity);
+  if(next.GetObjects().size()>=Scene::MaxObjects)throw std::runtime_error("Scene render mesh limit is "+std::to_string(Scene::MaxObjects)+".");
+  SceneObject object;object.mesh=mesh;object.particles=cloud;object.receivesDecals=false;object.material.name="particles:"+pair.first;object.material.baseColor={s.color[0],s.color[1],s.color[2],1};object.material.roughness=s.roughness;object.material.metallic=s.metallic;
+  object.material.emissiveColor={s.color[0]*s.emissive,s.color[1]*s.emissive,s.color[2]*s.emissive};object.material.doubleSided=true;next.Add(std::move(object));}
  Lights(next,document);
  m_Scene=std::move(next);m_Bindings=std::move(bindings);m_Structure=document.structure;m_Revision=document.revision;m_Nodes=document.objects;return true;
 }

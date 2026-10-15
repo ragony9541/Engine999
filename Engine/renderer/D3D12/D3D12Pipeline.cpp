@@ -1152,7 +1152,8 @@ namespace e999
             const auto indices = object.mesh->GetIndexView();
             list->IASetVertexBuffers(0, 2, vertices);
             list->IASetIndexBuffer(&indices);
-            list->DrawIndexedInstanced(object.mesh->GetIndexCount(), 1, 0, 0, 0);
+            // Particle clouds are RT-only: their template mesh has no raster positions.
+            if (!object.particles) list->DrawIndexedInstanced(object.mesh->GetIndexCount(), 1, 0, 0, 0);
         };
         struct GpuLight { XMFLOAT4 positionRange, colorIntensity, directionInner, outerType; };
         struct GpuDecal { XMFLOAT4X4 worldToDecal; XMFLOAT4 color,settings; };

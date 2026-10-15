@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include "Engine/assets/Skeleton.h"
+#include "Engine/world/Particles.h"
 #include <vector>
 #include <string>
 #include <cstdint>
@@ -33,6 +34,9 @@ struct AuthoringSession {
  std::map<std::uint64_t,ColliderSettings> colliders;std::map<std::uint64_t,bool> grounded;
  std::vector<PhysicsQuery> queries;std::vector<PhysicsHit> queryResults;std::vector<PhysicsCommand> physicsCommands;std::vector<PhysicsCollision> collisions;
  std::vector<std::pair<std::uint64_t,std::uint64_t>> spawnReplies;
+ // Particles: scripts declare systems and emit/clear; physics publishes clouds for rendering.
+ std::map<std::string,ParticleSystemSettings> particleSystems;std::vector<ParticleEmit> particleEmits;std::vector<std::string> particleClears;
+ std::map<std::string,std::shared_ptr<ParticleCloud>> particles;
  std::uint64_t structure=1,revision=1,selected=0;
  std::uint64_t assets=1,nextId=1;
  bool playing=false,gallery=false,defaultLights=true;

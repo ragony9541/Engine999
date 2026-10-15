@@ -53,6 +53,35 @@ end
 
 공간 음원은 mono이며 카메라와의 거리 감쇠와 좌우 방향을 반영한다. Assets Import에서 오디오를 고르면 `Assets/Audio`에 복사한다. OGG, 음향 차폐·반사·HRTF는 아직 없다.
 
+## 파티클
+
+NVIDIA PhysX 5.9 GPU PBD 파티클이다. 씬의 강체와 충돌하고, 유체는 밀도 제약으로 물처럼 퍼진다. CUDA GPU가 없으면 CPU 탄도 운동으로 대체한다(살아 있는 입자 4096개 이하에서 레이캐스트 충돌).
+
+```ruby
+def start
+  physics.particle_system('water', capacity: 8000, radius: 0.04, color: [0.2, 0.4, 0.9],
+    roughness: 0.05, fluid: true, lifetime: 30, viscosity: 0.01, cohesion: 0.01)
+  physics.particle_system('sparks', capacity: 2000, radius: 0.01, color: [1, 0.5, 0.1],
+    emissive: 40, lifetime: 0.8)
+end
+
+def update(dt)
+  physics.emit_particles('sparks', position: [0, 1, 0], velocity: [0, 3, 0], count: 20, spread: 0.5)
+end
+```
+
+- **시스템**: 최대 8개, 전체 65536개.
+  - capacity 16..65536, radius 0.005..1 m, color 0..1, emissive 0..1000, roughness/metallic 0..1
+  - lifetime 0.05..600 s, viscosity/cohesion 0..10
+  - 설정을 바꾸면 그 시스템을 다시 만든다.
+- **emit_particles**: count 1..65536, spread 0..100(위치 지름과 속도 흔들림). 같은 시스템의 슬롯은 링으로 재사용하므로 capacity를 넘으면 오래된 입자부터 대체한다. 큰 묶음은 겹치지 않게 생성 반경을 자동으로 넓힌다.
+- **clear_particles(name)**: 시스템의 입자를 모두 지운다.
+- **렌더링**: RT 전용이다.
+  - 입자마다 팔면체를 그리고, 매 프레임 BLAS를 새로 빌드한다(PREFER_FAST_BUILD).
+  - emissive 입자는 빛나 보이지만 광원 샘플링 목록에는 넣지 않는다. 주변을 비추려면 조명을 따로 두면 된다.
+  - Raster 프로필은 파티클을 그리지 않는다.
+- **아직 없는 것**: NVIDIA Flow 연기·불(볼륨 격자), 입자별 색, 스크립트에서 입자 위치 읽기.
+
 ## 게임패드
 
 XInput 컨트롤러 0..3을 지원한다. 창에 포커스가 있을 때만 입력이 들어간다.

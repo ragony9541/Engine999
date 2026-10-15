@@ -30,6 +30,8 @@ private:
  std::vector<AuthoringObject> m_Nodes;Scene m_Scene;std::vector<Binding> m_Bindings;
  std::map<std::filesystem::path,Scene> m_Models;
  std::shared_ptr<TextureStreamer> m_Streamer;bool m_Streaming=true;double m_StreamBudget=4;
+ // Particle clouds published by physics become RT objects; a changed set rebuilds the scene.
+ std::map<unsigned,std::shared_ptr<const Mesh>> m_ParticleMeshes;std::string m_ParticleSignature;
  std::uint64_t m_Structure=0,m_Revision=0,m_Assets=0;
  std::filesystem::path m_Root;
 };
