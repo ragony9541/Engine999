@@ -4,29 +4,31 @@
 # the number here deliberately. Budgets were set to current size + 15% on 2026-10-15.
 # 2026-10-16: terrain layers (+67 KB PureRt) and sun/sky NEE (+7 KB, shared [loop] call sites;
 # separate sun calls were +180 KB) fit; HistorySurface +19 B (frame constants) was raised.
-PureRt.cso 730453
+# 2026-10-16: clear coat / sheen lobes (+2.7% PureRt). Main path-tracing variants re-based to current + 8%
+# after timing a cold PSO build (RtBenchmark first run after the shader change, see ProjectStatus).
+PureRt.cso 793800
 PureRtBloom.cso 7158
 PureRtDenoise.cso 6422
-PureRtGiSpatial.cso 78035
+PureRtGiSpatial.cso 85700
 PureRtHistorySurface.cso 37300
 PureRtMotionBlur.cso 8437
 PureRtNrcComposite.cso 9472
-PureRtNrcQuery.cso 737091
-PureRtNrcSer.cso 791941
-PureRtNrcUpdate.cso 490250
+PureRtNrcQuery.cso 800200
+PureRtNrcSer.cso 856500
+PureRtNrcUpdate.cso 525800
 PureRtNrdComposite.cso 5755
 PureRtNtc.cso 1481007
-PureRtPtFinal.cso 253336
-PureRtPtInitial.cso 128244
-PureRtPtSpatial.cso 985527
-PureRtPtTemporal.cso 992207
+PureRtPtFinal.cso 278900
+PureRtPtInitial.cso 132800
+PureRtPtSpatial.cso 1049500
+PureRtPtTemporal.cso 1056000
 PureRtReGir.cso 10488
-PureRtSer.cso 782911
+PureRtSer.cso 848200
 PureRtSharcClear.cso 6482
-PureRtSharcQuery.cso 733976
+PureRtSharcQuery.cso 797100
 PureRtSharcResolve.cso 8156
-PureRtSharcSer.cso 787847
-PureRtSharcUpdate.cso 477048
+PureRtSharcSer.cso 852700
+PureRtSharcUpdate.cso 512900
 PureRtTone.cso 8560
 PureRtExposure.cso 7940
 RtClusterPack.cso 4329
@@ -34,3 +36,4 @@ RtHairResolve.cso 4587
 RtHistoryProbe.cso 4154
 RtSkin.cso 9463
 RtParticles.cso 5331
+PureRtLobes.cso 800000

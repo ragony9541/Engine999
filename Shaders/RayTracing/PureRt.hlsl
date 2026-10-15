@@ -21,7 +21,7 @@ struct ObjectData {
     uint4 textures; // albedo, normal, roughness, metallic texture-table slots (RT_NO_TEXTURE absent)
     uint4 textures2; // emissive slot, occlusion slot, occlusion strength (float bits), unused; terrain: see TerrainSurface
     uint4 terrainNormals; // terrain layer normal-map slots
-    float4 layerTiling; // terrain layer repeats across the terrain width
+    float4 layerTiling; // terrain: layer repeats across the terrain width; others: clear coat, coat roughness, sheen roughness, sheen RGB8 (uint bits)
 };
 StructuredBuffer<ObjectData> objects : register(t1);
 ByteAddressBuffer vertices[RT_MAX_MESHES] : register(t2);
@@ -222,6 +222,38 @@ float3 SampleVisibleGgx(float3 n,float3 v,float alpha,inout uint seed) {
     return normalize(x*h.x+y*h.y+n*h.z);
 }
 #include "RtGlass.hlsli"
+// Clear coat and sheen (C-4) wrap the base GGX + Lambert BRDF of the current surface. Shading
+// code sets rtLobes from the hit object (SetLobes) or a reconstructed surface (SetSurfaceLobes).
+// Only the PureRtLobes variant (E999_LOBES_SHADER, selected when the scene has such materials)
+// compiles them: the dynamic lobe state cost about 12% GPU time even with no coated surface.
+#if E999_LOBES_SHADER
+// Coat: IOR 1.5 GGX on the shading normal, sampled with probability coat/2; it attenuates the
+// base by (1-coat F(v))(1-coat F(l)). Sheen: Charlie distribution with Neubelt visibility; the
+// base is scaled by an approximate sheen albedo. Raster ignores both layers.
+struct ShadingLobes{float coat,coatAlpha,sheenAlpha;float3 sheen;};
+static ShadingLobes rtLobes=(ShadingLobes)0;
+void SetLobes(ObjectData o){const float4 lobes=(uint(o.uvMesh.w)&32768)!=0?0:o.layerTiling;rtLobes.coat=lobes.x;rtLobes.coatAlpha=max(lobes.y*lobes.y,.0009);rtLobes.sheenAlpha=max(lobes.z*lobes.z,.0049);const uint s=asuint(lobes.w);rtLobes.sheen=float3(s&255,(s>>8)&255,(s>>16)&255)/255;}
+void SetSurfaceLobes(uint objectId){if(objectId==0)rtLobes=(ShadingLobes)0;else SetLobes(objects[objectId-1]);}
+bool HasLobes(){return rtLobes.coat>0||any(rtLobes.sheen>0);}
+float CoatProbability(){return rtLobes.coat*.5;}
+void LayerLobes(float3 n,float3 v,float3 l,inout float3 specular,inout float3 diffuse,inout float pdf){
+    const float ndl=max(dot(n,l),1e-6),ndv=max(dot(n,v),1e-6);const float3 h=normalize(v+l);const float ndh=saturate(dot(n,h)),vdh=saturate(dot(v,h));
+    [branch]if(any(rtLobes.sheen>0)){const float inverse=1/rtLobes.sheenAlpha,distribution=(2+inverse)*pow(max(1-ndh*ndh,1e-6),.5*inverse)/6.2831853,visibility=1/(4*(ndl+ndv-ndl*ndv));
+        const float scale=1-max(rtLobes.sheen.r,max(rtLobes.sheen.g,rtLobes.sheen.b))*.157;specular*=scale;diffuse=diffuse*scale+rtLobes.sheen*distribution*visibility;}
+    [branch]if(rtLobes.coat>0){const float a2=rtLobes.coatAlpha*rtLobes.coatAlpha,denominator=ndh*ndh*(a2-1)+1,distribution=a2/(3.14159265*denominator*denominator);
+        const float fresnel=.04+.96*pow(1-vdh,5),attenuation=(1-rtLobes.coat*(.04+.96*pow(1-ndv,5)))*(1-rtLobes.coat*(.04+.96*pow(1-ndl,5)));
+        specular=specular*attenuation+rtLobes.coat*distribution*SmithG1(ndl,a2)*SmithG1(ndv,a2)*fresnel/(4*ndl*ndv);diffuse*=attenuation;
+        const float coatProbability=CoatProbability();pdf=(1-coatProbability)*pdf+coatProbability*distribution*SmithG1(ndv,a2)/(4*ndv);}
+}
+#else
+struct ShadingLobes{float coat,coatAlpha,sheenAlpha;float3 sheen;};
+static const ShadingLobes rtLobes={0,1,1,float3(0,0,0)};
+void SetLobes(ObjectData o){}
+void SetSurfaceLobes(uint objectId){}
+bool HasLobes(){return false;}
+float CoatProbability(){return 0;}
+void LayerLobes(float3 n,float3 v,float3 l,inout float3 specular,inout float3 diffuse,inout float pdf){}
+#endif
 float3 DiffuseBrdf(float3 n,float3 v,float3 l,float3 color,float metallic){float3 h=normalize(v+l),f0=lerp(.04.xxx,color,metallic),f=f0+(1-f0)*pow(1-saturate(dot(v,h)),5);return (1-f)*(1-metallic)*color/3.14159265;}
 // Local-light loops. Up to RT_FULL_LIGHT_LOOP lights are evaluated exactly (the
 // original behaviour). Larger scenes (up to RT_MAX_LIGHTS) take RT_LIGHT_SAMPLES
@@ -256,7 +288,7 @@ float3 Direct(float3 p,float3 n,float3 v,float3 color,float roughness,float meta
         float distribution=a2/(3.14159265*denominator*denominator);
         float geometry=SmithG1(ndl,a2)*SmithG1(ndv,a2);
         float3 fresnel=f0+(1-f0)*pow(1-vdh,5);
-        float3 brdf=(1-fresnel)*(1-metallic)*color/3.14159265+distribution*geometry*fresnel/max(4*ndl*ndv,.001);
+        float3 diffuse=(1-fresnel)*(1-metallic)*color/3.14159265,specular=distribution*geometry*fresnel/max(4*ndl*ndv,.001);float ignoredPdf=0;[branch]if(HasLobes())LayerLobes(n,v,direction,specular,diffuse,ignoredPdf);const float3 brdf=diffuse+specular;
         float3 visibility=1;
         if(l.options.z>.5) {
             float3 tangent=normalize(cross(direction,abs(direction.y)<.95 ? float3(0,1,0):float3(1,0,0)));
@@ -269,7 +301,7 @@ float3 Direct(float3 p,float3 n,float3 v,float3 color,float roughness,float meta
     return result;
 }
 float3 EvaluateBrdf(float3 n,float3 v,float3 l,float3 color,float roughness,float metallic,out float pdf){
- float ndl=max(dot(n,l),0),ndv=max(dot(n,v),1e-6);float3 h=normalize(v+l);float ndh=saturate(dot(n,h)),a2=pow(roughness,4),denominator=ndh*ndh*(a2-1)+1;float distribution=a2/(3.14159265*denominator*denominator);float3 f0=lerp(.04.xxx,color,metallic),f=f0+(1-f0)*pow(1-saturate(dot(v,h)),5);float probability=pathOptions.x>.5?lerp(.25,1,metallic):1;pdf=probability*distribution*SmithG1(ndv,a2)/(4*ndv)+(1-probability)*ndl/3.14159265;return distribution*SmithG1(ndl,a2)*SmithG1(ndv,a2)*f/(4*max(ndl,1e-6)*ndv)+(1-f)*(1-metallic)*color/3.14159265;
+ float ndl=max(dot(n,l),0),ndv=max(dot(n,v),1e-6);float3 h=normalize(v+l);float ndh=saturate(dot(n,h)),a2=pow(roughness,4),denominator=ndh*ndh*(a2-1)+1;float distribution=a2/(3.14159265*denominator*denominator);float3 f0=lerp(.04.xxx,color,metallic),f=f0+(1-f0)*pow(1-saturate(dot(v,h)),5);float probability=pathOptions.x>.5?lerp(.25,1,metallic):1;pdf=probability*distribution*SmithG1(ndv,a2)/(4*ndv)+(1-probability)*ndl/3.14159265;float3 specular=distribution*SmithG1(ndl,a2)*SmithG1(ndv,a2)*f/(4*max(ndl,1e-6)*ndv),diffuse=(1-f)*(1-metallic)*color/3.14159265;[branch]if(HasLobes())LayerLobes(n,v,l,specular,diffuse,pdf);return specular+diffuse;
 }
 float PowerHeuristic(float a,float b){float scale=max(a,b);if(scale<=0)return 0;a/=scale;b/=scale;return a*a/(a*a+b*b);}
 float EmissivePdfFrame(uint id,uint primitive,float3 source,float3 hit,bool previous){ObjectData o=objects[id];uint mesh=(uint)o.uvMesh.z,t=primitive*3;float3 p0=mul(float4((previous?VertexPreviousPosition(mesh,indices[NonUniformResourceIndex(mesh)][t]):VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][t])),1),(previous?o.previousWorld:o.world)).xyz,p1=mul(float4((previous?VertexPreviousPosition(mesh,indices[NonUniformResourceIndex(mesh)][t+1]):VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][t+1])),1),(previous?o.previousWorld:o.world)).xyz,p2=mul(float4((previous?VertexPreviousPosition(mesh,indices[NonUniformResourceIndex(mesh)][t+2]):VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][t+2])),1),(previous?o.previousWorld:o.world)).xyz;float3 areaNormal=cross(p1-p0,p2-p0);float twiceArea=length(areaNormal);if(twiceArea<1e-10)return 0;float3 delta=hit-source;float squaredDistance=dot(delta,delta);float cosine=abs(dot(areaNormal/twiceArea,normalize(delta)));return squaredDistance*2/max(twiceArea*cosine*lightingOptions.x*o.materialOptions.w,1e-12);}
@@ -436,7 +468,7 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
         if((flags&2)!=0){float2 d1=uv1-uv0,d2=uv2-uv0;float determinant=d1.x*d2.y-d1.y*d2.x;if(abs(determinant)>1e-8){float3 tangent=((p1-p0)*d2.y-(p2-p0)*d1.y)/determinant;tangent-=n*dot(tangent,n);if(dot(tangent,tangent)>1e-12){tangent=normalize(tangent);float3 derivativeBitangent=(-(p1-p0)*d2.x+(p2-p0)*d1.x)/determinant;float3 bitangent=normalize(cross(n,tangent))*sign(dot(cross(n,tangent),derivativeBitangent));float3 mapped=materialSamples[1].xyz*2-1;mapped.xy*=o.materialOptions.z;n=normalize(tangent*mapped.x+bitangent*mapped.y+n*mapped.z);if(dot(n,ray.Direction)>0)n=-n;}}}
         if((flags&4)!=0){roughness=max(.045,roughness*materialSamples[2].r);}
         if((flags&8)!=0){metallic=saturate(metallic*materialSamples[3].r);}
-        const float3 hitEmission=EmissionAt(o,uv,footprint);const float occlusion=OcclusionAt(o,uv,footprint);
+        const float3 hitEmission=EmissionAt(o,uv,footprint);const float occlusion=OcclusionAt(o,uv,footprint);SetLobes(o);
         uint character=CharacterType(o);float3 characterTangent=CharacterTangent(n,p0,p1,p2,uv0,uv1,uv2);
         if(character==2){roughness=lerp(roughness,.06,saturate(o.optical.z));metallic=0;}if(character==1)metallic=0;
         if(bounce==0)firstNormal=n;
@@ -581,8 +613,9 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
 #endif
             continue;
         }
-        bool sampledSpecular=lobeChoice<specularProbability;if(bounce==0)primarySpecular=sampledSpecular;
-        if(sampledSpecular){float3 sampledH=SampleVisibleGgx(n,v,roughness*roughness,seed);next=reflect(ray.Direction,sampledH);}
+        // One VNDF sample serves the base specular and the clear coat (coat chosen with CoatProbability).
+        SetLobes(o);const bool coatLobe=rtLobes.coat>0&&Random(seed)<CoatProbability();bool sampledSpecular=coatLobe||lobeChoice<specularProbability;if(bounce==0)primarySpecular=sampledSpecular;
+        if(sampledSpecular){float3 sampledH=SampleVisibleGgx(n,v,coatLobe?rtLobes.coatAlpha:roughness*roughness,seed);next=reflect(ray.Direction,sampledH);}
         else {float3 x=normalize(cross(abs(n.z)<.999?float3(0,0,1):float3(0,1,0),n));float3 y=cross(n,x);float radius=sqrt(Random(seed)),angle=6.2831853*Random(seed);next=x*(radius*cos(angle))+y*(radius*sin(angle))+n*sqrt(max(0,1-radius*radius));}
         float ndl=dot(n,next),ndv=max(dot(n,v),1e-6);
         if(ndl<=0) {
@@ -598,6 +631,7 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
         float pdf=specularProbability*specularPdf+(1-specularProbability)*(1-skinAmount)*diffusePdf;
         float3 specular=distribution*SmithG1(ndl,a2)*SmithG1(ndv,a2)*f/(4*ndl*ndv);
         float3 diffuse=pathOptions.x>.5?(1-f)*(1-metallic)*(1-skinAmount)*occlusion*color/3.14159265:0;
+        [branch]if(HasLobes())LayerLobes(n,v,next,specular,diffuse,pdf);
         if(bounce==0)primaryDiffuseFraction=diffuse/max(specular+diffuse,1e-12);
 #if E999_NRC_SHADER
         NrcSetBrdfPdf(neuralState,max(pdf,1e-6));

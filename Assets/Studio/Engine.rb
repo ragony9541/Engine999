@@ -201,6 +201,8 @@ end
 # 적용되고, AO는 간접 확산광에만 곱합니다(직접광은 그대로). Raster 프로필은 이미시브 색만 쓰고 두 맵은 아직 쓰지 않습니다.
 # 파티클(RT 전용, 그래픽 옵션 없음): physics.particle_system / emit_particles로 만든 PhysX GPU PBD 입자는 RT에서 입자당 팔면체로
 # 그려지고 매 프레임 BLAS를 새로 빌드합니다. emissive 입자는 빛나 보이지만 광원으로 샘플링되지 않습니다. Raster는 그리지 않습니다. Docs/GameSystems.md 참고.
+# 클리어코트·시인(RT, 그래픽 옵션 없음): GLB의 KHR_materials_clearcoat(계수, 거칠기)와 KHR_materials_sheen(색, 거칠기)을 E999 v6로 가져옵니다.
+# 장면에 이런 재질이 있을 때만 전용 셰이더(PureRtLobes)를 써서, 없는 장면의 성능은 그대로입니다. SER/NRC/SHaRC/ReSTIR PT/NTC 경로와 Raster는 기본 재질로 그립니다.
 # 지형(그래픽 옵션 없음): .e999terrain 모델은 RT에서 스플랫(RGBA) 가중치로 레이어 최대 4개의 알베도·노멀·거칠기를 섞습니다.
 # Raster는 스플랫과 레이어 평균색으로 구운 매크로 컬러 맵(최대 1024²)만 그립니다. 에디터 Assets > New terrain..., Docs/GameSystems.md 참고.
 # 텍스처 스트리밍(스크립트 옵션 없음): 에디터 편집 중에는 텍스처를 백그라운드 스레드에서 읽고 프레임당 약 4 ms 예산으로 GPU에 올립니다.

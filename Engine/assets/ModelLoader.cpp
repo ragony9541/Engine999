@@ -136,6 +136,8 @@ namespace e999
             material.emissiveTexture = loadTexture(source.emissiveTexture, TextureColorSpace::SRGB);
             material.occlusionTexture = loadTexture(source.occlusionTexture, TextureColorSpace::Linear);
             material.occlusionStrength = source.occlusionStrength;
+            material.clearcoat = source.clearcoat; material.clearcoatRoughness = source.clearcoatRoughness;
+            material.sheenColor = { source.sheenColor[0], source.sheenColor[1], source.sheenColor[2] }; material.sheenRoughness = source.sheenRoughness;
             material.textureRequests = { sourceRequest(source.albedoTexture, TextureColorSpace::SRGB, source.alphaMasked ? source.alphaCutoff : 0.0f),
                 sourceRequest(source.normalTexture, TextureColorSpace::Linear), sourceRequest(source.roughnessTexture, TextureColorSpace::Linear),
                 sourceRequest(source.metallicTexture, TextureColorSpace::Linear), sourceRequest(source.emissiveTexture, TextureColorSpace::SRGB),

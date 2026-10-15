@@ -123,7 +123,7 @@ D3D12RtRenderer::D3D12RtRenderer(const D3D12Device& device,bool omm,UINT ommLeve
     {
         wchar_t setting[8]{};const bool warm=!(GetEnvironmentVariableW(L"E999_PSO_WARMUP",setting,8)&&setting[0]==L'0');
         std::vector<std::filesystem::path> files;const auto folder=std::filesystem::path(executable).parent_path()/L"Shaders";
-        for(const wchar_t* name:{L"PureRtPtInitial.cso",L"PureRtPtTemporal.cso",L"PureRtPtSpatial.cso",L"PureRtPtFinal.cso",L"PureRtNrcUpdate.cso",L"PureRtNrcQuery.cso",L"PureRtNrcComposite.cso",L"PureRtSharcUpdate.cso",L"PureRtSharcQuery.cso",L"PureRtNtc.cso"})if(std::filesystem::exists(folder/name))files.push_back(folder/name);
+        for(const wchar_t* name:{L"PureRtPtInitial.cso",L"PureRtPtTemporal.cso",L"PureRtPtSpatial.cso",L"PureRtPtFinal.cso",L"PureRtNrcUpdate.cso",L"PureRtNrcQuery.cso",L"PureRtNrcComposite.cso",L"PureRtSharcUpdate.cso",L"PureRtSharcQuery.cso",L"PureRtNtc.cso",L"PureRtLobes.cso"})if(std::filesystem::exists(folder/name))files.push_back(folder/name);
         ComPtr<ID3D12Device> warmDevice=m_Device.Get();ComPtr<ID3D12RootSignature> warmRoot=m_Root;const bool omm=m_Omm;
         if(warm&&!files.empty())std::thread([warmDevice,warmRoot,files,omm]{SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
             for(const auto& file:files){ComPtr<ID3DBlob> blob;if(FAILED(D3DReadFileToBlob(file.c_str(),&blob)))continue;OmmPipelineScope scope(warmDevice.Get(),omm,D3D12Lss::Supported(warmDevice.Get()));D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};pso.pRootSignature=warmRoot.Get();pso.CS={blob->GetBufferPointer(),blob->GetBufferSize()};ComPtr<ID3D12PipelineState> state;warmDevice->CreateComputePipelineState(&pso,IID_PPV_ARGS(&state));}}).detach();
@@ -241,6 +241,10 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
         gpu.emissionGlass={material.emissiveColor.x,material.emissiveColor.y,material.emissiveColor.z,material.glass?1.f:0.f};
         gpu.uvMesh={material.uvScale.x,material.uvScale.y,float(found->second),float((material.albedoTexture?1:0)|(material.normalTexture?2:0)|(material.roughnessTexture?4:0)|(material.metallicTexture?8:0)|(material.characterType<<4)|(m_Acceleration.NativeCurveMesh(UINT(found->second))?512:0)|(material.emissiveTexture?4096:0)|(material.occlusionTexture?8192:0)|(object.particles?16384:0))};
         gpu.optical={std::max(material.thickness,.0001f),material.scatter,material.wetness,material.anisotropy};
+        {// Non-terrain objects keep their lobes in layerTiling (terrain sets it below): clear coat,
+         // coat roughness, sheen roughness, sheen colour (R8G8B8 unorm in float bits). A separate
+         // float4 (384-byte objects) measured 4% slower on the 4K benchmark.
+         UINT sheen=0;for(int c=0;c<3;++c)sheen|=UINT(std::lround(std::clamp((&material.sheenColor.x)[c],0.f,1.f)*255))<<(8*c);float bits;std::memcpy(&bits,&sheen,4);gpu.layerTiling={std::clamp(material.clearcoat,0.f,1.f),std::clamp(material.clearcoatRoughness,0.f,1.f),std::clamp(material.sheenRoughness,0.f,1.f),bits};}
         gpu.materialOptions={material.alphaMasked?1.f:0.f,material.alphaCutoff,material.normalStrength,float(object.mesh->GetIndexCount()/3)};
         // Terrain objects bind their layers below; the baked macro map is for raster only.
         std::array<std::shared_ptr<const Texture>,6> maps{};if(!material.terrain)maps={material.albedoTexture,material.normalTexture,material.roughnessTexture,material.metallicTexture,material.emissiveTexture,material.occlusionTexture};
@@ -278,6 +282,9 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
     {void* mapping=nullptr;D3D12_RANGE read{0,0};Check(m_MeshStrides->Map(0,&read,&mapping),"RT mesh metadata map failed");std::memcpy(mapping,strides.data(),sizeof(strides));m_MeshStrides->Unmap(0,nullptr);}
     m_ObjectData.resize(data.size()*sizeof(ObjectGpu));std::memcpy(m_ObjectData.data(),data.data(),m_ObjectData.size());m_PreviousTransforms.clear();for(auto& object:scene.GetObjects())m_PreviousTransforms.push_back(object.transform.GetMatrix());
     for(UINT s=0;s<UINT(m_Objects.size());++s){m_Objects[s]=Upload(m_Device.Get(),m_ObjectData.size());D3D12_RANGE none{0,0};Check(m_Objects[s]->Map(0,&none,&m_ObjectMapped[s]),"RT object buffer map failed");std::memcpy(m_ObjectMapped[s],m_ObjectData.data(),m_ObjectData.size());m_ObjectDirty[s].clear();m_ObjectDirtyFlag[s].assign(data.size(),0);}
+    // Clear coat / sheen materials select the PureRtLobes variant (created on first use).
+    m_SceneLobes=false;for(auto& object:scene.GetObjects())m_SceneLobes|=object.material.clearcoat>0||object.material.sheenColor.x>0||object.material.sheenColor.y>0||object.material.sheenColor.z>0;
+    if(m_SceneLobes&&!m_LobesState){OmmPipelineScope pipelineScope(m_Device.Get(),m_Omm,D3D12Lss::Supported(m_Device.Get()));wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);ComPtr<ID3DBlob> blob;Check(D3DReadFileToBlob((std::filesystem::path(executable).parent_path()/L"Shaders/PureRtLobes.cso").c_str(),&blob),"Clear coat / sheen RT shader missing");D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};pso.pRootSignature=m_Root.Get();pso.CS={blob->GetBufferPointer(),blob->GetBufferSize()};Check(m_Device->CreateComputePipelineState(&pso,IID_PPV_ARGS(&m_LobesState)),"Clear coat / sheen RT PSO failed");}
     m_Source=&scene; m_HasHistory=false; m_Samples=0;
 }
 void D3D12RtRenderer::SetDlssOptions(const D3D12Device& device,D3D12CommandContext& context,unsigned quality,unsigned model,unsigned multiplier,bool reconstruction){
@@ -487,7 +494,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
         list->SetPipelineState(m_SharcStates[2].Get());list->Dispatch((SharcCapacity+63)/64,1,1);++m_SharcDispatches;
         list->ResourceBarrier(1,&barrier);
     }
-    const bool ntcPath=m_NtcEnabled&&m_NtcState&&!neural&&!sharc&&!m_Ser;ID3D12PipelineState* basePath=ntcPath?m_NtcState.Get():m_State.Get();
+    const bool ntcPath=m_NtcEnabled&&m_NtcState&&!neural&&!sharc&&!m_Ser;const bool lobesPath=!ntcPath&&m_SceneLobes&&m_LobesState&&!neural&&!sharc&&!m_Ser;ID3D12PipelineState* basePath=ntcPath?m_NtcState.Get():lobesPath?m_LobesState.Get():m_State.Get();
     list->SetPipelineState(neural?m_NrcStates[1].Get():sharc?m_SharcStates[3].Get():basePath);
     if(m_ReGir){list->SetPipelineState(m_ReGirState.Get());list->Dispatch((RT_REGIR_SLOTS+63)/64,1,1);D3D12_RESOURCE_BARRIER sync{};sync.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;list->ResourceBarrier(1,&sync);++m_ReGirDispatches;}
     if(m_Ser){bindTracing(m_Ser->Root());auto extension=m_Heap->GetGPUDescriptorHandleForHeapStart();extension.ptr+=(RT_SRV_COUNT+RT_UAV_COUNT)*UINT64(m_Stride);m_Ser->Record(list,neural?1:sharc?2:0,extension,m_InputWidth,m_InputHeight);bindTracing(m_Root.Get());}

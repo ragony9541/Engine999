@@ -62,6 +62,8 @@ public:
     void SetAtmosphere(const AtmosphereSettings& settings);
     const AtmosphereState& Atmosphere()const{return m_Atmosphere;}
     UINT64 AtmosphereUpdates()const{return m_AtmosphereUpdates;}
+    // True when the prepared scene uses clear coat / sheen and the base path runs PureRtLobes.
+    bool LobesActive()const{return m_SceneLobes&&m_LobesState;}
     UINT64 ExposureDispatches()const{return m_ExposureDispatches;}
     void AdvanceWind(float seconds);
     void SetWindEnabled(bool enabled){if(m_WindEnabled!=enabled){m_WindEnabled=enabled;m_HasHistory=false;}}
@@ -170,6 +172,7 @@ private:
     std::array<void*,2> m_ObjectMapped{};std::array<std::vector<UINT>,2> m_ObjectDirty;std::array<std::vector<unsigned char>,2> m_ObjectDirtyFlag;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_Frames,m_Times;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_SkyLut;Microsoft::WRL::ComPtr<ID3D12Resource> m_SkyTexture;D3D12_RESOURCE_STATES m_SkyTextureState=D3D12_RESOURCE_STATE_COMMON;UINT64 m_SkyTextureVersion=0;AtmosphereSettings m_AtmosphereSettings;AtmosphereState m_Atmosphere;UINT64 m_AtmosphereUpdates=0;
+    bool m_SceneLobes=false;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_LobesState;
     // Per frame slot: up to RT_MAX_LIGHTS current / previous local lights (root SRVs 24/25).
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_LightBuffers,m_PreviousLightBuffers;
     std::array<bool,2> m_Pending{};

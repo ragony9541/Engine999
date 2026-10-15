@@ -53,6 +53,11 @@ namespace e999
         std::string emissiveTexture;
         std::string occlusionTexture;
         float occlusionStrength = 1;
+        // Version 6 (C-4): clear coat layer (KHR_materials_clearcoat factors, 0..1) and sheen
+        // (KHR_materials_sheen colour 0..1 and roughness 0..1).
+        float clearcoat = 0, clearcoatRoughness = 0.03f;
+        std::array<float, 3> sheenColor{ 0, 0, 0 };
+        float sheenRoughness = 0.3f;
         // Terrain (B-4): generated from a .e999terrain descriptor, never written to E999 files.
         // The RGBA splat map weights layers 0..3 (tiled every layerMeters, own roughness).
         bool terrain = false;
@@ -91,7 +96,7 @@ namespace e999
     class E999File
     {
     public:
-        static constexpr std::uint32_t Version = 5;
+        static constexpr std::uint32_t Version = 6;
         static void Save(const std::filesystem::path& path, const ModelAsset& asset);
         static ModelAsset Load(const std::filesystem::path& path);
         static void Validate(const ModelAsset& asset);

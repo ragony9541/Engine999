@@ -6,7 +6,7 @@ float3 RAB_GetSurfaceWorldPos(RAB_Surface surface){return surface.position;}
 float3 GiReflectedRadiance(float3 position,float3 radiance,RAB_Surface surface){
     float3 delta=position-surface.position;float distanceSquared=dot(delta,delta);if(distanceSquared<1e-10||!RAB_IsSurfaceValid(surface))return 0;
     float3 direction=delta*rsqrt(distanceSquared);float pdf;
-    return max(radiance*EvaluateBrdf(surface.normal,surface.view,direction,surface.color,surface.roughness,surface.metallic,pdf)*max(dot(surface.normal,direction),0),0);
+    SetSurfaceLobes(surface.objectId);return max(radiance*EvaluateBrdf(surface.normal,surface.view,direction,surface.color,surface.roughness,surface.metallic,pdf)*max(dot(surface.normal,direction),0),0);
 }
 float RAB_GetGISampleTargetPdfForSurface(float3 position,float3 radiance,RAB_Surface surface){return dot(GiReflectedRadiance(position,radiance,surface),float3(.2126,.7152,.0722));}
 bool RAB_ValidateGISampleWithJacobian(inout float jacobian){return isfinite(jacobian)&&jacobian>.1&&jacobian<10;}

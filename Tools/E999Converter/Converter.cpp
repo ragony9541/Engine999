@@ -136,11 +136,22 @@ namespace e999
                 {
                     const auto& s = *source;
                     Require(s.alpha_mode != cgltf_alpha_mode_blend, "Alpha BLEND materials are not supported; use OPAQUE or MASK.");
-                    Require(!s.has_pbr_specular_glossiness && !s.has_clearcoat && !s.has_transmission && !s.has_volume
-                        && !s.has_specular && !s.has_sheen && !s.has_iridescence && !s.has_diffuse_transmission
+                    Require(!s.has_pbr_specular_glossiness && !s.has_transmission && !s.has_volume
+                        && !s.has_specular && !s.has_iridescence && !s.has_diffuse_transmission
                         && !s.has_anisotropy && !s.has_dispersion && !s.unlit && s.extensions_count == 0,
                         "Unsupported material extension. Export a basic metallic-roughness material.");
                     if (s.has_ior) Require(s.ior.ior == 1.5f, "Custom material IOR is not supported by the opaque renderer.");
+                    // Clear coat / sheen factors (RT). Their textures are not imported yet.
+                    if (s.has_clearcoat)
+                    {
+                        m.clearcoat = std::clamp(s.clearcoat.clearcoat_factor, 0.0f, 1.0f); m.clearcoatRoughness = std::clamp(s.clearcoat.clearcoat_roughness_factor, 0.0f, 1.0f);
+                        if (s.clearcoat.clearcoat_texture.texture || s.clearcoat.clearcoat_roughness_texture.texture || s.clearcoat.clearcoat_normal_texture.texture) result.warnings.push_back("Clear coat textures are not imported; the clear coat factors are used.");
+                    }
+                    if (s.has_sheen)
+                    {
+                        for (int c = 0; c < 3; ++c) m.sheenColor[c] = std::clamp(s.sheen.sheen_color_factor[c], 0.0f, 1.0f); m.sheenRoughness = std::clamp(s.sheen.sheen_roughness_factor, 0.0f, 1.0f);
+                        if (s.sheen.sheen_color_texture.texture || s.sheen.sheen_roughness_texture.texture) result.warnings.push_back("Sheen textures are not imported; the sheen factors are used.");
+                    }
                     // Emission: factor x KHR_materials_emissive_strength, optional sRGB texture.
                     for (int c = 0; c < 3; ++c) { Require(std::isfinite(s.emissive_factor[c]) && s.emissive_factor[c] >= 0 && s.emissive_factor[c] <= 1, "Emissive factor must be 0..1."); m.emissive[c] = s.emissive_factor[c]; }
                     if (s.has_emissive_strength) { Require(std::isfinite(s.emissive_strength.emissive_strength) && s.emissive_strength.emissive_strength >= 0 && s.emissive_strength.emissive_strength <= 1000, "Emissive strength must be 0..1000."); m.emissiveStrength = s.emissive_strength.emissive_strength; }

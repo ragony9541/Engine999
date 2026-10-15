@@ -51,6 +51,10 @@ namespace e999
         std::shared_ptr<const Texture> emissiveTexture;
         std::shared_ptr<const Texture> occlusionTexture;
         float occlusionStrength = 1.0f;
+        // C-4 (RT): clear coat layer over the base (IOR 1.5 GGX, own roughness) and a Charlie sheen lobe.
+        float clearcoat = 0.0f, clearcoatRoughness = 0.03f;
+        DirectX::XMFLOAT3 sheenColor{ 0, 0, 0 };
+        float sheenRoughness = 0.3f;
         // Terrain (B-4): RT blends up to four tiled layers by the RGBA splat map; raster draws
         // albedoTexture, a macro colour map baked from the splat and the layers' mean colours.
         bool terrain = false;
