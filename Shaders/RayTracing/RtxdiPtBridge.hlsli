@@ -107,7 +107,7 @@ RTXDI_PTBufferIndices PtBuffers(){RTXDI_PTBufferIndices p=(RTXDI_PTBufferIndices
  float3 diffuse=nrdDiffuse[pixel].rgb+diffuseFraction*indirect,specular=nrdSpecular[pixel].rgb+(1-diffuseFraction)*indirect,color=radianceImage[pixel].rgb+indirect;
  RayDesc cameraRay;cameraRay.Origin=eye.xyz;cameraRay.Direction=normalize(surface.position-eye.xyz);cameraRay.TMin=.00001;cameraRay.TMax=300;uint fogSeed=uint(pixel.x*1973+pixel.y*9277+uint(parameters.z)*26699+911);color=CameraFog(color,cameraRay,surface.depth,fogSeed);
  if(nrdOptions.x>.5){float transmission=exp(-fogOptions.x*max(surface.depth-fogOptions.y,0));diffuse*=transmission;specular*=transmission;nrdDiffuse[pixel]=RELAX_FrontEnd_PackRadianceAndHitDist(diffuse/max(rrDiffuseAlbedo[pixel].rgb,1e-4),hitDistance,true);nrdSpecular[pixel]=RELAX_FrontEnd_PackRadianceAndHitDist(specular/max(rrSpecularAlbedo[pixel].rgb,1e-4),hitDistance,true);nrdResidual[pixel]=float4(VolumeResidual(pixel,color-diffuse-specular),1);}
- rrSpecularDistance[pixel]=hitDistance;color=min(color,10000);float3 accumulated=parameters.w>0?lerp(color,accumulation[pixel].rgb,parameters.w):color;accumulation[pixel]=float4(accumulated,1);radianceImage[pixel]=float4(accumulated,1);if(frameJitter.z<.5)outputImage[pixel]=float4(Srgb(Filmic(accumulated*counts.y)),1);
+ rrSpecularDistance[pixel]=hitDistance;color=min(color,10000);float3 accumulated=parameters.w>0?lerp(color,accumulation[pixel].rgb,parameters.w):color;accumulation[pixel]=float4(accumulated,1);radianceImage[pixel]=float4(accumulated,1);if(frameJitter.z<.5)outputImage[pixel]=float4(Srgb(Filmic(accumulated*SceneExposure())),1);
 }
 
 

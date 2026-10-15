@@ -155,6 +155,12 @@ def configure_graphics
   graphics.rt.bloom = true
   graphics.rt.bloom_strength = 0.09 # 0..2. Raster와 독립적인 값.
   graphics.rt.exposure = 1.5 # RT 수동 노출 -10..10 EV. 실내/갤러리 기준값. 밝은 야외 씬은 0 부근으로 낮추세요.
+  graphics.rt.auto_exposure = false # true: GPU가 화면 중앙 가중 평균 밝기를 재서 노출을 자동 조절. exposure는 보정값(EV)이 됩니다.
+  graphics.rt.auto_exposure_speed = 1.5 # 0.1..10. 클수록 밝기 변화에 빨리 적응(1/초).
+  graphics.rt.color_grading = false # true: 톤매핑 뒤 색 보정(아래 3개 값) 적용.
+  graphics.rt.saturation = 1.0 # 0..2. 1 원본, 0 흑백.
+  graphics.rt.contrast = 1.0 # 0.5..2. 중간 회색 기준 대비.
+  graphics.rt.temperature = 0.0 # -1(차갑게)..1(따뜻하게). 밝기는 유지.
   graphics.rt.wind = true # RT 씬의 바람 변형.
 
   # DLSS 4.5 (DLSS 5 제외). GPU 지원 여부는 에디터 상태 표시에서 확인하세요.

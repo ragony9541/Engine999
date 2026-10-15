@@ -46,7 +46,30 @@ end
 
 `audio.play`는 재생 ID를 반환한다. `volume: 0..4`, `pitch: 0.25..4`, `loop: true/false`, 선택적 `position: [x,y,z]`를 받는다. `audio.update(id, volume:, pitch:, position:)`, `audio.stop(id)`, `audio.stop_all`을 지원한다. XAudio2가 최대 64개 음원을 동시에 재생하고 종료 음원을 정리한다. Pause는 재생도 멈춘다. Stop/장면 전환은 해당 실행의 음원을 해제한다.
 
-파일은 프로젝트 Assets 아래 `.wav`: mono/stereo PCM 8/16/24/32 bit 또는 float32, 8~192 kHz, 파일당 64 MiB까지다. 공간 음원은 mono이며 카메라와의 거리 감쇠와 좌우 방향을 반영한다. Assets Import에서 WAV를 고르면 `Assets/Audio`에 복사한다. MP3/OGG, 음향 차폐·반사·HRTF는 이번 기본 기능에 포함하지 않는다. 오디오 장치를 열지 못하거나 파일이 잘못되면 실행 오류 추적에 표시된다.
+파일은 프로젝트 Assets 아래에 둔다.
+
+- **`.wav`**: mono/stereo PCM 8/16/24/32 bit 또는 float32, 8~192 kHz, 파일당 64 MiB까지.
+- **`.mp3` / `.m4a`(AAC) / `.wma`**: Windows Media Foundation으로 16-bit PCM으로 디코드한다. 파일 256 MiB, 디코드 결과 512 MiB, mono/stereo까지.
+
+공간 음원은 mono이며 카메라와의 거리 감쇠와 좌우 방향을 반영한다. Assets Import에서 오디오를 고르면 `Assets/Audio`에 복사한다. OGG, 음향 차폐·반사·HRTF는 아직 없다.
+
+## 게임패드
+
+XInput 컨트롤러 0..3을 지원한다. 창에 포커스가 있을 때만 입력이 들어간다.
+
+```ruby
+def update(dt)
+  pad = input.gamepad(0)
+  return unless pad.connected?
+  x, y = pad.left_stick          # -1..1, 데드존 제거
+  jump if pad.pressed?(:a)       # 이번 틱에 눌림
+  input.rumble(0, pad.right_trigger, 0)  # 저주파/고주파 모터 0..1
+end
+```
+
+- **버튼**: `:a :b :x :y :start :back :left_shoulder :right_shoulder :left_thumb :right_thumb :dpad_up :dpad_down :dpad_left :dpad_right`
+- **트리거**: `left_trigger` / `right_trigger` (0..1)
+- **진동**: Stop이나 Run 종료 시 멈춘다. 빈 슬롯은 2초마다 다시 검사한다. 오디오 장치를 열지 못하거나 파일이 잘못되면 실행 오류 추적에 표시된다.
 
 ## 게임 UI
 

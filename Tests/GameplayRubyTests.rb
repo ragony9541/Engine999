@@ -29,4 +29,10 @@ Dir.mktmpdir do |folder|
  voice=audio.play('Assets/test.wav');skeletal.visemes(1,voice,cues:[[0,{'MouthWide'=>0}],[1,{'MouthWide'=>1}]]);audio.levels([voice.to_s,'0.2','0.5']);skeletal.update(0);need(skeletal.commands.last[2]=='MouthWide'&&skeletal.commands.last[3]==0.5,'Timed visemes failed')
  skeletal.knockdown(1,seconds:0.1);skeletal.update(0.2);need(skeletal.commands.any? { |c| c[0]=='RAGDOLL'&&c[2]==0 },'Auto recovery did not request standing');skeletal.ragdoll_states(['1','0']);skeletal.update(0.01);need(!skeletal.ragdoll_active?(1),'Native recovery status ignored')
 end
+pad=input.gamepad(0);need(!pad.connected?&&!pad.down?(:a),'Gamepad default state')
+input.gamepad_assign(%w[0 1 4096 0.5 -0.25 0 0 0.75 0]);need(pad.connected?&&pad.down?(:a)&&pad.pressed?(:a)&&pad.left_stick==[0.5,-0.25]&&pad.left_trigger==0.75,'Gamepad state was not assigned')
+input.gamepad_assign(%w[0 1 4096 0 0 0 0 0 0]);need(pad.down?(:a)&&!pad.pressed?(:a),'Gamepad press edge repeated')
+input.rumble(0,0.5,1);need(input.commands.last==['RUMBLE',0,0.5,1],'Rumble command missing');bad=false;begin;input.rumble(0,2,0);rescue RuntimeError;bad=true;end;need(bad,'Rumble range not validated')
+bad=false;begin;pad.down?(:turbo);rescue RuntimeError;bad=true;end;need(bad,'Unknown gamepad button accepted')
+puts 'Gamepad state / edges / rumble passed.'
 puts 'Combat obstruction / factions / cooldown / death / reward once / inventory persistence / interaction LOS / dialogue / checkpoint / AI obstruction / smooth movement / dodge / orbit / audio lips / visemes passed.'

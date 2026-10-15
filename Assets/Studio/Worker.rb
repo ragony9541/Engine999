@@ -47,8 +47,8 @@ class StudioGraphicsGroup
   end
 end
 class StudioGraphics
-  KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure renderer width height bloom_strength exposure fog_density fog_start environment sun rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_skin_mean_free_path rt_skin_anisotropy rt_skin_steps rt_texture_filter rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_omm_level rt_ser rt_nrc rt_nrc_bounds rt_nrc_threshold rt_nrc_iterations rt_nrc_learning_rate rt_sharc rt_sharc_scale rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_focus_distance rt_lens_radius rt_motion_blur rt_shutter_fraction rt_advanced_glass rt_glass_dispersion rt_advanced_volume rt_volume_height_falloff rt_volume_noise rt_volume_anisotropy rt_volume_bounces rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise rt_bounces dlss_quality dlss_model frame_multiplier half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug ao_samples ssr_steps normal_strength preserve_aspect rt_accumulation rt_exposure]
-  BOOLEAN_KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_ser rt_nrc rt_sharc rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_motion_blur rt_advanced_glass rt_advanced_volume rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug preserve_aspect rt_accumulation].freeze
+  KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure renderer width height bloom_strength exposure fog_density fog_start environment sun rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_skin_mean_free_path rt_skin_anisotropy rt_skin_steps rt_texture_filter rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_omm_level rt_ser rt_nrc rt_nrc_bounds rt_nrc_threshold rt_nrc_iterations rt_nrc_learning_rate rt_sharc rt_sharc_scale rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_focus_distance rt_lens_radius rt_motion_blur rt_shutter_fraction rt_advanced_glass rt_glass_dispersion rt_advanced_volume rt_volume_height_falloff rt_volume_noise rt_volume_anisotropy rt_volume_bounces rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise rt_bounces dlss_quality dlss_model frame_multiplier half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug ao_samples ssr_steps normal_strength preserve_aspect rt_accumulation rt_exposure rt_auto_exposure rt_auto_exposure_speed rt_color_grading rt_saturation rt_contrast rt_temperature]
+  BOOLEAN_KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_ser rt_nrc rt_sharc rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_motion_blur rt_advanced_glass rt_advanced_volume rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug preserve_aspect rt_accumulation rt_auto_exposure rt_color_grading].freeze
   RASTER=%i[ssao gtao ssr bloom taa fog dynamic_probe auto_exposure half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight ao_debug motion_debug cascade_debug ao_samples ssr_steps bloom_strength exposure fog_density fog_start environment sun normal_strength].to_h { |k| [k,k] }.freeze
   RT=KEYS.select { |k| k.to_s.start_with?('rt_') }.to_h { |k| [k.to_s.delete_prefix('rt_').to_sym,k] }.merge(%i[bloom bloom_strength fog fog_density fog_start wind dlss_quality dlss_model frame_multiplier].to_h { |k| [k,k] }).merge(dlss: :dlss_quality, frame_generation: :frame_multiplier, texture_filtering: :rt_texture_filter, transformer_model: :dlss_model).freeze
   def initialize; @changes={}; @profiles={raster:{},rt:{}}; @renderer=:raster; @profile_dirty=false; end
@@ -184,6 +184,22 @@ class StudioInput
   def down?(key);@down[code(key)];end
   def pressed?(key);@pressed[code(key)];end
   def axis(negative,positive);(down?(positive) ? 1.0 : 0.0)-(down?(negative) ? 1.0 : 0.0);end
+  # XInput pads 0..3: input.gamepad(0).down?(:a), .pressed?(:start), .left_stick => [x,y] (-1..1),
+  # .left_trigger (0..1); input.rumble(0, low, high) with motor speeds 0..1 (0,0 stops).
+  def commands;@commands||=[];end
+  def gamepad(index=0);raise 'Gamepad index must be 0..3' unless index.is_a?(Integer)&&index.between?(0,3);(@pads||=Array.new(4) { StudioGamepad.new })[index];end
+  def gamepad_assign(fields);gamepad(Integer(fields[0])).assign(fields.drop(1));end
+  def rumble(index,low,high);gamepad(index);raise 'Rumble speeds must be 0..1' unless [low,high].all? { |v| v.is_a?(Numeric)&&v.finite?&&v.between?(0,1) };commands<<['RUMBLE',index,low,high];end
+end
+class StudioGamepad
+  BUTTONS={dpad_up:0x0001,dpad_down:0x0002,dpad_left:0x0004,dpad_right:0x0008,start:0x0010,back:0x0020,left_thumb:0x0040,right_thumb:0x0080,left_shoulder:0x0100,right_shoulder:0x0200,a:0x1000,b:0x2000,x:0x4000,y:0x8000}.freeze
+  attr_reader :left_stick, :right_stick, :left_trigger, :right_trigger
+  def initialize;@connected=false;@buttons=0;@previous=0;@left_stick=[0.0,0.0];@right_stick=[0.0,0.0];@left_trigger=0.0;@right_trigger=0.0;end
+  def assign(fields);@previous=@buttons;@connected=fields[0]=='1';@buttons=Integer(fields[1]);axes=fields[2,6].map { |v| Float(v) };@left_stick=axes[0,2];@right_stick=axes[2,2];@left_trigger,@right_trigger=axes[4,2];end
+  def connected?;@connected;end
+  def bit(button);BUTTONS.fetch(button) { raise "Unknown gamepad button: #{button}" };end
+  def down?(button);@buttons&bit(button)!=0;end
+  def pressed?(button);mask=bit(button);@buttons&mask!=0&&@previous&mask==0;end
 end
 class StudioCamera
   attr_reader :commands, :yaw
@@ -382,6 +398,8 @@ while (line=STDIN.gets)
       entities.fetch(Integer(fields[0])).world_position=fields.drop(1).map { |v| Float(v) }
     when 'INPUT'
       input.assign(fields)
+    when 'GAMEPAD'
+      input.gamepad_assign(fields)
     when 'ENTITY'
       id=fields.shift.to_i; values=fields.map { |v| Float(v) }
       if entities[id]; entities[id].assign(values); else entities[id]=StudioEntity.new(id,values); end
@@ -406,6 +424,7 @@ while (line=STDIN.gets)
       unless logs.empty?; protocol.puts("LOG\t#{escape.call(logs.join)}"); end; logs.clear
       graphics.drain.each { |key,value| protocol.puts(['GRAPHICS',key,value].join("\t")) }
       physics.commands.each { |command| protocol.puts(command.join("\t")) }; physics.commands.clear
+      input.commands.each { |command| protocol.puts(command.join("\t")) }; input.commands.clear
       scene.commands.each { |command| protocol.puts(command.join("\t")) };scene.commands.clear
       debug.values.each { |name,value| protocol.puts("WATCH\t#{escape.call(name)}\t#{escape.call(value)}") }
       skeletal.commands.each { |command| protocol.puts(command.join("\t")) };skeletal.commands.clear

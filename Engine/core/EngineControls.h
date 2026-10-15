@@ -4,6 +4,7 @@
 #include <array>
 #include <map>
 #include "Engine/gameplay/GameServices.h"
+#include "Engine/core/Gamepad.h"
 namespace e999 {
 enum class RendererMode { Raster, RayTracing };
 enum class PreviewScene { Gallery, Features, Materials };
@@ -22,6 +23,7 @@ struct EngineControls {
  bool rtGiPtTemporal=true,rtGiMotionSpatial=true;
  bool rtOmm=false;unsigned rtOmmLevel=6;
  bool rtSer=false;bool rtNrc=false;float rtNrcBounds=1024.f,rtNrcThreshold=.1f,rtNrcLearningRate=.01f;unsigned rtNrcIterations=4; bool rtSharc=false;float rtSharcScale=64.f;
+ bool rtAutoExposure=false,rtColorGrading=false;float rtAutoExposureSpeed=1.5f,rtSaturation=1,rtContrast=1,rtTemperature=0;
  float rtExposure=0;bool rtGi=true,rtDenoise=true,rtRayReconstruction=false,rtNrd=false,rtReGir=false,rtReStirPt=false,rtMegaGeometry=false,rtReStirDi=false,rtReStirGi=false;unsigned rtBounces=3;
  bool vsync=false, bloom=true, ao=false, gtao=true, ssr=false, taa=true;
  bool fog=true, halfFog=true, sunScattering=false, localScattering=false;
@@ -34,6 +36,8 @@ struct EngineControls {
  bool preserveAspect=true;
  bool focusSelection=false;
  std::array<bool,256> inputDown{},inputPressed{};float mouseX=0,mouseY=0;
+ // XInput pads polled by the application; rumble (low, high 0..1) is set by scripts.
+ std::array<GamepadState,GamepadInput::MaxPads> gamepads{};std::array<std::array<float,2>,GamepadInput::MaxPads> rumble{};
  std::uint64_t viewCamera=0;bool cameraScriptOwned=false;float gameFov=0;
  bool gameCamera=false,cameraRequested=false;std::array<float,3> cameraEye{},cameraTarget{};
  float bloomStrength=.09f, exposure=-.3f, fogDensity=.0008f, fogStart=6.f;

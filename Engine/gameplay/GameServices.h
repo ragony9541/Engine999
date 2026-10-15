@@ -20,4 +20,7 @@ private:struct Impl;std::unique_ptr<Impl> m_Impl;
 };
 // Stable project identity is bundled with the game, never the extraction path.
 std::filesystem::path EnsureGameIdentity(const std::filesystem::path& root);
+// Decodes a WAV/MP3/M4A/WMA file exactly as playback does (validation, tests, editor info).
+struct AudioClipInfo{unsigned channels=0,sampleRate=0;std::size_t frames=0;float peak=0;};
+AudioClipInfo ProbeAudioFile(const std::filesystem::path& file);
 }

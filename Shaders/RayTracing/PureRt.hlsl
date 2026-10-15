@@ -56,6 +56,8 @@ cbuffer Frame : register(b0) {
     float4 postOptions; // bloom strength, threshold, soft knee
     float4 fogOptions; // extinction, start distance, scattering albedo, phase asymmetry
     float4 cameraForward,nrdOptions,regirOptions,ptOptions,lensOptions,motionOptions,volumeOptions,glassOptions,sharcOptions,skinOptions;
+    float4 exposureOptions; // auto-exposure speed (/s), frame dt (s), compensation EV, reset
+    float4 gradeOptions; // saturation, contrast, temperature, enabled
 };
 // Up to RT_MAX_LIGHTS local lights (counts.x); previous frame for temporal reuse.
 StructuredBuffer<LightData> lights : register(RT_LIGHT_REGISTER);
@@ -233,7 +235,10 @@ float3 CharacterTangent(float3 n,float3 p0,float3 p1,float3 p2,float2 uv0,float2
 #include "SkinRandomWalk.hlsli"
 // Scale a radiance sample so its exposed luminance stays below limit. Used to
 // suppress fireflies; exposure-relative so bright and dark scenes behave alike.
-float3 ClampExposed(float3 radiance,float limit){float exposed=dot(radiance,float3(.2126,.7152,.0722))*counts.y;return exposed>limit?radiance*(limit/exposed):radiance;}
+// Auto exposure state written by ExposureMain: x linear exposure, y EV, z measured luminance, w valid.
+RWStructuredBuffer<float4> exposureState:register(u0,space5);
+float SceneExposure(){return postOptions.w>.5?exposureState[0].x:counts.y;}
+float3 ClampExposed(float3 radiance,float limit){float exposed=dot(radiance,float3(.2126,.7152,.0722))*SceneExposure();return exposed>limit?radiance*(limit/exposed):radiance;}
 float FogPhase(float cosine){float g=fogOptions.w;return (1-g*g)/(12.5663706*pow(max(1+g*g-2*g*cosine,1e-6),1.5));}
 #include "RtVolume.hlsli"
 float3 CameraFogWithTransmission(float3 color,RayDesc cameraRay,float depth,inout uint seed,out float surfaceTransmission){
@@ -605,7 +610,7 @@ void Main(uint3 dispatch : SV_DispatchThreadID) {
     float3 accumulated=parameters.w>0 ? lerp(color,accumulation[pixel].rgb,parameters.w):color;
     if(!ptPrimary)accumulation[pixel]=float4(accumulated,1);
     if(ptPrimary){accumulated=color;nrdDiffuse[pixel]=float4(diffuseRadiance,0);nrdSpecular[pixel]=float4(specularRadiance,0);nrdViewZ[pixel]=primaryDistance*max(dot(ray.Direction,cameraForward.xyz),.001);}
-    if(frameJitter.z<.5&&pathOptions.z<.5)outputImage[pixel]=float4(Srgb(Filmic(accumulated*counts.y)),1);
+    if(frameJitter.z<.5&&pathOptions.z<.5)outputImage[pixel]=float4(Srgb(Filmic(accumulated*SceneExposure())),1);
     if(frameJitter.w>0){
         radianceImage[pixel]=float4(accumulated,1);
         bool hit=primaryId!=0;float3 hitPosition=ray.Origin+ray.Direction*primaryDistance;normalIdImage[pixel]=float4(primaryNormal,primaryId);
@@ -648,7 +653,7 @@ void GiSpatialMain(uint3 dispatch:SV_DispatchThreadID){
             nrdResidual[pixel]+=float4(residualDelta,0);
             volumeHistory[pixel]+=float4(residualDelta,0);
         }
-        if(frameJitter.z<.5&&pathOptions.z<.5)outputImage[pixel]=float4(Srgb(Filmic(hdr*counts.y)),1);
+        if(frameJitter.z<.5&&pathOptions.z<.5)outputImage[pixel]=float4(Srgb(Filmic(hdr*SceneExposure())),1);
     }else RTXDI_StoreGIReservoir(result,buffers,pixel,side);
 }
 float3 BasePostHdr(uint2 pixel){[branch]if(frameJitter.z>.5)return upscaledImage[pixel].rgb;[branch]if(pathOptions.z>.5)return filteredImage[pixel].rgb;return radianceImage[pixel].rgb;}
@@ -660,7 +665,7 @@ float3 BloomPrefilter(float3 color){float brightness=dot(color,float3(.2126,.715
 void BloomMain(uint3 dispatch:SV_DispatchThreadID){
     uint2 pixel=dispatch.xy;uint width,height;bloomLevels[bloomLevel].GetDimensions(width,height);if(any(pixel>=uint2(width,height)))return;
     float3 sum=0;uint2 size=uint2(counts.zw);if(bloomLevel>0)bloomLevels[bloomLevel-1].GetDimensions(size.x,size.y);
-    for(uint y=0;y<2;++y)for(uint x=0;x<2;++x){uint2 q=min(pixel*2+uint2(x,y),size-1);[branch]if(bloomLevel==0)sum+=BloomPrefilter(PostHdr(q)*counts.y);else sum+=bloomLevels[bloomLevel-1][q].rgb;}
+    for(uint y=0;y<2;++y)for(uint x=0;x<2;++x){uint2 q=min(pixel*2+uint2(x,y),size-1);[branch]if(bloomLevel==0)sum+=BloomPrefilter(PostHdr(q)*SceneExposure());else sum+=bloomLevels[bloomLevel-1][q].rgb;}
     bloomLevels[bloomLevel][pixel]=float4(sum*.25,1);
 }
 float3 BloomAt(uint level,float2 uv){
@@ -668,11 +673,34 @@ float3 BloomAt(uint level,float2 uv){
     float3 a=bloomLevels[level][clamp(base,0,size)].rgb,b=bloomLevels[level][clamp(base+int2(1,0),0,size)].rgb,c=bloomLevels[level][clamp(base+int2(0,1),0,size)].rgb,d=bloomLevels[level][clamp(base+1,0,size)].rgb;
     return lerp(lerp(a,b,fraction.x),lerp(c,d,fraction.x),fraction.y);
 }
+// One group: 4096 stratified samples of the post input, centre weighted, reduced to a
+// log-average luminance. The EV moves toward key 0.18 (+compensation) with exponential
+// adaptation; the first frame or a reset snaps.
+groupshared float exposureLogs[256];groupshared float exposureWeights[256];
+[numthreads(256,1,1)]
+void ExposureMain(uint3 thread:SV_GroupThreadID){
+    uint i=thread.x;float sum=0,weight=0;uint2 size=uint2(counts.zw);
+    for(uint s=0;s<16;++s){uint index=i*16+s;float2 uv=(float2(index%64,index/64)+.5)/64;uint2 pixel=min(uint2(uv*float2(size)),size-1);
+        float luminance=dot(PostHdr(pixel),float3(.2126,.7152,.0722));float2 d=uv-.5;float w=exp(-dot(d,d)*6);
+        if(isfinite(luminance)){sum+=log2(max(luminance,1e-5))*w;weight+=w;}}
+    exposureLogs[i]=sum;exposureWeights[i]=weight;GroupMemoryBarrierWithGroupSync();
+    for(uint stride=128;stride>0;stride>>=1){if(i<stride){exposureLogs[i]+=exposureLogs[i+stride];exposureWeights[i]+=exposureWeights[i+stride];}GroupMemoryBarrierWithGroupSync();}
+    if(i==0){
+        float average=exposureLogs[0]/max(exposureWeights[0],1e-6);float target=clamp(log2(.18)-average+exposureOptions.z,-14,14);
+        float4 state=exposureState[0];bool valid=state.w>.5&&exposureOptions.w<.5&&isfinite(state.y);
+        float ev=valid?state.y+(target-state.y)*saturate(1-exp(-exposureOptions.x*exposureOptions.y)):target;
+        exposureState[0]=float4(exp2(ev),ev,exp2(average),1);
+    }
+}
+// Display-linear grading after the filmic curve: white balance keeps luminance, then
+// saturation around luminance and contrast around middle grey.
+float3 WhiteBalance(float3 color){if(gradeOptions.w<.5)return color;float3 balance=float3(1+.2*gradeOptions.z,1,1-.2*gradeOptions.z);return color*balance/dot(balance,float3(.2126,.7152,.0722));}
+float3 Grade(float3 color){if(gradeOptions.w<.5)return color;float luminance=dot(color,float3(.2126,.7152,.0722));color=max(luminance+(color-luminance)*gradeOptions.x,0);return saturate(.18*pow(max(color,0)/.18,gradeOptions.y));}
 [numthreads(8,8,1)]
 void ToneMain(uint3 dispatch:SV_DispatchThreadID){
-    uint2 pixel=dispatch.xy;if(any(pixel>=uint2(counts.zw)))return;float3 color=PostHdr(pixel)*counts.y;
+    uint2 pixel=dispatch.xy;if(any(pixel>=uint2(counts.zw)))return;float3 color=PostHdr(pixel)*SceneExposure();
     if(postOptions.x>0){float3 bloom=0;float2 uv=(float2(pixel)+.5)/counts.zw;for(uint level=0;level<6;++level)bloom+=BloomAt(level,uv);color+=bloom*(postOptions.x/6);}
-    outputImage[pixel]=float4(Srgb(Filmic(color)),1);
+    outputImage[pixel]=float4(Srgb(Grade(Filmic(WhiteBalance(color)))),1);
 }
 
 // RT-owned edge-aware spatial filter. Raw accumulation is never fed back from filtered pixels.

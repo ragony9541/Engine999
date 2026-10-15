@@ -25,7 +25,8 @@ PureRtSharcQuery.cso 733976
 PureRtSharcResolve.cso 8156
 PureRtSharcSer.cso 787847
 PureRtSharcUpdate.cso 477048
-PureRtTone.cso 7370
+PureRtTone.cso 8560
+PureRtExposure.cso 7940
 RtClusterPack.cso 4329
 RtHairResolve.cso 4587
 RtHistoryProbe.cso 4154

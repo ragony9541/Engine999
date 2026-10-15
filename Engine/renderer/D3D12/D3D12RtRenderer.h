@@ -4,6 +4,7 @@
 #include "D3D12RaytracingScene.h"
 #include <DirectXMath.h>
 #include <array>
+#include <chrono>
 #include <vector>
 
 namespace e999 {
@@ -34,6 +35,8 @@ public:
     ID3D12Resource* RadianceImage()const{return m_Radiance.Get();} // Diagnostic readback; caller must drain.
     ID3D12Resource* MotionImage()const{return m_Motion.Get();} // Diagnostic readback; caller must drain.
     ID3D12Resource* ResolvedImage()const{return m_Upscaled.Get();} // Diagnostic readback; caller must drain.
+    ID3D12Resource* OutputImage()const{return m_Output.Get();} // RGBA8 tone-mapped output (UAV state); caller must drain.
+    ID3D12Resource* ExposureState()const{return m_ExposureBuffer.Get();} // float4 {exposure, EV, luminance, valid} (UAV state).
     ID3D12Resource* SharcStatsBuffer()const{return m_SharcBuffers[4].Get();} // Drain before diagnostic readback.
     UINT64 NrdDispatchCount()const;
     // All replacement operations require the calling context to drain first.
@@ -48,6 +51,12 @@ public:
     void Complete(UINT slot);
     void SetAccumulationEnabled(bool enabled) { if(m_Accumulate!=enabled) { m_Accumulate=enabled; m_HasHistory=false; } }
     void SetExposureEV(float ev);
+    // GPU auto exposure: centre-weighted log-average luminance, adapted at `speed` (0.1..10 /s).
+    // SetExposureEV becomes the compensation. Grading: saturation 0..2, contrast 0.5..2,
+    // temperature -1 (cool) .. 1 (warm), applied in the tone pass.
+    void SetAutoExposure(bool enabled,float speed);
+    void SetColorGrading(bool enabled,float saturation,float contrast,float temperature);
+    UINT64 ExposureDispatches()const{return m_ExposureDispatches;}
     void AdvanceWind(float seconds);
     void SetWindEnabled(bool enabled){if(m_WindEnabled!=enabled){m_WindEnabled=enabled;m_HasHistory=false;}}
     void SetBloom(bool enabled,float strength);
@@ -165,6 +174,8 @@ private:
     std::vector<DirectX::XMFLOAT4> m_LastLights; // four float4 per light, as uploaded
     bool m_HasHistory=false;
     bool m_Accumulate=true;
+    bool m_AutoExposure=false,m_ExposureReset=true,m_ColorGrading=false;float m_AutoExposureSpeed=1.5f,m_Saturation=1,m_Contrast=1,m_Temperature=0;UINT64 m_ExposureDispatches=0;
+    std::chrono::steady_clock::time_point m_LastExposureTime{};Microsoft::WRL::ComPtr<ID3D12Resource> m_ExposureBuffer;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_ExposurePso;
     bool m_WindEnabled=true;float m_WindTime=0;float m_ExposureEV=0;bool m_DiffuseGi=true,m_Denoise=true;unsigned m_Bounces=3;
 };
 }

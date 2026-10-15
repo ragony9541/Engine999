@@ -67,6 +67,8 @@ add_library(EngineRuntime STATIC
     Engine/assets/ModelLoader.h
     Engine/assets/ModelLoader.cpp
     Engine/core/Application.cpp
+    Engine/core/Gamepad.h
+    Engine/core/Gamepad.cpp
     Engine/core/Application.h Engine/core/ViewportOverlay.h
     Engine/core/EngineControls.h
     Engine/authoring/AuthoringSession.h
@@ -155,6 +157,7 @@ add_library(EngineRuntime STATIC
 add_executable(Engine Engine/core/Engine.cpp)
 target_link_libraries(EngineRuntime PUBLIC xaudio2 user32 gdi32 d3d12 dxgi d3dcompiler windowscodecs ole32 dbghelp)
 target_link_libraries(EngineRuntime PRIVATE DirectXTex d3d11)
+target_link_libraries(EngineRuntime PUBLIC xinput mfplat mfreadwrite mfuuid)
 target_link_libraries(EngineRuntime PUBLIC PhysX PhysXCommon PhysXFoundation PhysXExtensions PhysXCooking PhysXPvdSDK)
 target_include_directories(EngineRuntime SYSTEM PRIVATE "${E999_PHYSX_ROOT}/include")
 target_include_directories(EngineRuntime SYSTEM PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
@@ -301,6 +304,7 @@ if(E999_DXC)
         "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/PureRt.hlsl"
         -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/PureRt.cso")
     e999_dxr_shader(-I "${E999_NTC_HEADERS}" -I "${E999_RTXDI_INCLUDE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/NRD-4.17.3/Shaders" -nologo -T cs_6_5 -E ToneMain "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/PureRt.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/PureRtTone.cso")
+    e999_dxr_shader(-I "${E999_NTC_HEADERS}" -I "${E999_RTXDI_INCLUDE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/NRD-4.17.3/Shaders" -nologo -T cs_6_5 -E ExposureMain "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/PureRt.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/PureRtExposure.cso")
     e999_dxr_shader(-I "${E999_NTC_HEADERS}" -I "${E999_RTXDI_INCLUDE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/NRD-4.17.3/Shaders" -nologo -T cs_6_5 -E DenoiseMain "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/PureRt.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/PureRtDenoise.cso")
     e999_dxr_shader(-I "${E999_NTC_HEADERS}" -I "${E999_RTXDI_INCLUDE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/NRD-4.17.3/Shaders" -nologo -T cs_6_5 -E BloomMain "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/PureRt.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/PureRtBloom.cso")
     e999_dxr_shader(-nologo -T cs_6_5 -E Main "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/RtSkin.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/RtSkin.cso")
@@ -1236,6 +1240,15 @@ target_link_libraries(TextureCookingTests PRIVATE EngineRuntime DirectXTex d3dco
 add_dependencies(TextureCookingTests DxrShaders)
 add_test(NAME TextureCookingTests COMMAND TextureCookingTests)
 set_tests_properties(TextureCookingTests PROPERTIES TIMEOUT 600 LABELS gpu RUN_SERIAL TRUE)
+add_executable(RtPostTests Tests/RtPostTests.cpp)
+target_link_libraries(RtPostTests PRIVATE EngineRuntime d3dcompiler)
+add_dependencies(RtPostTests DxrShaders)
+add_test(NAME RtPostTests COMMAND RtPostTests)
+set_tests_properties(RtPostTests PROPERTIES TIMEOUT 1800 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+add_executable(AudioFormatTests Tests/AudioFormatTests.cpp)
+target_link_libraries(AudioFormatTests PRIVATE EngineRuntime)
+add_test(NAME AudioFormatTests COMMAND AudioFormatTests)
+set_tests_properties(AudioFormatTests PROPERTIES TIMEOUT 60)
 add_executable(TextureStreamingTests Tests/TextureStreamingTests.cpp)
 target_link_libraries(TextureStreamingTests PRIVATE EngineRuntime DirectXTex d3dcompiler)
 add_dependencies(TextureStreamingTests DxrShaders)
