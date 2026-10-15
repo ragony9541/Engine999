@@ -46,7 +46,7 @@ ComPtr<ID3D12Resource> Upload(ID3D12Device* device,UINT64 bytes,bool readback=fa
     ComPtr<ID3D12Resource> resource;
     Check(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,readback?D3D12_RESOURCE_STATE_COPY_DEST:D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(&resource)),"RT buffer allocation failed."); return resource;
 }
-struct ObjectGpu { XMFLOAT4X4 normal,previousWorld,world; XMFLOAT4 color,properties,emissionGlass,uvMesh,materialOptions,optical,ntcChannels; XMUINT4 textures; };
+struct ObjectGpu { XMFLOAT4X4 normal,previousWorld,world; XMFLOAT4 color,properties,emissionGlass,uvMesh,materialOptions,optical,ntcChannels; XMUINT4 textures; XMUINT4 textures2; };
 // RtSceneLimits.h spells HLSL registers as literals; keep them on the table layout.
 static_assert(RT_INDEX_SLOT==2+RT_MAX_MESHES && RT_TEXTURE_SLOT==2+2*RT_MAX_MESHES && RT_TEXTURE_SLOT+RT_MAX_TEXTURES==2+RT_SRV_COUNT);
 static_assert(RT_EMISSIVE_SLOT==RT_SRV_COUNT+2 && RT_PREVIOUS_SLOT==RT_SRV_COUNT+6 && RT_LIGHT_SLOT==RT_LIGHT_SHADER_REGISTER);
@@ -54,7 +54,7 @@ static_assert(Scene::MaxObjects==RT_MAX_OBJECTS && RT_NTC_WEIGHT_SLOT==RT_NTC_TE
 struct LightGpu { XMFLOAT4 positionRange,colorIntensity,directionInner,options; };
 // Lights moved to structured buffers (RT_MAX_LIGHTS); keep this layout in sync with PureRt.hlsl's Frame cbuffer.
 struct FrameGpu { XMFLOAT4X4 inverse; XMFLOAT4 eye,parameters; XMFLOAT4 counts;XMFLOAT4X4 current,previous;XMFLOAT4 jitter,previousEye,pathOptions,lightingOptions,diOptions; XMFLOAT4 giOptions,postOptions,fogOptions,cameraForward,nrdOptions,regirOptions,ptOptions,lensOptions,motionOptions,volumeOptions,glassOptions,sharcOptions,skinOptions,exposureOptions,gradeOptions; };
-static_assert(sizeof(ObjectGpu)==320 && sizeof(LightGpu)==64 && sizeof(FrameGpu)==560);
+static_assert(sizeof(ObjectGpu)==336 && sizeof(LightGpu)==64 && sizeof(FrameGpu)==560);
 }
 D3D12RtRenderer::D3D12RtRenderer(const D3D12Device& device,bool omm,UINT ommLevel):m_Device(device.GetDevice()),m_Dlss(device.Dlss()),m_Omm(omm),m_OmmLevel(ommLevel) {
     if(ommLevel>8)throw std::invalid_argument("OMM subdivision level must be 0..8");
@@ -235,24 +235,25 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
         XMStoreFloat4x4(&gpu.normal,XMMatrixTranspose(XMMatrixInverse(nullptr,XMLoadFloat4x4(&matrix))));
         gpu.previousWorld=gpu.world=matrix;gpu.color=material.baseColor; gpu.properties={material.roughness,material.metallic,material.indexOfRefraction,material.transmission};
         gpu.emissionGlass={material.emissiveColor.x,material.emissiveColor.y,material.emissiveColor.z,material.glass?1.f:0.f};
-        gpu.uvMesh={material.uvScale.x,material.uvScale.y,float(found->second),float((material.albedoTexture?1:0)|(material.normalTexture?2:0)|(material.roughnessTexture?4:0)|(material.metallicTexture?8:0)|(material.characterType<<4)|(m_Acceleration.NativeCurveMesh(UINT(found->second))?512:0))};
+        gpu.uvMesh={material.uvScale.x,material.uvScale.y,float(found->second),float((material.albedoTexture?1:0)|(material.normalTexture?2:0)|(material.roughnessTexture?4:0)|(material.metallicTexture?8:0)|(material.characterType<<4)|(m_Acceleration.NativeCurveMesh(UINT(found->second))?512:0)|(material.emissiveTexture?4096:0)|(material.occlusionTexture?8192:0))};
         gpu.optical={std::max(material.thickness,.0001f),material.scatter,material.wetness,material.anisotropy};
         gpu.materialOptions={material.alphaMasked?1.f:0.f,material.alphaCutoff,material.normalStrength,float(object.mesh->GetIndexCount()/3)};
-        std::array<std::shared_ptr<const Texture>,4> maps{material.albedoTexture,material.normalTexture,material.roughnessTexture,material.metallicTexture};
+        std::array<std::shared_ptr<const Texture>,6> maps{material.albedoTexture,material.normalTexture,material.roughnessTexture,material.metallicTexture,material.emissiveTexture,material.occlusionTexture};
         // Shared textures get one table slot (and one NTC companion) no matter how many objects use them.
-        UINT slots[4]{RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE};
-        for(UINT map=0;map<4;++map)if(maps[map]){
+        UINT slots[6]{RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE};
+        for(UINT map=0;map<6;++map)if(maps[map]){
             auto [entry,added]=textureSlots.emplace(maps[map].get(),UINT(textureSlots.size()));slots[map]=entry->second;
             if(!added)continue;
             if(entry->second>=RT_MAX_TEXTURES)throw std::runtime_error("RT scene exceeds "+std::to_string(RT_MAX_TEXTURES)+" unique material textures.");
             maps[map]->EnableComputeRead(context);texture.Format=maps[map]->GetViewFormat();texture.Texture2D.MipLevels=maps[map]->GetMipCount();m_Device->CreateShaderResourceView(maps[map]->GetResource(),&texture,descriptor(2*RT_MAX_MESHES+entry->second));
-            if(auto* compressed=maps[map]->Ntc()){
+            // NTC decodes the four PBR maps only; emissive/occlusion use their source texture.
+            if(auto* compressed=map<4?maps[map]->Ntc():nullptr){
                 const UINT slot=entry->second;
                 auto latentDesc=compressed->Latents()->GetDesc();ntcLatent.Texture2DArray.MipLevels=latentDesc.MipLevels;ntcLatent.Texture2DArray.ArraySize=latentDesc.DepthOrArraySize;m_Device->CreateShaderResourceView(compressed->Latents(),&ntcLatent,descriptor(RT_NTC_HEAP_START+slot));
                 ntcWeights.Buffer.NumElements=UINT(compressed->Weights()->GetDesc().Width/4);m_Device->CreateShaderResourceView(compressed->Weights(),&ntcWeights,descriptor(RT_NTC_HEAP_START+RT_NTC_TEXTURES+slot));m_Device->CreateShaderResourceView(compressed->Constants(),&ntcConstants,descriptor(RT_NTC_HEAP_START+2*RT_NTC_TEXTURES+slot));++m_NtcTextures;
             }
         }
-        gpu.textures={slots[0],slots[1],slots[2],slots[3]};
+        gpu.textures={slots[0],slots[1],slots[2],slots[3]};UINT occlusionBits;const float occlusionStrength=std::clamp(material.occlusionStrength,0.f,1.f);std::memcpy(&occlusionBits,&occlusionStrength,4);gpu.textures2={slots[4],slots[5],occlusionBits,0};
         for(UINT map=0;map<4;++map)if(maps[map]&&maps[map]->Ntc()){
             const auto& groups=maps[map]->Ntc()->ChannelGroups();if(groups.size()!=1||groups[0].channels<(map<2?3u:1u))throw std::runtime_error("NTC material companion channel group does not match its texture role.");
             float& channel=map==0?gpu.ntcChannels.x:map==1?gpu.ntcChannels.y:map==2?gpu.ntcChannels.z:gpu.ntcChannels.w;channel=float(groups[0].firstChannel+1);
@@ -363,7 +364,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     for(size_t i=begin;i<end;++i){
         const auto& source=scene.GetObjects()[i];const auto matrix=source.transform.GetMatrix();auto& object=objects[i];
         const auto& material=source.material;const XMFLOAT4 optical{std::max(material.thickness,.0001f),material.scatter,material.wetness,material.anisotropy};
-        const float flags=float((UINT(object.uvMesh.w)&15)|ntcFlags|(material.characterType<<4)|(m_Acceleration.NativeCurveMesh(UINT(object.uvMesh.z))?512:0));
+        const float flags=float((UINT(object.uvMesh.w)&(15|4096|8192))|ntcFlags|(material.characterType<<4)|(m_Acceleration.NativeCurveMesh(UINT(object.uvMesh.z))?512:0));
         const XMFLOAT4 properties{material.roughness,material.metallic,material.indexOfRefraction,material.transmission};
         const bool materialChanged=std::memcmp(&object.optical,&optical,sizeof(XMFLOAT4))||object.uvMesh.w!=flags||std::memcmp(&object.color,&material.baseColor,sizeof(XMFLOAT4))||std::memcmp(&object.properties,&properties,sizeof(XMFLOAT4));
         const bool moved=std::memcmp(&matrix,&m_PreviousTransforms[i],sizeof(matrix))!=0;

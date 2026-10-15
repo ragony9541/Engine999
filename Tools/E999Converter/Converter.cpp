@@ -141,9 +141,14 @@ namespace e999
                         && !s.has_anisotropy && !s.has_dispersion && !s.unlit && s.extensions_count == 0,
                         "Unsupported material extension. Export a basic metallic-roughness material.");
                     if (s.has_ior) Require(s.ior.ior == 1.5f, "Custom material IOR is not supported by the opaque renderer.");
-                    Require(!s.emissive_texture.texture && s.emissive_factor[0] == 0 && s.emissive_factor[1] == 0 && s.emissive_factor[2] == 0,
-                        "Emissive materials are not supported yet.");
-                    if (s.occlusion_texture.texture) result.warnings.push_back("Occlusion texture omitted: the current renderer has no material AO input.");
+                    // Emission: factor x KHR_materials_emissive_strength, optional sRGB texture.
+                    for (int c = 0; c < 3; ++c) { Require(std::isfinite(s.emissive_factor[c]) && s.emissive_factor[c] >= 0 && s.emissive_factor[c] <= 1, "Emissive factor must be 0..1."); m.emissive[c] = s.emissive_factor[c]; }
+                    if (s.has_emissive_strength) { Require(std::isfinite(s.emissive_strength.emissive_strength) && s.emissive_strength.emissive_strength >= 0 && s.emissive_strength.emissive_strength <= 1000, "Emissive strength must be 0..1000."); m.emissiveStrength = s.emissive_strength.emissive_strength; }
+                    m.emissiveTexture = Texture(s.emissive_texture, -1);
+                    if (!m.emissiveTexture.empty() && m.emissive == std::array<float,3>{0,0,0}) result.warnings.push_back("Emissive texture has a zero emissive factor and will not glow.");
+                    // Occlusion uses the red channel (glTF); strength 0..1.
+                    m.occlusionTexture = Texture(s.occlusion_texture, 0);
+                    if (s.occlusion_texture.texture) m.occlusionStrength = std::clamp(s.occlusion_texture.scale, 0.0f, 1.0f);
                     if (s.has_pbr_metallic_roughness)
                     {
                         const auto& p = s.pbr_metallic_roughness;
@@ -197,7 +202,7 @@ namespace e999
                 for (auto index : mesh.indices) Require(index < count, "Index exceeds vertex count.");
                 const auto material = Material(p.material);
                 const auto& m = asset.materials[material];
-                Require(!uvs.empty() || (m.albedoTexture.empty() && m.normalTexture.empty() && m.roughnessTexture.empty() && m.metallicTexture.empty()),
+                Require(!uvs.empty() || (m.albedoTexture.empty() && m.normalTexture.empty() && m.roughnessTexture.empty() && m.metallicTexture.empty() && m.emissiveTexture.empty() && m.occlusionTexture.empty()),
                     "Textured primitive is missing TEXCOORD_0.");
                 mesh.vertices.resize(count);
                 for (std::size_t i = 0; i < count; ++i)

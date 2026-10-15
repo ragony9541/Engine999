@@ -33,7 +33,7 @@ float3 CharacterDirect(ObjectData o,float3 p,float3 n,float3 t,float3 v,float3 c
  float3 l=SampleSky(seed);float pdf;float3 f=HairEvaluate(o,n,t,v,l,color,roughness,pdf);result+=f*Sky(l)*((continuation?PowerHeuristic(SkyPdf(l),pdf):1)/SkyPdf(l))*ShadowTransmittance(OffsetRayOrigin(p,dot(l,n)>0?n:-n),p+l*300);
  uint count=uint(lightingOptions.x);if(count){uint id=emissiveObjects[min(uint(Random(seed)*count),count-1)];ObjectData emitter=objects[id];uint mesh=uint(emitter.uvMesh.z),tri=min(uint(Random(seed)*emitter.materialOptions.w),uint(emitter.materialOptions.w)-1),index=tri*3;float u=sqrt(Random(seed)),w=Random(seed);float3 bary=float3(1-u,u*(1-w),u*w);if(AcceptAlpha(id,tri,bary.yz)){
  float3 target=mul(float4(VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][index])*bary.x+VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][index+1])*bary.y+VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][index+2])*bary.z,1),emitter.world).xyz;
- float3 delta=target-p;if(dot(delta,delta)>1e-8){float lightPdf=EmissivePdf(id,tri,p,target);float3 value=HairEvaluate(o,n,t,v,normalize(delta),color,roughness,pdf);if(lightPdf>0)result+=value*emitter.emissionGlass.rgb*((continuation?PowerHeuristic(lightPdf,pdf):1)/lightPdf)*ShadowTransmittance(OffsetRayOrigin(p,dot(delta,n)>0?n:-n),target);}}
+ float3 delta=target-p;if(dot(delta,delta)>1e-8){float lightPdf=EmissivePdf(id,tri,p,target);float3 value=HairEvaluate(o,n,t,v,normalize(delta),color,roughness,pdf);if(lightPdf>0)result+=value*EmissionAtTriangle(emitter,tri,bary.yz)*((continuation?PowerHeuristic(lightPdf,pdf):1)/lightPdf)*ShadowTransmittance(OffsetRayOrigin(p,dot(delta,n)>0?n:-n),target);}}
  }return result;
 }
 // Burley disk sampling is projected back onto the same closed skin mesh.

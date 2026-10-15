@@ -91,9 +91,14 @@ namespace e999
             material.normalTexture = loadTexture(source.normalTexture, TextureColorSpace::Linear);
             material.roughnessTexture = loadTexture(source.roughnessTexture, TextureColorSpace::Linear);
             material.metallicTexture = loadTexture(source.metallicTexture, TextureColorSpace::Linear);
+            material.emissiveColor = { source.emissive[0] * source.emissiveStrength, source.emissive[1] * source.emissiveStrength, source.emissive[2] * source.emissiveStrength };
+            material.emissiveTexture = loadTexture(source.emissiveTexture, TextureColorSpace::SRGB);
+            material.occlusionTexture = loadTexture(source.occlusionTexture, TextureColorSpace::Linear);
+            material.occlusionStrength = source.occlusionStrength;
             material.textureRequests = { sourceRequest(source.albedoTexture, TextureColorSpace::SRGB, source.alphaMasked ? source.alphaCutoff : 0.0f),
                 sourceRequest(source.normalTexture, TextureColorSpace::Linear), sourceRequest(source.roughnessTexture, TextureColorSpace::Linear),
-                sourceRequest(source.metallicTexture, TextureColorSpace::Linear) };
+                sourceRequest(source.metallicTexture, TextureColorSpace::Linear), sourceRequest(source.emissiveTexture, TextureColorSpace::SRGB),
+                sourceRequest(source.occlusionTexture, TextureColorSpace::Linear) };
             materials.push_back(std::move(material));
         }
         Scene scene;

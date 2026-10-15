@@ -46,8 +46,14 @@ namespace e999
         std::shared_ptr<const Texture> normalTexture;
         std::shared_ptr<const Texture> roughnessTexture;
         std::shared_ptr<const Texture> metallicTexture;
-        // albedo, normal, roughness, metallic sources; a slot whose texture is null is still streaming.
-        std::array<TextureRequest, 4> textureRequests;
-        std::shared_ptr<const Texture>& TextureSlot(unsigned slot) { return slot == 0 ? albedoTexture : slot == 1 ? normalTexture : slot == 2 ? roughnessTexture : metallicTexture; }
+        // Emission map (sRGB, multiplies emissiveColor) and ambient occlusion map (linear red
+        // channel, darkens indirect diffuse only, blended by occlusionStrength 0..1).
+        std::shared_ptr<const Texture> emissiveTexture;
+        std::shared_ptr<const Texture> occlusionTexture;
+        float occlusionStrength = 1.0f;
+        static constexpr unsigned TextureSlots = 6;
+        // albedo, normal, roughness, metallic, emissive, occlusion sources; a slot whose texture is null is still streaming.
+        std::array<TextureRequest, TextureSlots> textureRequests;
+        std::shared_ptr<const Texture>& TextureSlot(unsigned slot) { return slot == 0 ? albedoTexture : slot == 1 ? normalTexture : slot == 2 ? roughnessTexture : slot == 3 ? metallicTexture : slot == 4 ? emissiveTexture : occlusionTexture; }
     };
 }

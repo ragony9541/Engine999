@@ -93,7 +93,7 @@ namespace e999
     bool TextureStreamer::Apply(Material& material)const
     {
         bool changed=false;
-        for(unsigned slot=0;slot<4;++slot){auto& texture=material.TextureSlot(slot);const auto& request=material.textureRequests[slot];
+        for(unsigned slot=0;slot<Material::TextureSlots;++slot){auto& texture=material.TextureSlot(slot);const auto& request=material.textureRequests[slot];
             if(texture||request.Empty())continue;if(auto resident=Find(request)){texture=resident;changed=true;}}
         return changed;
     }

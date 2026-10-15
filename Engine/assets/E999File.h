@@ -46,6 +46,16 @@ namespace e999
         std::string normalTexture;
         std::string roughnessTexture;
         std::string metallicTexture;
+        // Version 5: emission (linear colour 0..1 x strength 0..1000, optional sRGB map) and
+        // ambient occlusion (linear map, red channel, strength 0..1, indirect diffuse only).
+        std::array<float, 3> emissive{ 0, 0, 0 };
+        float emissiveStrength = 1;
+        std::string emissiveTexture;
+        std::string occlusionTexture;
+        float occlusionStrength = 1;
+        // Every texture reference (import copy, rename, export and validation walk these).
+        std::array<std::string*, 6> TexturePaths() { return { &albedoTexture, &normalTexture, &roughnessTexture, &metallicTexture, &emissiveTexture, &occlusionTexture }; }
+        std::array<const std::string*, 6> TexturePaths() const { return { &albedoTexture, &normalTexture, &roughnessTexture, &metallicTexture, &emissiveTexture, &occlusionTexture }; }
     };
 
     struct AssetObject
@@ -74,7 +84,7 @@ namespace e999
     class E999File
     {
     public:
-        static constexpr std::uint32_t Version = 4;
+        static constexpr std::uint32_t Version = 5;
         static void Save(const std::filesystem::path& path, const ModelAsset& asset);
         static ModelAsset Load(const std::filesystem::path& path);
         static void Validate(const ModelAsset& asset);

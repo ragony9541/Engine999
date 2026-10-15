@@ -24,8 +24,8 @@ void ProjectDocument::ValidateAssets()const{
   }
   if(object.primitive==2){
    auto modelFile=root/std::filesystem::u8path(object.model);auto model=E999File::Load(modelFile);auto companion=HairCurveSidecar(modelFile);if(std::filesystem::is_regular_file(companion))ReadHairCurveData(companion);
-   for(auto& material:model.materials)for(auto* reference:{&material.albedoTexture,&material.normalTexture,&material.roughnessTexture,&material.metallicTexture})if(!reference->empty()){
-    auto path=modelFile.parent_path()/std::filesystem::u8path(*reference);if(!std::filesystem::is_regular_file(path))throw std::runtime_error("Missing model texture: "+*reference);ValidateNtcCompanion(path,reference==&material.albedoTexture?1:0);
+   for(auto& material:model.materials)for(auto* reference:material.TexturePaths())if(!reference->empty()){
+    auto path=modelFile.parent_path()/std::filesystem::u8path(*reference);if(!std::filesystem::is_regular_file(path))throw std::runtime_error("Missing model texture: "+*reference);ValidateNtcCompanion(path,(reference==&material.albedoTexture||reference==&material.emissiveTexture)?1:0);
    }
   }
  }

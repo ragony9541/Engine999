@@ -19,6 +19,7 @@ struct ObjectData {
     float4 optical; // reference absorption thickness (scene units)
     float4 ntcChannels; // first channel + 1 for each compressed material map, 0 absent
     uint4 textures; // albedo, normal, roughness, metallic texture-table slots (RT_NO_TEXTURE absent)
+    uint4 textures2; // emissive slot, occlusion slot, occlusion strength (float bits), unused
 };
 StructuredBuffer<ObjectData> objects : register(t1);
 ByteAddressBuffer vertices[RT_MAX_MESHES] : register(t2);
@@ -86,6 +87,28 @@ float2 VertexUv(uint mesh,uint index) { return asfloat(vertices[NonUniformResour
 float3 VertexPosition(uint mesh,uint index){return asfloat(vertices[NonUniformResourceIndex(mesh)].Load3(index*meshStrides[mesh]));}
 float3 VertexPreviousPosition(uint mesh,uint index){return asfloat(vertices[NonUniformResourceIndex(mesh)].Load3(index*meshStrides[mesh]+(meshStrides[mesh]==RT_DEFORMED_VERTEX_STRIDE?80:0)));}
 float3 VertexPreviousNormal(uint mesh,uint index){return asfloat(vertices[NonUniformResourceIndex(mesh)].Load3(index*meshStrides[mesh]+(meshStrides[mesh]==RT_DEFORMED_VERTEX_STRIDE?92:28)));}
+// Emission/occlusion maps (flags 4096/8192) use a plain trilinear lookup: the stochastic
+// filter would duplicate its code at every emission site and lengthen PSO compilation.
+float TableLod(uint slot,float footprint){uint width,height,levels;materialTextures[NonUniformResourceIndex(slot)].GetDimensions(0,width,height,levels);return clamp(log2(max(footprint*max(width,height),1)),0,float(levels-1));}
+float3 EmissionAt(ObjectData o,float2 uv,float footprint){float3 emission=o.emissionGlass.rgb;[branch]if((uint(o.uvMesh.w)&4096)!=0&&any(emission>0))emission*=materialTextures[NonUniformResourceIndex(o.textures2.x)].SampleLevel(wrapSampler,uv,TableLod(o.textures2.x,footprint)).rgb;return emission;}
+// Emission-map value at a point of an emitter triangle (1 without a map). Light samples use the top mip.
+float3 EmissionMapAtTriangle(ObjectData o,uint primitive,float2 bary){
+    [branch]if((uint(o.uvMesh.w)&4096)==0)return 1;
+    uint mesh=uint(o.uvMesh.z),t=primitive*3;float3 b=float3(1-bary.x-bary.y,bary);
+    float2 uv=(VertexUv(mesh,indices[NonUniformResourceIndex(mesh)][t])*b.x+VertexUv(mesh,indices[NonUniformResourceIndex(mesh)][t+1])*b.y+VertexUv(mesh,indices[NonUniformResourceIndex(mesh)][t+2])*b.z)*o.uvMesh.xy;
+    return materialTextures[NonUniformResourceIndex(o.textures2.x)].SampleLevel(wrapSampler,uv,0).rgb;
+}
+float3 EmissionAtTriangle(ObjectData o,uint primitive,float2 bary){return o.emissionGlass.rgb*EmissionMapAtTriangle(o,primitive,bary);}
+// Ambient occlusion darkens indirect diffuse only; direct light keeps its own visibility.
+float OcclusionAt(ObjectData o,float2 uv,float footprint){[branch]if((uint(o.uvMesh.w)&8192)==0)return 1;float ao=materialTextures[NonUniformResourceIndex(o.textures2.y)].SampleLevel(wrapSampler,uv,TableLod(o.textures2.y,footprint)).r;return lerp(1,ao,asfloat(o.textures2.z));}
+#if E999_NO_MATERIAL_MAPS || E999_NO_EMISSION_MAPS // diagnostic A/B builds only
+#define EmissionAt(o,uv,footprint) ((o).emissionGlass.rgb)
+#define EmissionAtTriangle(o,primitive,bary) ((o).emissionGlass.rgb)
+#define EmissionMapAtTriangle(o,primitive,bary) (1.0.xxx)
+#endif
+#if E999_NO_MATERIAL_MAPS || E999_NO_OCCLUSION_MAPS
+#define OcclusionAt(o,uv,footprint) 1.0
+#endif
 float3 PreviousWorldNormal(float3 normal,ObjectData o){
     float3x3 m=(float3x3)o.previousWorld;float3 a=cross(m[1],m[2]),b=cross(m[2],m[0]),c=cross(m[0],m[1]);
     float determinant=dot(m[0],a);return normalize(mul(normal,float3x3(a,b,c))/(abs(determinant)>1e-12?determinant:1));
@@ -201,7 +224,7 @@ float PowerHeuristic(float a,float b){float scale=max(a,b);if(scale<=0)return 0;
 float EmissivePdfFrame(uint id,uint primitive,float3 source,float3 hit,bool previous){ObjectData o=objects[id];uint mesh=(uint)o.uvMesh.z,t=primitive*3;float3 p0=mul(float4((previous?VertexPreviousPosition(mesh,indices[NonUniformResourceIndex(mesh)][t]):VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][t])),1),(previous?o.previousWorld:o.world)).xyz,p1=mul(float4((previous?VertexPreviousPosition(mesh,indices[NonUniformResourceIndex(mesh)][t+1]):VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][t+1])),1),(previous?o.previousWorld:o.world)).xyz,p2=mul(float4((previous?VertexPreviousPosition(mesh,indices[NonUniformResourceIndex(mesh)][t+2]):VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][t+2])),1),(previous?o.previousWorld:o.world)).xyz;float3 areaNormal=cross(p1-p0,p2-p0);float twiceArea=length(areaNormal);if(twiceArea<1e-10)return 0;float3 delta=hit-source;float squaredDistance=dot(delta,delta);float cosine=abs(dot(areaNormal/twiceArea,normalize(delta)));return squaredDistance*2/max(twiceArea*cosine*lightingOptions.x*o.materialOptions.w,1e-12);}
 float EmissivePdf(uint id,uint primitive,float3 source,float3 hit){return EmissivePdfFrame(id,primitive,source,hit,false);}
 float3 DirectEmissive(float3 p,float3 n,float3 v,float3 color,float roughness,float metallic,inout uint seed,bool continuation,out float3 diffuseLight){
- diffuseLight=0;uint count=(uint)lightingOptions.x;if(count==0)return 0;uint id=emissiveObjects[min(uint(Random(seed)*count),count-1)];ObjectData o=objects[id];uint mesh=(uint)o.uvMesh.z,triangleId=min(uint(Random(seed)*o.materialOptions.w),(uint)o.materialOptions.w-1),t=triangleId*3;uint i0=indices[NonUniformResourceIndex(mesh)][t],i1=indices[NonUniformResourceIndex(mesh)][t+1],i2=indices[NonUniformResourceIndex(mesh)][t+2];float u=sqrt(Random(seed)),w=Random(seed);float3 bary=float3(1-u,u*(1-w),u*w);if(!AcceptAlpha(id,triangleId,bary.yz))return 0;float3 target=mul(float4(VertexPosition(mesh,i0)*bary.x+VertexPosition(mesh,i1)*bary.y+VertexPosition(mesh,i2)*bary.z,1),o.world).xyz;float3 delta=target-p;float squaredDistance=dot(delta,delta);if(squaredDistance<1e-8)return 0;float3 direction=delta*rsqrt(squaredDistance);float ndl=dot(n,direction);if(ndl<=0)return 0;float lightPdf=EmissivePdf(id,triangleId,p,target),brdfPdf;if(lightPdf<=0)return 0;float3 brdf=EvaluateBrdf(n,v,direction,color,roughness,metallic,brdfPdf);float3 lighting=o.emissionGlass.rgb*ndl*((continuation?PowerHeuristic(lightPdf,brdfPdf):1)/lightPdf)*ShadowTransmittance(OffsetRayOrigin(p,n),target);diffuseLight=DiffuseBrdf(n,v,direction,color,metallic)*lighting;return brdf*lighting;
+ diffuseLight=0;uint count=(uint)lightingOptions.x;if(count==0)return 0;uint id=emissiveObjects[min(uint(Random(seed)*count),count-1)];ObjectData o=objects[id];uint mesh=(uint)o.uvMesh.z,triangleId=min(uint(Random(seed)*o.materialOptions.w),(uint)o.materialOptions.w-1),t=triangleId*3;uint i0=indices[NonUniformResourceIndex(mesh)][t],i1=indices[NonUniformResourceIndex(mesh)][t+1],i2=indices[NonUniformResourceIndex(mesh)][t+2];float u=sqrt(Random(seed)),w=Random(seed);float3 bary=float3(1-u,u*(1-w),u*w);if(!AcceptAlpha(id,triangleId,bary.yz))return 0;float3 target=mul(float4(VertexPosition(mesh,i0)*bary.x+VertexPosition(mesh,i1)*bary.y+VertexPosition(mesh,i2)*bary.z,1),o.world).xyz;float3 delta=target-p;float squaredDistance=dot(delta,delta);if(squaredDistance<1e-8)return 0;float3 direction=delta*rsqrt(squaredDistance);float ndl=dot(n,direction);if(ndl<=0)return 0;float lightPdf=EmissivePdf(id,triangleId,p,target),brdfPdf;if(lightPdf<=0)return 0;float3 brdf=EvaluateBrdf(n,v,direction,color,roughness,metallic,brdfPdf);float3 lighting=EmissionAtTriangle(o,triangleId,bary.yz)*ndl*((continuation?PowerHeuristic(lightPdf,brdfPdf):1)/lightPdf)*ShadowTransmittance(OffsetRayOrigin(p,n),target);diffuseLight=DiffuseBrdf(n,v,direction,color,metallic)*lighting;return brdf*lighting;
 }
 // Importance sample the RT-owned analytic sky by luminance (linear in direction.y).
 // Environment NEE and BSDF misses use the same solid-angle PDF and power MIS.
@@ -252,7 +275,7 @@ float3 CameraFogWithTransmission(float3 color,RayDesc cameraRay,float depth,inou
     uint lightCount=uint(counts.x+diOptions.w);
     if(lightCount>0){
         uint index=min(uint(Random(seed)*lightCount),lightCount-1);RAB_Surface volume=RAB_EmptySurface();volume.position=position;
-        RAB_LightSample light=RAB_SamplePolymorphicLight(RAB_LoadLightInfo(index,false),volume,float2(Random(seed),Random(seed)));
+        float2 lightUv;lightUv.x=Random(seed);lightUv.y=Random(seed);RAB_LightSample light=RAB_SamplePolymorphicLight(RAB_LoadLightInfo(index,false),volume,lightUv);ApplyEmissionMap(light,index,lightUv);
         float3 delta=light.position-position;if(dot(delta,delta)>1e-8)scattering+=light.incident*float(lightCount)*FogPhase(dot(normalize(delta),cameraRay.Direction))*(light.shadow?ShadowTransmittance(position,light.position):1);
     }
     float3 skyDirection=SampleSky(seed);scattering+=Sky(skyDirection)*(FogPhase(dot(skyDirection,cameraRay.Direction))/SkyPdf(skyDirection))*ShadowTransmittance(position,position+skyDirection*300);
@@ -354,6 +377,7 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
         if((flags&2)!=0){float2 d1=uv1-uv0,d2=uv2-uv0;float determinant=d1.x*d2.y-d1.y*d2.x;if(abs(determinant)>1e-8){float3 tangent=((p1-p0)*d2.y-(p2-p0)*d1.y)/determinant;tangent-=n*dot(tangent,n);if(dot(tangent,tangent)>1e-12){tangent=normalize(tangent);float3 derivativeBitangent=(-(p1-p0)*d2.x+(p2-p0)*d1.x)/determinant;float3 bitangent=normalize(cross(n,tangent))*sign(dot(cross(n,tangent),derivativeBitangent));float3 mapped=materialSamples[1].xyz*2-1;mapped.xy*=o.materialOptions.z;n=normalize(tangent*mapped.x+bitangent*mapped.y+n*mapped.z);if(dot(n,ray.Direction)>0)n=-n;}}}
         if((flags&4)!=0){roughness=max(.045,roughness*materialSamples[2].r);}
         if((flags&8)!=0){metallic=saturate(metallic*materialSamples[3].r);}
+        const float3 hitEmission=EmissionAt(o,uv,footprint);const float occlusion=OcclusionAt(o,uv,footprint);
         uint character=CharacterType(o);float3 characterTangent=CharacterTangent(n,p0,p1,p2,uv0,uv1,uv2);
         if(character==2){roughness=lerp(roughness,.06,saturate(o.optical.z));metallic=0;}if(character==1)metallic=0;
         if(bounce==0)firstNormal=n;
@@ -422,12 +446,12 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
             ray.Origin=OffsetRayOrigin(p,dot(ray.Direction,geometricNormal)>0?geometricNormal:-geometricNormal);ray.TMin=.00001;continue;
         }
         if(character==3){
-            float3 lighting=o.emissionGlass.rgb*((!previousDelta&&lightingOptions.x>0)?PowerHeuristic(previousPdf,EmissivePdf(id,(q.CommittedPrimitiveIndex()+q.CommittedGeometryIndex()),previousSurface,p)):1)+CharacterDirect(o,p,n,characterTangent,-ray.Direction,color,roughness,seed,bounce+1<uint(pathOptions.y));
+            float3 lighting=hitEmission*((!previousDelta&&lightingOptions.x>0)?PowerHeuristic(previousPdf,EmissivePdf(id,(q.CommittedPrimitiveIndex()+q.CommittedGeometryIndex()),previousSurface,p)):1)+CharacterDirect(o,p,n,characterTangent,-ray.Direction,color,roughness,seed,bounce+1<uint(pathOptions.y));
 #if SHARC_UPDATE
             if(!SharcUpdateHit(cache,cacheState,CacheHit(p,geometricNormal),lighting,Random(seed)))break;
             InterlockedAdd(sharcStats[1],1);
 #endif
-            radiance+=ClampIndirect(throughput*lighting,bounce);if(bounce==0){primaryDiffuse=0;primarySpecularRadiance=lighting;primaryEmission=o.emissionGlass.rgb;primaryDiffuseFraction=0;primarySpecular=true;}
+            radiance+=ClampIndirect(throughput*lighting,bounce);if(bounce==0){primaryDiffuse=0;primarySpecularRadiance=lighting;primaryEmission=hitEmission;primaryDiffuseFraction=0;primarySpecular=true;}
             if(bounce+1>=uint(pathOptions.y))break;float3 direction,weight;float pdf;
             if(!HairSample(o,n,characterTangent,-ray.Direction,color,roughness,seed,direction,weight,pdf)){
 #if E999_NRC_SHADER
@@ -459,8 +483,8 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
         if(character==1&&!skinWalk){float3 sss=SkinDiffusion(o,id,p,n,characterTangent,color,seed);float amount=saturate(o.optical.y);direct+=amount*(sss-directDiffuse);directDiffuse=lerp(directDiffuse,sss,amount);}
         // ReSTIR estimates all primary mesh-light transport. Do not count that same path again.
         if(bounce==1&&restirPrimaryUsed)emissionWeight=0;
-        if(bounce==0){primaryDiffuse=directDiffuse+color*(1-metallic)*(pathOptions.x>.5?0:.015);primarySpecularRadiance=direct-directDiffuse;primaryEmission=o.emissionGlass.rgb;}
-        float3 localLighting=o.emissionGlass.rgb*emissionWeight+direct+color*(1-metallic)*(pathOptions.x>.5?0:.015);
+        if(bounce==0){primaryDiffuse=directDiffuse+color*(1-metallic)*occlusion*(pathOptions.x>.5?0:.015);primarySpecularRadiance=direct-directDiffuse;primaryEmission=hitEmission;}
+        float3 localLighting=hitEmission*emissionWeight+direct+color*(1-metallic)*occlusion*(pathOptions.x>.5?0:.015);
         float specularProbability=pathOptions.x>.5 ? lerp(.25,1,metallic):1;
         float lobeChoice=Random(seed);
         float volumeProbability=(1-specularProbability)*skinAmount;
@@ -514,7 +538,7 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
         float specularPdf=distribution*SmithG1(ndv,a2)/(4*ndv),diffusePdf=ndl/3.14159265;
         float pdf=specularProbability*specularPdf+(1-specularProbability)*(1-skinAmount)*diffusePdf;
         float3 specular=distribution*SmithG1(ndl,a2)*SmithG1(ndv,a2)*f/(4*ndl*ndv);
-        float3 diffuse=pathOptions.x>.5?(1-f)*(1-metallic)*(1-skinAmount)*color/3.14159265:0;
+        float3 diffuse=pathOptions.x>.5?(1-f)*(1-metallic)*(1-skinAmount)*occlusion*color/3.14159265:0;
         if(bounce==0)primaryDiffuseFraction=diffuse/max(specular+diffuse,1e-12);
 #if E999_NRC_SHADER
         NrcSetBrdfPdf(neuralState,max(pdf,1e-6));

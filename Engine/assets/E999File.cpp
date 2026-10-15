@@ -122,6 +122,9 @@ namespace e999
             Require(std::isfinite(material.thickness) && material.thickness >= 0, "invalid thickness");
             TexturePath(material.albedoTexture); TexturePath(material.normalTexture);
             TexturePath(material.roughnessTexture); TexturePath(material.metallicTexture);
+            Finite(material.emissive); for (float v : material.emissive) Unit(v);
+            Require(std::isfinite(material.emissiveStrength) && material.emissiveStrength >= 0 && material.emissiveStrength <= 1000, "emissive strength outside 0..1000");
+            Unit(material.occlusionStrength); TexturePath(material.emissiveTexture); TexturePath(material.occlusionTexture);
         }
         for (const auto& object : asset.objects)
         {
@@ -157,6 +160,7 @@ namespace e999
             w.F32(m.indexOfRefraction); w.F32(m.transmission); w.F32(m.thickness);
             w.U32((m.alphaMasked ? 1u : 0u) | (m.doubleSided ? 2u : 0u) | (m.glass ? 4u : 0u));
             w.String(m.albedoTexture); w.String(m.normalTexture); w.String(m.roughnessTexture); w.String(m.metallicTexture);w.U32(m.characterType);w.F32(m.scatter);w.F32(m.wetness);w.F32(m.anisotropy);
+            w.Floats(m.emissive); w.F32(m.emissiveStrength); w.String(m.emissiveTexture); w.String(m.occlusionTexture); w.F32(m.occlusionStrength);
         }
         for (const auto& o : asset.objects)
         {
@@ -213,6 +217,7 @@ namespace e999
             const auto flags = r.U32(); Require((flags & ~7u) == 0, "unsupported material flags");
             m.alphaMasked = (flags & 1) != 0; m.doubleSided = (flags & 2) != 0; m.glass = (flags & 4) != 0;
             m.albedoTexture = r.String(); m.normalTexture = r.String(); m.roughnessTexture = r.String(); m.metallicTexture = r.String();if(version>=3){m.characterType=r.U32();m.scatter=r.F32();m.wetness=r.F32();m.anisotropy=r.F32();}
+            if(version>=5){r.Floats(m.emissive);m.emissiveStrength=r.F32();m.emissiveTexture=r.String();m.occlusionTexture=r.String();m.occlusionStrength=r.F32();}
             asset.materials.push_back(std::move(m));
         }
         for (std::uint32_t i = 0; i < objects; ++i)

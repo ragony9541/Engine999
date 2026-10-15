@@ -47,6 +47,9 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light,RAB_Surface surfa
         float3 a,b,c;if(light.previous){a=mul(float4(VertexPreviousPosition(mesh,i0),1),o.previousWorld).xyz;b=mul(float4(VertexPreviousPosition(mesh,i1),1),o.previousWorld).xyz;c=mul(float4(VertexPreviousPosition(mesh,i2),1),o.previousWorld).xyz;}
         else {a=mul(float4(VertexPosition(mesh,i0),1),o.world).xyz;b=mul(float4(VertexPosition(mesh,i1),1),o.world).xyz;c=mul(float4(VertexPosition(mesh,i2),1),o.world).xyz;}
         sample.position=a*bary.x+b*bary.y+c*bary.z;float3 areaNormal=cross(b-a,c-a),delta=sample.position-surface.position;float squaredDistance=dot(delta,delta),twiceArea=length(areaNormal);if(squaredDistance<1e-8||twiceArea<1e-8)return sample;
+        // Candidate generation and resampling use the constant emission as target function
+        // (map code inside RTXDI's inlined candidate loops cost ~5% frame time); callers that
+        // evaluate a final sample apply ApplyEmissionMap, which keeps the estimate unbiased.
         sample.radiance=o.emissionGlass.rgb;sample.solidAnglePdf=squaredDistance/max(.5*abs(dot(areaNormal,delta*rsqrt(squaredDistance))),1e-12);incident=sample.radiance/sample.solidAnglePdf;
     }else{
         LightData l;if(light.previous)l=previousLights[light.index];else l=lights[light.index];sample.shadow=l.options.z>.5;float z=1-2*uv.x,r=sqrt(max(0,1-z*z)),angle=uv.y*6.2831853;
@@ -60,6 +63,12 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light,RAB_Surface surfa
     sample.diffuse=DiffuseBrdf(surface.normal,surface.view,direction,surface.color,surface.metallic)*incident*cosine;
     sample.contribution=EvaluateBrdf(surface.normal,surface.view,direction,surface.color,surface.roughness,surface.metallic,unusedPdf)*incident*cosine;sample.bsdfPdf=unusedPdf;
     return sample;
+}
+// Emission-map factor of a final mesh-light sample (1 for analytic lights / untextured emitters).
+void ApplyEmissionMap(inout RAB_LightSample sample,uint index,float2 uv){
+    [branch]if(index<uint(counts.x))return;uint2 triangleData=emissiveTriangles[index-uint(counts.x)];ObjectData o=objects[triangleData.x];
+    [branch]if((uint(o.uvMesh.w)&4096)==0)return;float u=sqrt(uv.x);float3 map=EmissionMapAtTriangle(o,triangleData.y,float2(u*(1-uv.y),u*uv.y));
+    sample.radiance*=map;sample.contribution*=map;sample.diffuse*=map;sample.incident*=map;
 }
 float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light,RAB_Surface surface){return max(dot(light.contribution,float3(.2126,.7152,.0722)),0);}
 bool RAB_GetTemporalConservativeVisibility(RAB_Surface current,RAB_Surface previous,RAB_LightSample light){if(!light.shadow)return true;return PreviousVisibility(OffsetRayOrigin(previous.position,previous.normal),light.position,true)>0;}
@@ -106,7 +115,7 @@ float3 DirectRtxdi(uint2 pixel,RAB_Surface surface,float3 previousPosition,out f
     RTXDI_StoreDIReservoir(reservoir,buffers,pixel,side);
     // Fresh independent samples avoid a fully temporally correlated input to RR.
     if(pathOptions.w>.5&&RTXDI_GetNextRandom(rng)<.5)reservoir=initial;
-    if(!RTXDI_IsValidDIReservoir(reservoir))return 0;selected=RAB_SamplePolymorphicLight(RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir),false),surface,RTXDI_GetDIReservoirSampleUV(reservoir));
+    if(!RTXDI_IsValidDIReservoir(reservoir))return 0;selected=RAB_SamplePolymorphicLight(RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir),false),surface,RTXDI_GetDIReservoirSampleUV(reservoir));ApplyEmissionMap(selected,RTXDI_GetDIReservoirLightIndex(reservoir),RTXDI_GetDIReservoirSampleUV(reservoir));
     bool shadow=selected.shadow;
     float3 visibility=shadow?ShadowTransmittance(OffsetRayOrigin(surface.position,surface.normal),selected.position):1;
     diffuseLight=selected.diffuse*RTXDI_GetDIReservoirInvPdf(reservoir)*visibility;return selected.contribution*RTXDI_GetDIReservoirInvPdf(reservoir)*visibility;

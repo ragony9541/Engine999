@@ -188,6 +188,9 @@ end
 # 텍스처 BC7 압축(스크립트 옵션 없음, Raster/RT 공통): 에디터가 불러온 PNG/JPG/BMP를 백그라운드에서 <원본>.<srgb|linear>.bc7.dds로
 # 굽습니다(GPU 인코더, 텍셀당 4→1바이트, 원본과 같은 밉). 원본보다 오래된 파일은 무시하고 원본을 씁니다. 가로·세로가 4의 배수가 아니면
 # 압축하지 않습니다. 게임 내보내기는 대기 중인 굽기를 기다린 뒤 최신 파일만 포함합니다. 환경 변수 E999_TEXTURE_COOK=0으로 끕니다.
+# 재질 이미시브/AO 맵(RT, 스크립트 옵션 없음): GLB의 emissiveFactor×KHR_materials_emissive_strength, emissiveTexture(sRGB),
+# occlusionTexture(R 채널, strength 0..1)를 E999 v5로 가져옵니다. 이미시브 맵은 직접 보이는 면과 광원 샘플링(NEE/ReSTIR DI/PT)에 모두
+# 적용되고, AO는 간접 확산광에만 곱합니다(직접광은 그대로). Raster 프로필은 이미시브 색만 쓰고 두 맵은 아직 쓰지 않습니다.
 # 텍스처 스트리밍(스크립트 옵션 없음): 에디터 편집 중에는 텍스처를 백그라운드 스레드에서 읽고 프레임당 약 4 ms 예산으로 GPU에 올립니다.
 # 도착 전에는 재질 색으로 보입니다. 알파 테스트 albedo는 OMM 때문에 즉시 로드합니다. Play 시작 시 첫 씬은 모든 텍스처를 기다린 뒤 시작합니다.
 # Mega Geometry의 계층 생성/화면 오차 선택과 선택 결과의 native CLAS/BLAS GPU 검사를 통과했습니다. 기존 RT 옵션은 전체 해상도이며 자동 LOD·스트리밍·테셀레이션은 아직 연결되지 않았습니다. Docs/MegaGeometry.md 참고.
