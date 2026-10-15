@@ -14,7 +14,7 @@ cbuffer Transform : register(b0)
     row_major float4x4 previousWorldViewProjection;
     float4 subsurface;
     float4 wind;
-    float4 characterSettings,morphWeights[3],previousMorphWeights[3];float4 characterPadding[9];
+    float4 characterSettings,morphWeights[3],previousMorphWeights[3];float4 mapSettings;float4 characterPadding[8];
     row_major float4x4 bones[128],previousBones[128],boneNormals[128];
 };
 
@@ -24,6 +24,10 @@ Texture2D<float4> albedoTexture : register(t1);
 Texture2D<float4> normalTexture : register(t2);
 Texture2D<float4> roughnessTexture : register(t3);
 Texture2D<float4> metallicTexture : register(t4);
+// Emission (sRGB view, multiplies the emissive colour, flag 4096) and ambient occlusion (red,
+// strength mapSettings.x, darkens ambient light only, flag 8192).
+Texture2D<float4> emissiveTexture : register(t15);
+Texture2D<float4> occlusionTexture : register(t16);
 SamplerState albedoSampler : register(s1);
 TextureCube<float4> environmentMap : register(t5);
 TextureCube<float4> irradianceMap : register(t6);
@@ -867,8 +871,11 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
         indirectDiffuse += irradianceMap.SampleLevel(environmentSampler,-geometricNormal,0).rgb
             * color.rgb * subsurface.rgb * subsurface.a * (1-metallic) * 0.25;
     float ao = fastPass ? 1 : AmbientVisibility(input, geometricNormal);
+    if ((flags & 8192u) != 0) ao *= lerp(1, occlusionTexture.Sample(albedoSampler, input.uv).r, mapSettings.x);
+    float3 emission = max(emissive.rgb, 0);
+    if ((flags & 4096u) != 0) emission *= emissiveTexture.Sample(albedoSampler, input.uv).rgb;
     float3 ambient = (indirectDiffuse * cascadeOptions.y + indirectSpecular) * ao;
-    float3 result = ambient + direct + max(emissive.rgb, 0);
+    float3 result = ambient + direct + emission;
     if (cascadeOptions.x > 0)
     {
         float depth = mul(float4(input.worldPosition,1),sceneViewProjection).w;

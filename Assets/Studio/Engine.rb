@@ -198,7 +198,7 @@ end
 # 압축하지 않습니다. 게임 내보내기는 대기 중인 굽기를 기다린 뒤 최신 파일만 포함합니다. 환경 변수 E999_TEXTURE_COOK=0으로 끕니다.
 # 재질 이미시브/AO 맵(RT, 스크립트 옵션 없음): GLB의 emissiveFactor×KHR_materials_emissive_strength, emissiveTexture(sRGB),
 # occlusionTexture(R 채널, strength 0..1)를 E999 v5로 가져옵니다. 이미시브 맵은 직접 보이는 면과 광원 샘플링(NEE/ReSTIR DI/PT)에 모두
-# 적용되고, AO는 간접 확산광에만 곱합니다(직접광은 그대로). Raster 프로필은 이미시브 색만 쓰고 두 맵은 아직 쓰지 않습니다.
+# 적용되고, AO는 간접 확산광에만 곱합니다(직접광은 그대로). Raster 프로필도 두 맵을 씁니다(이미시브 색 x 맵, AO는 환경/앰비언트 항에만).
 # 파티클(RT 전용, 그래픽 옵션 없음): physics.particle_system / emit_particles로 만든 PhysX GPU PBD 입자는 RT에서 입자당 팔면체로
 # 그려지고 매 프레임 BLAS를 새로 빌드합니다. emissive 입자는 빛나 보이지만 광원으로 샘플링되지 않습니다. Raster는 그리지 않습니다. Docs/GameSystems.md 참고.
 # 클리어코트·시인(RT, 그래픽 옵션 없음): GLB의 KHR_materials_clearcoat(계수, 거칠기)와 KHR_materials_sheen(색, 거칠기)을 E999 v6로 가져옵니다.

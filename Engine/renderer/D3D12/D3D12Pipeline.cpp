@@ -24,6 +24,8 @@ namespace e999
 {
     namespace
     {
+        // Material SRVs per object: albedo, normal, roughness, metallic, emission, occlusion.
+        constexpr UINT MaterialDescriptors = 6;
         void Check(HRESULT result, const char* message)
         {
             if (FAILED(result))
@@ -82,11 +84,17 @@ namespace e999
         parameters[1].DescriptorTable.NumDescriptorRanges = 1;
         parameters[1].DescriptorTable.pDescriptorRanges = &range;
         parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        D3D12_DESCRIPTOR_RANGE albedoRange = range;
-        albedoRange.BaseShaderRegister = 1;
-        albedoRange.NumDescriptors = 4;
+        // Per-object material table: albedo/normal/roughness/metallic at t1..t4, emission and
+        // occlusion maps at t15..t16 (MaterialDescriptors descriptors per object).
+        D3D12_DESCRIPTOR_RANGE albedoRanges[2] = { range, range };
+        albedoRanges[0].BaseShaderRegister = 1;
+        albedoRanges[0].NumDescriptors = 4;
+        albedoRanges[1].BaseShaderRegister = 15;
+        albedoRanges[1].NumDescriptors = 2;
+        albedoRanges[1].OffsetInDescriptorsFromTableStart = 4;
         parameters[2] = parameters[1];
-        parameters[2].DescriptorTable.pDescriptorRanges = &albedoRange;
+        parameters[2].DescriptorTable.NumDescriptorRanges = 2;
+        parameters[2].DescriptorTable.pDescriptorRanges = albedoRanges;
         D3D12_DESCRIPTOR_RANGE environmentRange = range;
         environmentRange.BaseShaderRegister = 5;
         environmentRange.NumDescriptors = 3;
@@ -783,16 +791,18 @@ namespace e999
     }
     void D3D12Pipeline::PrepareTextureDescriptors(const Scene& scene)
     {
-        if (scene.GetObjects().size() > (D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 - 11 - m_ObjectProbes.size()*3) / 4)
+        if (scene.GetObjects().size() > (D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 - 11 - m_ObjectProbes.size()*3) / MaterialDescriptors)
             throw std::runtime_error("Too many scene texture descriptors.");
         std::vector<std::shared_ptr<const Texture>> descriptorTextures;
-        descriptorTextures.reserve(scene.GetObjects().size()*4);
+        descriptorTextures.reserve(scene.GetObjects().size()*MaterialDescriptors);
         for (const auto& object : scene.GetObjects())
         {
             descriptorTextures.push_back(object.material.albedoTexture);
             descriptorTextures.push_back(object.material.normalTexture);
             descriptorTextures.push_back(object.material.roughnessTexture);
             descriptorTextures.push_back(object.material.metallicTexture);
+            descriptorTextures.push_back(object.material.emissiveTexture);
+            descriptorTextures.push_back(object.material.occlusionTexture);
         }
         const bool hdri = m_Environment.IsHdriEnabled();
         if (m_TextureDescriptorsReady && m_CachedHdri == hdri && m_CachedTextures == descriptorTextures) return;
@@ -802,7 +812,7 @@ namespace e999
         environments.clear();
         environments.push_back(m_Environment);
         for (const auto& probe:m_ObjectProbes) if(probe) environments.push_back(*probe);
-        const UINT required = static_cast<UINT>(scene.GetObjects().size()) * 4 + 11 + static_cast<UINT>(m_ObjectProbes.size())*3;
+        const UINT required = static_cast<UINT>(scene.GetObjects().size()) * MaterialDescriptors + 11 + static_cast<UINT>(m_ObjectProbes.size())*3;
         if (m_ShadowSrvHeap->GetDesc().NumDescriptors < required)
         {
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
@@ -837,14 +847,15 @@ namespace e999
         srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         for (const auto& object : scene.GetObjects())
         {
-            const std::shared_ptr<const Texture> textures[] = {
+            const std::shared_ptr<const Texture> textures[MaterialDescriptors] = {
                 object.material.albedoTexture, object.material.normalTexture,
-                object.material.roughnessTexture, object.material.metallicTexture
+                object.material.roughnessTexture, object.material.metallicTexture,
+                object.material.emissiveTexture, object.material.occlusionTexture
             };
-            for (UINT slot = 0; slot < 4; ++slot)
+            for (UINT slot = 0; slot < MaterialDescriptors; ++slot)
             {
                 const auto& texture = textures[slot];
-                if (slot > 0 && texture && texture->GetViewFormat() != DXGI_FORMAT_R8G8B8A8_UNORM && texture->GetViewFormat() != DXGI_FORMAT_BC7_UNORM)
+                if (slot > 0 && slot != 4 && texture && texture->GetViewFormat() != DXGI_FORMAT_R8G8B8A8_UNORM && texture->GetViewFormat() != DXGI_FORMAT_BC7_UNORM)
                     throw std::invalid_argument("Normal, roughness and metallic textures must use Linear color space.");
                 handle.ptr += m_SrvDescriptorSize;
                 srv.Format = texture ? texture->GetViewFormat() : DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -1104,7 +1115,7 @@ namespace e999
                 XMFLOAT4X4 previousWorldViewProjection;
                 XMFLOAT4 subsurface;
                 XMFLOAT4 wind;
-                XMFLOAT4 characterSettings,morphWeights[3],previousMorphWeights[3];XMFLOAT4 characterPadding[9];
+                XMFLOAT4 characterSettings,morphWeights[3],previousMorphWeights[3];XMFLOAT4 mapSettings;XMFLOAT4 characterPadding[8];
             } constants;std::memset(&constants,0,768);
             static_assert(sizeof(ObjectConstants) == 768);
             XMStoreFloat4x4(&constants.transform, objectWorld * cameraViewProjection);
@@ -1114,10 +1125,11 @@ namespace e999
             const auto& material = object.material;
             // Pixel shaders always have a valid profile record, including ordinary static draws.
             constants.characterSettings={float(material.characterType),m_SubsurfaceEnabled?material.scatter:0.f,material.wetness,material.anisotropy};
+            constants.mapSettings={std::clamp(material.occlusionStrength,0.f,1.f),0,0,0};
             const bool objectProbe = m_Environment.IsLocalEnabled() && object.reflectionProbe>=0
                 && static_cast<size_t>(object.reflectionProbe)<m_ObjectProbes.size() && m_ObjectProbes[object.reflectionProbe];
             auto reflectionHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
-            reflectionHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*(objectProbe ? 11+frameObjects.size()*4+object.reflectionProbe*3 : 1);
+            reflectionHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*(objectProbe ? 11+frameObjects.size()*MaterialDescriptors+object.reflectionProbe*3 : 1);
             list->SetGraphicsRootDescriptorTable(3,reflectionHandle);
             constants.baseColor = material.baseColor;
             constants.wind = {static_cast<float>(m_WindTime),
@@ -1127,7 +1139,7 @@ namespace e999
                 std::clamp(material.subsurfaceColor.y,0.0f,1.0f), std::clamp(material.subsurfaceColor.z,0.0f,1.0f),
                 m_SubsurfaceEnabled ? std::clamp(material.subsurfaceStrength,0.0f,1.0f) : 0.0f};
             const UINT textureFlags = (material.albedoTexture ? 1u : 0u) | (material.normalTexture ? 2u : 0u)
-                | (material.roughnessTexture ? 4u : 0u) | (material.metallicTexture ? 8u : 0u) | (material.alphaMasked ? 16u : 0u) | (ssrPass ? 32u : 0u) | (objectProbe ? 64u : 0u) | (object.receivesDecals ? 128u : 0u) | (material.characterType?1024u:0u);
+                | (material.roughnessTexture ? 4u : 0u) | (material.metallicTexture ? 8u : 0u) | (material.alphaMasked ? 16u : 0u) | (ssrPass ? 32u : 0u) | (objectProbe ? 64u : 0u) | (object.receivesDecals ? 128u : 0u) | (material.characterType?1024u:0u) | (material.emissiveTexture?4096u:0u) | (material.occlusionTexture?8192u:0u);
             constants.textureSettings = { material.uvScale.x, material.uvScale.y, static_cast<float>(textureFlags), m_SsaoEnabled ? 1.0f : 0.0f };
             if(m_DepthPrepassReuse && (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled))
                 constants.textureSettings.z=static_cast<float>(textureFlags|512u);
@@ -1291,7 +1303,7 @@ namespace e999
                     list->SetGraphicsRootDescriptorTable(2, shadowMaterialHandle);
                     drawObject(object, XMLoadFloat4x4(&cascades[cascade]));
                 }
-                shadowMaterialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 4;
+                shadowMaterialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
             }
             shadowDsv.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
         }
@@ -1350,7 +1362,7 @@ namespace e999
                         list->SetGraphicsRootDescriptorTable(2, materialHandle);
                         drawObject(object, XMLoadFloat4x4(&lightConstants.matrices[slice]));
                     }
-                    materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 4;
+                    materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
                 }
                 localDsv.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
             }
@@ -1360,7 +1372,7 @@ namespace e999
         }
         if (nextShadowSlice==0) m_LocalShadowCacheValid=false;
         auto localShadowHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
-        localShadowHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * (6 + frameObjects.size() * 4);
+        localShadowHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * (6 + frameObjects.size() * MaterialDescriptors);
         list->SetGraphicsRootDescriptorTable(7, localShadowHandle);
 
         const D3D12_VIEWPORT viewport{ 0, 0, static_cast<float>(m_Width), static_cast<float>(m_Height), 0, 1 };
@@ -1385,7 +1397,7 @@ namespace e999
                 list->SetPipelineState(object.material.doubleSided ? m_MotionDoubleSidedState.Get() : m_MotionState.Get());
                 list->SetGraphicsRootDescriptorTable(2, motionMaterial);
                 drawObject(object, XMLoadFloat4x4(&viewProjection));
-                motionMaterial.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 4;
+                motionMaterial.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
             }
             list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
             transition(m_Motion.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -1400,7 +1412,7 @@ namespace e999
         skyConstants.cameraPosition = { cameraPosition.x, cameraPosition.y, cameraPosition.z, 1 };
         list->SetGraphicsRoot32BitConstants(4, 20, &skyConstants, 0);
         auto aoHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
-        aoHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize)*(8+frameObjects.size()*4);
+        aoHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize)*(8+frameObjects.size()*MaterialDescriptors);
         list->SetGraphicsRootDescriptorTable(9,aoHandle);
         auto aoDepthHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
         aoDepthHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize)*4;
@@ -1424,7 +1436,7 @@ namespace e999
                     list->SetGraphicsRootDescriptorTable(2, materialHandle);
                     drawObject(object, XMLoadFloat4x4(&viewProjection));
                 }
-                materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 4;
+                materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
             }
             list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
             transition(m_Depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -1493,7 +1505,7 @@ namespace e999
                 list->SetGraphicsRootDescriptorTable(2, albedoHandle);
                 drawObject(object, XMLoadFloat4x4(&viewProjection));
             }
-            albedoHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 4;
+            albedoHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
         }
         mark(5);
         if (m_SsrEnabled)
@@ -1520,7 +1532,7 @@ namespace e999
                     list->SetGraphicsRootDescriptorTable(2, materialHandle);
                     drawObject(object, XMLoadFloat4x4(&viewProjection));
                 }
-                materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 4;
+                materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
             }
             ssrPass = false;
         }
@@ -1550,7 +1562,7 @@ namespace e999
                 sceneHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 4;
                 list->SetGraphicsRootDescriptorTable(5, sceneHandle);
                 auto materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
-                materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * (6 + index * 4);
+                materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * (6 + index * MaterialDescriptors);
                 list->SetGraphicsRootDescriptorTable(2, materialHandle);
                 list->SetPipelineState(m_GlassState.Get());
                 drawObject(objects[index], XMLoadFloat4x4(&viewProjection));
@@ -1577,7 +1589,7 @@ namespace e999
             list->SetGraphicsRootDescriptorTable(5,sceneHandle);
             for (auto index:glassObjects)
             {
-                auto material=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart(); material.ptr+=m_SrvDescriptorSize*(6+index*4);
+                auto material=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart(); material.ptr+=m_SrvDescriptorSize*(6+index*MaterialDescriptors);
                 list->SetGraphicsRootDescriptorTable(2,material);
                 list->SetPipelineState(objects[index].material.doubleSided?m_OitDoubleSidedState.Get():m_OitState.Get());
                 drawObject(objects[index],XMLoadFloat4x4(&viewProjection));
@@ -1632,7 +1644,7 @@ namespace e999
                 list->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
                 transition(m_HalfFogTexture.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
                 auto halfHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
-                halfHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize)*(7+frameObjects.size()*4);
+                halfHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize)*(7+frameObjects.size()*MaterialDescriptors);
                 list->SetGraphicsRootDescriptorTable(8,halfHandle);
                 list->OMSetRenderTargets(1,&hdrRtv,FALSE,nullptr);
                 list->RSSetViewports(1,&viewport);
