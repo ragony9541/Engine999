@@ -1,12 +1,26 @@
 #pragma once
 
+#include "ImageData.h"
 #include <DirectXMath.h>
+#include <array>
+#include <filesystem>
 #include <memory>
 #include <string>
 
 namespace e999
 {
     class Texture;
+
+    // Source of a material texture slot. Streaming fills the slot when the texture is resident.
+    struct TextureRequest
+    {
+        std::filesystem::path path;
+        TextureColorSpace colorSpace = TextureColorSpace::SRGB;
+        float alphaCutoff = 0.0f;
+        bool Empty() const { return path.empty(); }
+        bool operator<(const TextureRequest& o) const { return path != o.path ? path < o.path : colorSpace != o.colorSpace ? colorSpace < o.colorSpace : alphaCutoff < o.alphaCutoff; }
+        bool operator==(const TextureRequest& o) const { return path == o.path && colorSpace == o.colorSpace && alphaCutoff == o.alphaCutoff; }
+    };
 
     struct Material
     {
@@ -32,5 +46,8 @@ namespace e999
         std::shared_ptr<const Texture> normalTexture;
         std::shared_ptr<const Texture> roughnessTexture;
         std::shared_ptr<const Texture> metallicTexture;
+        // albedo, normal, roughness, metallic sources; a slot whose texture is null is still streaming.
+        std::array<TextureRequest, 4> textureRequests;
+        std::shared_ptr<const Texture>& TextureSlot(unsigned slot) { return slot == 0 ? albedoTexture : slot == 1 ? normalTexture : slot == 2 ? roughnessTexture : metallicTexture; }
     };
 }

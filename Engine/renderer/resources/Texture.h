@@ -10,6 +10,7 @@ namespace e999
 {
     class D3D12CommandContext;
     class D3D12NtcTexture;
+    struct TextureData;
 
     class Texture
     {
@@ -31,9 +32,15 @@ namespace e999
         // One-time OMM baking readback; normal raster/RT sampling is unchanged.
         std::vector<float> ReadBaseAlpha(const D3D12Device&,D3D12CommandContext&,float multiplier=1.f)const;
 
+        // Two-phase load for streaming: Decode reads/decodes on any thread (cooked BC7 or
+        // RGBA mip chain); Create uploads on the render thread. LoadFromFile = Create(Decode()).
+        static std::shared_ptr<TextureData> Decode(const std::filesystem::path& path, TextureColorSpace colorSpace, float alphaCutoff);
+        static std::shared_ptr<Texture> Create(const D3D12Device& device, D3D12CommandContext& context, const TextureData& data);
+
     private:
         Texture()=default;
-        static std::shared_ptr<Texture> LoadCooked(const D3D12Device& device,D3D12CommandContext& context,const std::filesystem::path& companion,TextureColorSpace colorSpace);
+        void UploadRgba(const D3D12Device& device,D3D12CommandContext& context,const std::vector<ImageData>& levels,TextureColorSpace colorSpace);
+        void UploadCooked(const D3D12Device& device,D3D12CommandContext& context,const TextureData& data);
         mutable bool m_ComputeReadable=false;
         DXGI_FORMAT m_ViewFormat=DXGI_FORMAT_UNKNOWN;
         UINT m_MipCount=0;

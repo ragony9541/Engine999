@@ -3,21 +3,33 @@
 #include "Engine/world/Scene.h"
 #include <map>
 namespace e999 {
-class PhysicsWorld;class D3D12Device;class D3D12CommandContext;class Texture;
+class PhysicsWorld;class D3D12Device;class D3D12CommandContext;class Texture;class TextureStreamer;
 class AuthoredScene {
 public:
  void AdvanceAnimations(AuthoringSession&,double dt,PhysicsWorld* physics=nullptr);
+ // Also uploads streamed textures that finished decoding (TextureStreamer) within the
+ // per-call budget; returns true when the scene changed, including texture arrivals.
  bool Update(const D3D12Device&,D3D12CommandContext&,const AuthoringSession&,std::shared_ptr<const Mesh> cube,std::shared_ptr<const Mesh> sphere);
+ // Streaming is on by default: materials render untextured until their texture arrives.
+ // Alpha-tested albedo is always loaded synchronously (OMM baking reads it).
+ void SetTextureStreaming(bool enabled){m_Streaming=enabled;}
+ void SetStreamingBudget(double milliseconds){m_StreamBudget=milliseconds;}
+ // Waits for every queued texture and applies it (loading screens, tests). True if any arrived.
+ bool FlushTextures(const D3D12Device&,D3D12CommandContext&);
+ std::size_t PendingTextures()const;
+ std::size_t ResidentTextures()const;
  const Scene& Get()const{return m_Scene;}
  std::uint64_t Pick(DirectX::FXMVECTOR origin,DirectX::FXMVECTOR direction)const;
  bool Bounds(std::uint64_t,DirectX::XMFLOAT3& center,float& radius)const;
  bool GizmoAxes(std::uint64_t,std::array<float,9>&)const;
 private:
  void Lights(Scene&,const AuthoringSession&);
+ TextureStreamer& Streamer();
+ bool ApplyStreamed();
  struct Binding {std::uint64_t id;Transform local;Material material;};
  std::vector<AuthoringObject> m_Nodes;Scene m_Scene;std::vector<Binding> m_Bindings;
  std::map<std::filesystem::path,Scene> m_Models;
- std::map<std::pair<std::filesystem::path,bool>,std::shared_ptr<const Texture>> m_Textures;
+ std::shared_ptr<TextureStreamer> m_Streamer;bool m_Streaming=true;double m_StreamBudget=4;
  std::uint64_t m_Structure=0,m_Revision=0,m_Assets=0;
  std::filesystem::path m_Root;
 };

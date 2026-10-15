@@ -3,6 +3,7 @@
 #include "HairCurves.h"
 #include "Engine/renderer/resources/Mesh.h"
 #include "Engine/renderer/resources/Texture.h"
+#include "Engine/renderer/resources/TextureStreamer.h"
 #include <algorithm>
 #include <map>
 #include <tuple>
@@ -12,7 +13,7 @@
 namespace e999
 {
     Scene ModelLoader::Load(const D3D12Device& device, D3D12CommandContext& context,
-        const std::filesystem::path& path)
+        const std::filesystem::path& path, TextureStreamer* streamer)
     {
         const auto asset = E999File::Load(path);
         auto skeleton=asset.bones.empty()?std::shared_ptr<SkeletonPose>{}:std::make_shared<SkeletonPose>(std::make_shared<ModelAsset>(asset));
@@ -55,10 +56,18 @@ namespace e999
             const TextureKey key{ relativePath, space, cutoff };
             const auto found = textures.find(key);
             if (found != textures.end()) return found->second;
-            auto texture = Texture::LoadFromFile(device, context,
-                directory / std::filesystem::u8path(relativePath), space, cutoff);
+            const TextureRequest request{ directory / std::filesystem::u8path(relativePath), space, cutoff };
+            std::shared_ptr<const Texture> texture;
+            // Alpha-tested albedo stays synchronous: OMM bakes from it when the BLAS is built.
+            if (!streamer) texture = Texture::LoadFromFile(device, context, request.path, space, cutoff);
+            else if (cutoff > 0) texture = streamer->Load(device, context, request);
+            else if (!(texture = streamer->Find(request))) { streamer->Request(request); return {}; }
             textures.emplace(key, texture);
             return texture;
+        };
+        const auto sourceRequest = [&](const std::string& relativePath, TextureColorSpace space, float cutoff = 0.0f)
+        {
+            return relativePath.empty() ? TextureRequest{} : TextureRequest{ directory / std::filesystem::u8path(relativePath), space, cutoff };
         };
         std::vector<Material> materials;
         for (const auto& source : asset.materials)
@@ -82,6 +91,9 @@ namespace e999
             material.normalTexture = loadTexture(source.normalTexture, TextureColorSpace::Linear);
             material.roughnessTexture = loadTexture(source.roughnessTexture, TextureColorSpace::Linear);
             material.metallicTexture = loadTexture(source.metallicTexture, TextureColorSpace::Linear);
+            material.textureRequests = { sourceRequest(source.albedoTexture, TextureColorSpace::SRGB, source.alphaMasked ? source.alphaCutoff : 0.0f),
+                sourceRequest(source.normalTexture, TextureColorSpace::Linear), sourceRequest(source.roughnessTexture, TextureColorSpace::Linear),
+                sourceRequest(source.metallicTexture, TextureColorSpace::Linear) };
             materials.push_back(std::move(material));
         }
         Scene scene;

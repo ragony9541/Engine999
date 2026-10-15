@@ -136,6 +136,8 @@ add_library(EngineRuntime STATIC
     Engine/renderer/resources/Texture.cpp
     Engine/renderer/resources/TextureCooking.h
     Engine/renderer/resources/TextureCooking.cpp
+    Engine/renderer/resources/TextureStreamer.h
+    Engine/renderer/resources/TextureStreamer.cpp
     Engine/world/Transform.h
     Engine/world/Transform.cpp
     Engine/renderer/scene/Light.h
@@ -1224,6 +1226,10 @@ target_link_libraries(TextureCookingTests PRIVATE EngineRuntime DirectXTex d3dco
 add_dependencies(TextureCookingTests DxrShaders)
 add_test(NAME TextureCookingTests COMMAND TextureCookingTests)
 set_tests_properties(TextureCookingTests PROPERTIES TIMEOUT 600 LABELS gpu RUN_SERIAL TRUE)
+add_executable(TextureStreamingTests Tests/TextureStreamingTests.cpp)
+target_link_libraries(TextureStreamingTests PRIVATE EngineRuntime DirectXTex)
+add_test(NAME TextureStreamingTests COMMAND TextureStreamingTests)
+set_tests_properties(TextureStreamingTests PROPERTIES TIMEOUT 300 LABELS gpu RUN_SERIAL TRUE)
 add_executable(RtManyObjectsTests Tests/RtManyObjectsTests.cpp)
 target_link_libraries(RtManyObjectsTests PRIVATE EngineRuntime d3dcompiler)
 add_dependencies(RtManyObjectsTests DxrShaders)

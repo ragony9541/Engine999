@@ -9,6 +9,16 @@
 
 namespace e999
 {
+    // CPU-side texture payload. Decode fills either the cooked BC7 image or the RGBA mip chain.
+    struct TextureData
+    {
+        std::filesystem::path path;
+        TextureColorSpace colorSpace = TextureColorSpace::SRGB;
+        float alphaCutoff = 0.0f;
+        DirectX::ScratchImage cooked;
+        std::vector<ImageData> levels;
+    };
+
     std::vector<float> Texture::ReadBaseAlpha(const D3D12Device& device,D3D12CommandContext& context,float multiplier)const{
         context.WaitForGpu();const auto desc=m_Resource->GetDesc();D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};UINT64 bytes=0;
         device.GetDevice()->GetCopyableFootprints(&desc,0,1,0,&footprint,nullptr,nullptr,&bytes);
@@ -37,8 +47,13 @@ namespace e999
             || height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION
             || rgba.size() != static_cast<std::size_t>(width) * height * 4)
             throw std::invalid_argument("Invalid RGBA texture dimensions or data.");
+        UploadRgba(device, context, ImageData{ width, height, rgba }.GenerateMipChain(colorSpace, alphaCutoff), colorSpace);
+    }
 
-        const auto levels = ImageData{ width, height, rgba }.GenerateMipChain(colorSpace, alphaCutoff);
+    void Texture::UploadRgba(const D3D12Device& device, D3D12CommandContext& context, const std::vector<ImageData>& levels, TextureColorSpace colorSpace)
+    {
+        if (levels.empty() || levels[0].width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || levels[0].height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION)
+            throw std::invalid_argument("Invalid RGBA texture mip chain.");
         m_MipCount = static_cast<UINT>(levels.size());
         m_ViewFormat = colorSpace == TextureColorSpace::SRGB
             ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -47,8 +62,8 @@ namespace e999
         heap.CreationNodeMask = heap.VisibleNodeMask = 1;
         D3D12_RESOURCE_DESC desc{};
         desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        desc.Width = width;
-        desc.Height = height;
+        desc.Width = levels[0].width;
+        desc.Height = levels[0].height;
         desc.DepthOrArraySize = 1;
         desc.MipLevels = static_cast<UINT16>(m_MipCount);
         desc.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
@@ -90,49 +105,58 @@ namespace e999
         context.UploadTexture(m_Resource.Get(), upload.Get(), footprints);
     }
 
-    std::shared_ptr<Texture> Texture::LoadCooked(const D3D12Device& device,D3D12CommandContext& context,const std::filesystem::path& companion,TextureColorSpace colorSpace)
+    void Texture::UploadCooked(const D3D12Device& device,D3D12CommandContext& context,const TextureData& data)
     {
-        DirectX::TexMetadata meta{};DirectX::ScratchImage image;
-        if(FAILED(DirectX::LoadFromDDSFile(companion.c_str(),DirectX::DDS_FLAGS_NONE,&meta,image)))return {};
-        const auto expected=colorSpace==TextureColorSpace::SRGB?DXGI_FORMAT_BC7_UNORM_SRGB:DXGI_FORMAT_BC7_UNORM;
-        if(meta.format!=expected||meta.dimension!=DirectX::TEX_DIMENSION_TEXTURE2D||meta.arraySize!=1||meta.depth!=1||!texturecook::CanCompress(UINT(meta.width),meta.height))return {};
-        std::shared_ptr<Texture> texture(new Texture());texture->m_MipCount=UINT(meta.mipLevels);texture->m_ViewFormat=expected;
+        const auto& meta=data.cooked.GetMetadata();m_MipCount=UINT(meta.mipLevels);m_ViewFormat=meta.format;
         D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;heap.CreationNodeMask=heap.VisibleNodeMask=1;
         D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;desc.Width=meta.width;desc.Height=UINT(meta.height);desc.DepthOrArraySize=1;desc.MipLevels=UINT16(meta.mipLevels);desc.Format=DXGI_FORMAT_BC7_TYPELESS;desc.SampleDesc.Count=1;
-        if(FAILED(device.GetDevice()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(texture->m_Resource.GetAddressOf()))))throw std::runtime_error("Cooked texture creation failed.");
+        if(FAILED(device.GetDevice()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(m_Resource.GetAddressOf()))))throw std::runtime_error("Cooked texture creation failed.");
         std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(meta.mipLevels);std::vector<UINT> rows(meta.mipLevels);std::vector<UINT64> rowBytes(meta.mipLevels);UINT64 uploadBytes=0;
         device.GetDevice()->GetCopyableFootprints(&desc,0,UINT(meta.mipLevels),0,footprints.data(),rows.data(),rowBytes.data(),&uploadBytes);
         heap.Type=D3D12_HEAP_TYPE_UPLOAD;D3D12_RESOURCE_DESC uploadDesc{};uploadDesc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;uploadDesc.Width=uploadBytes;uploadDesc.Height=1;uploadDesc.DepthOrArraySize=uploadDesc.MipLevels=1;uploadDesc.SampleDesc.Count=1;uploadDesc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         Microsoft::WRL::ComPtr<ID3D12Resource> upload;if(FAILED(device.GetDevice()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&uploadDesc,D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(upload.GetAddressOf()))))throw std::runtime_error("Cooked texture upload buffer creation failed.");
         void* mapped=nullptr;const D3D12_RANGE readRange{0,0};if(FAILED(upload->Map(0,&readRange,&mapped)))throw std::runtime_error("Cooked texture upload map failed.");
-        for(size_t mip=0;mip<meta.mipLevels;++mip){const auto* source=image.GetImage(mip,0,0);auto* destination=static_cast<std::uint8_t*>(mapped)+footprints[mip].Offset;
+        for(size_t mip=0;mip<meta.mipLevels;++mip){const auto* source=data.cooked.GetImage(mip,0,0);auto* destination=static_cast<std::uint8_t*>(mapped)+footprints[mip].Offset;
             // Block rows: each row holds one row of 4x4 blocks.
             for(UINT row=0;row<rows[mip];++row)std::memcpy(destination+SIZE_T(row)*footprints[mip].Footprint.RowPitch,source->pixels+SIZE_T(row)*source->rowPitch,SIZE_T(std::min<UINT64>(rowBytes[mip],source->rowPitch)));}
         const D3D12_RANGE writtenRange{0,SIZE_T(uploadBytes)};upload->Unmap(0,&writtenRange);
-        context.UploadTexture(texture->m_Resource.Get(),upload.Get(),footprints);return texture;
+        context.UploadTexture(m_Resource.Get(),upload.Get(),footprints);
+    }
+
+    std::shared_ptr<TextureData> Texture::Decode(const std::filesystem::path& path,TextureColorSpace colorSpace,float alphaCutoff)
+    {
+        auto data=std::make_shared<TextureData>();data->path=path;data->colorSpace=colorSpace;data->alphaCutoff=alphaCutoff;
+        const auto companion=texturecook::CompanionPath(path,colorSpace,alphaCutoff);
+        if(texturecook::IsFresh(path,companion)){
+            DirectX::TexMetadata meta{};const auto expected=colorSpace==TextureColorSpace::SRGB?DXGI_FORMAT_BC7_UNORM_SRGB:DXGI_FORMAT_BC7_UNORM;
+            if(SUCCEEDED(DirectX::LoadFromDDSFile(companion.c_str(),DirectX::DDS_FLAGS_NONE,&meta,data->cooked))&&meta.format==expected&&meta.dimension==DirectX::TEX_DIMENSION_TEXTURE2D&&meta.arraySize==1&&meta.depth==1&&texturecook::CanCompress(UINT(meta.width),UINT(meta.height)))return data;
+            data->cooked.Release();
+        }
+        const auto image=ImageData::Load(path);data->levels=image.GenerateMipChain(colorSpace,alphaCutoff);
+        if(texturecook::CanCompress(image.width,image.height))texturecook::QueueCook(path,colorSpace,alphaCutoff);
+        return data;
+    }
+
+    std::shared_ptr<Texture> Texture::Create(const D3D12Device& device,D3D12CommandContext& context,const TextureData& data)
+    {
+        std::shared_ptr<Texture> texture(new Texture());
+        if(data.cooked.GetImageCount())texture->UploadCooked(device,context,data);else texture->UploadRgba(device,context,data.levels,data.colorSpace);
+        const auto size=texture->m_Resource->GetDesc();
+        auto companion=data.path;companion+=L".ntc";
+        if(std::filesystem::is_regular_file(companion)){
+            wchar_t executable[32768]{};if(!GetModuleFileNameW(nullptr,executable,32768))throw std::runtime_error("NTC runtime path unavailable.");
+            auto asset=NtcAsset::Load(companion,std::filesystem::path(executable).parent_path()/L"libntc.dll");
+            if(asset.width!=size.Width||asset.height!=size.Height||asset.textures.size()!=1)throw std::runtime_error("NTC companion requires matching PNG dimensions and one texture channel group.");
+            if(asset.textures[0].rgbColorSpace!=(data.colorSpace==TextureColorSpace::SRGB?1u:0u))throw std::runtime_error("NTC companion color space differs from its original material texture.");
+            texture->m_Ntc=std::make_shared<D3D12NtcTexture>(device,context,asset);
+        }
+        return texture;
     }
 
     std::shared_ptr<Texture> Texture::LoadFromFile(const D3D12Device& device,
         D3D12CommandContext& context, const std::filesystem::path& path, TextureColorSpace colorSpace, float alphaCutoff)
     {
-        std::shared_ptr<Texture> texture;
-        const auto cooked=texturecook::CompanionPath(path,colorSpace,alphaCutoff);
-        if(texturecook::IsFresh(path,cooked))texture=LoadCooked(device,context,cooked,colorSpace);
-        if(!texture){
-            const auto image = ImageData::Load(path);
-            texture=std::make_shared<Texture>(device, context, image.width, image.height, image.pixels, colorSpace, alphaCutoff);
-            if(texturecook::CanCompress(image.width,image.height))texturecook::QueueCook(path,colorSpace,alphaCutoff);
-        }
-        const auto size=texture->m_Resource->GetDesc();
-        auto companion=path;companion+=L".ntc";
-        if(std::filesystem::is_regular_file(companion)){
-            wchar_t executable[32768]{};if(!GetModuleFileNameW(nullptr,executable,32768))throw std::runtime_error("NTC runtime path unavailable.");
-            auto asset=NtcAsset::Load(companion,std::filesystem::path(executable).parent_path()/L"libntc.dll");
-            if(asset.width!=size.Width||asset.height!=size.Height||asset.textures.size()!=1)throw std::runtime_error("NTC companion requires matching PNG dimensions and one texture channel group.");
-            if(asset.textures[0].rgbColorSpace!=(colorSpace==TextureColorSpace::SRGB?1u:0u))throw std::runtime_error("NTC companion color space differs from its original material texture.");
-            texture->m_Ntc=std::make_shared<D3D12NtcTexture>(device,context,asset);
-        }
-        return texture;
+        return Create(device,context,*Decode(path,colorSpace,alphaCutoff));
     }
 
     std::shared_ptr<Texture> Texture::CreateCheckerboard(
@@ -153,5 +177,3 @@ namespace e999
         return std::make_shared<Texture>(device, context, size, size, pixels);
     }
 }
-
-
