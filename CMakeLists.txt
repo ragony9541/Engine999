@@ -17,6 +17,42 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 
 include(cmake/PhysX.cmake)
 
+# DirectXTex (MIT, Tools/FetchDirectXTex.ps1): BC7 texture cooking/loading. DX11 enables
+# the GPU BC7 encoder used by the editor's background cook; DX12 helpers are not used.
+set(E999_DIRECTXTEX_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/DirectXTex-may2026/source/DirectXTex-may2026")
+if(NOT EXISTS "${E999_DIRECTXTEX_ROOT}/DirectXTex/DirectXTex.h")
+  message(FATAL_ERROR "DirectXTex is missing. Run Tools/FetchDirectXTex.ps1.")
+endif()
+set(BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(BUILD_SAMPLE OFF CACHE BOOL "" FORCE)
+set(BUILD_DX11 ON CACHE BOOL "" FORCE)
+set(BUILD_DX12 OFF CACHE BOOL "" FORCE)
+# OpenMP (vcomp) deadlocked process exit after cooking on the editor's worker thread;
+# the GPU encoder is the normal path and the CPU fallback runs single-threaded.
+set(BC_USE_OPENMP OFF CACHE BOOL "" FORCE)
+# DirectXTex runs CompileShaders.cmd by bare name, which fails when
+# NoDefaultCurrentDirectoryInExePath is set. Compile its GPU encoders here by absolute path.
+set(E999_DIRECTXTEX_SHADERS "${CMAKE_BINARY_DIR}/deps/DirectXTexShaders")
+set(E999_DIRECTXTEX_SHADER_SOURCE "${E999_DIRECTXTEX_ROOT}/DirectXTex/Shaders")
+if(NOT EXISTS "${E999_DIRECTXTEX_SHADERS}/BC6HEncode_EncodeBlockCS.inc" OR "${E999_DIRECTXTEX_SHADER_SOURCE}/BC7Encode.hlsl" IS_NEWER_THAN "${E999_DIRECTXTEX_SHADERS}/BC6HEncode_EncodeBlockCS.inc")
+  find_program(E999_FXC fxc.exe HINTS "C:/Program Files (x86)/Windows Kits/10/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64" "C:/Program Files (x86)/Windows Kits/10/bin/${CMAKE_SYSTEM_VERSION}.0/x64" "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64")
+  if(NOT E999_FXC)
+    message(FATAL_ERROR "fxc.exe (Windows SDK) is required to build DirectXTex GPU BC7 encoders.")
+  endif()
+  file(MAKE_DIRECTORY "${E999_DIRECTXTEX_SHADERS}")
+  file(TO_NATIVE_PATH "${E999_DIRECTXTEX_SHADER_SOURCE}/CompileShaders.cmd" e999_compile_script)
+  file(TO_NATIVE_PATH "${E999_DIRECTXTEX_SHADERS}" e999_compile_output)
+  file(TO_NATIVE_PATH "${E999_FXC}" e999_fxc_native)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env "CompileShadersOutput=${e999_compile_output}" "LegacyShaderCompiler=${e999_fxc_native}" cmd /c "${e999_compile_script}"
+    WORKING_DIRECTORY "${E999_DIRECTXTEX_SHADER_SOURCE}" RESULT_VARIABLE e999_shader_result OUTPUT_VARIABLE e999_shader_log ERROR_VARIABLE e999_shader_log)
+  if(NOT e999_shader_result EQUAL 0 OR NOT EXISTS "${E999_DIRECTXTEX_SHADERS}/BC6HEncode_EncodeBlockCS.inc")
+    message(FATAL_ERROR "DirectXTex shader compilation failed:\n${e999_shader_log}")
+  endif()
+endif()
+set(USE_PREBUILT_SHADERS ON CACHE BOOL "" FORCE)
+set(COMPILED_SHADERS "${E999_DIRECTXTEX_SHADERS}" CACHE PATH "" FORCE)
+add_subdirectory("${E999_DIRECTXTEX_ROOT}" "${CMAKE_BINARY_DIR}/deps/DirectXTex" EXCLUDE_FROM_ALL)
+
 add_library(EngineRuntime STATIC
     Engine/assets/Skeleton.h
     Engine/assets/Skeleton.cpp
@@ -98,6 +134,8 @@ add_library(EngineRuntime STATIC
     Engine/renderer/resources/ImageData.cpp
     Engine/renderer/resources/Texture.h
     Engine/renderer/resources/Texture.cpp
+    Engine/renderer/resources/TextureCooking.h
+    Engine/renderer/resources/TextureCooking.cpp
     Engine/world/Transform.h
     Engine/world/Transform.cpp
     Engine/renderer/scene/Light.h
@@ -112,6 +150,7 @@ add_library(EngineRuntime STATIC
 
 add_executable(Engine Engine/core/Engine.cpp)
 target_link_libraries(EngineRuntime PUBLIC xaudio2 user32 gdi32 d3d12 dxgi d3dcompiler windowscodecs ole32 dbghelp)
+target_link_libraries(EngineRuntime PRIVATE DirectXTex d3d11)
 target_link_libraries(EngineRuntime PUBLIC PhysX PhysXCommon PhysXFoundation PhysXExtensions PhysXCooking PhysXPvdSDK)
 target_include_directories(EngineRuntime SYSTEM PRIVATE "${E999_PHYSX_ROOT}/include")
 target_include_directories(EngineRuntime SYSTEM PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
@@ -1180,6 +1219,11 @@ if(BUILD_TESTING AND TARGET DxrShaders)
  add_dependencies(RtManyLightsTests DxrShaders)
  add_test(NAME RtManyLightsTests COMMAND RtManyLightsTests)
  set_tests_properties(RtManyLightsTests PROPERTIES TIMEOUT 3600 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+add_executable(TextureCookingTests Tests/TextureCookingTests.cpp)
+target_link_libraries(TextureCookingTests PRIVATE EngineRuntime DirectXTex d3dcompiler)
+add_dependencies(TextureCookingTests DxrShaders)
+add_test(NAME TextureCookingTests COMMAND TextureCookingTests)
+set_tests_properties(TextureCookingTests PROPERTIES TIMEOUT 600 LABELS gpu RUN_SERIAL TRUE)
 add_executable(RtManyObjectsTests Tests/RtManyObjectsTests.cpp)
 target_link_libraries(RtManyObjectsTests PRIVATE EngineRuntime d3dcompiler)
 add_dependencies(RtManyObjectsTests DxrShaders)

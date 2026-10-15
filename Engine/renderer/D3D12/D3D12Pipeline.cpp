@@ -844,7 +844,7 @@ namespace e999
             for (UINT slot = 0; slot < 4; ++slot)
             {
                 const auto& texture = textures[slot];
-                if (slot > 0 && texture && texture->GetViewFormat() != DXGI_FORMAT_R8G8B8A8_UNORM)
+                if (slot > 0 && texture && texture->GetViewFormat() != DXGI_FORMAT_R8G8B8A8_UNORM && texture->GetViewFormat() != DXGI_FORMAT_BC7_UNORM)
                     throw std::invalid_argument("Normal, roughness and metallic textures must use Linear color space.");
                 handle.ptr += m_SrvDescriptorSize;
                 srv.Format = texture ? texture->GetViewFormat() : DXGI_FORMAT_R8G8B8A8_UNORM;

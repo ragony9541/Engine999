@@ -179,6 +179,9 @@ end
 # NTC RT 재질 연결은 GPU/자산/배포 검증 중입니다. 별도 Neural Shading lobe 기능은 아직 완료되지 않았습니다. Docs/NTC.md 참고.
 # NTC 추론을 모든 RT 셰이더에 넣으면 드라이버 셰이더 준비가 수 시간 걸렸습니다. 이제 NTC는 별도 기본 경로 셰이더에만 컴파일됩니다.
 # Neural Shading은 Agility721/개발자 모드의 실제 GPU 벡터 연산과 모델 로더를 준비 중입니다. 재질 통합 전이므로 활성화 옵션은 제공하지 않습니다. Docs/NeuralShading.md 참고.
+# 텍스처 BC7 압축(스크립트 옵션 없음, Raster/RT 공통): 에디터가 불러온 PNG/JPG/BMP를 백그라운드에서 <원본>.<srgb|linear>.bc7.dds로
+# 굽습니다(GPU 인코더, 텍셀당 4→1바이트, 원본과 같은 밉). 원본보다 오래된 파일은 무시하고 원본을 씁니다. 가로·세로가 4의 배수가 아니면
+# 압축하지 않습니다. 게임 내보내기는 대기 중인 굽기를 기다린 뒤 최신 파일만 포함합니다. 환경 변수 E999_TEXTURE_COOK=0으로 끕니다.
 # Mega Geometry의 계층 생성/화면 오차 선택과 선택 결과의 native CLAS/BLAS GPU 검사를 통과했습니다. 기존 RT 옵션은 전체 해상도이며 자동 LOD·스트리밍·테셀레이션은 아직 연결되지 않았습니다. Docs/MegaGeometry.md 참고.
 # Native LSS와 실제 4개 광선 HDR 재구성/NRD 모션 누적을 검증했습니다. DLSS/FG 병용 확대와 skeletal groom은 현재 지원 범위 밖입니다.
 

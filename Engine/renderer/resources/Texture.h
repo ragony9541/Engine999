@@ -19,7 +19,9 @@ namespace e999
         static std::shared_ptr<Texture> LoadFromFile(const D3D12Device& device,
             D3D12CommandContext& context, const std::filesystem::path& path,
             TextureColorSpace colorSpace = TextureColorSpace::SRGB, float alphaCutoff = 0.0f);
+        // Loads the source image, or its fresh BC7 companion (see TextureCooking.h).
         DXGI_FORMAT GetViewFormat() const { return m_ViewFormat; }
+        bool IsBlockCompressed() const { return m_ViewFormat==DXGI_FORMAT_BC7_UNORM||m_ViewFormat==DXGI_FORMAT_BC7_UNORM_SRGB; }
         UINT GetMipCount() const { return m_MipCount; }
         static std::shared_ptr<Texture> CreateCheckerboard(
             const D3D12Device& device, D3D12CommandContext& context);
@@ -30,9 +32,11 @@ namespace e999
         std::vector<float> ReadBaseAlpha(const D3D12Device&,D3D12CommandContext&,float multiplier=1.f)const;
 
     private:
+        Texture()=default;
+        static std::shared_ptr<Texture> LoadCooked(const D3D12Device& device,D3D12CommandContext& context,const std::filesystem::path& companion,TextureColorSpace colorSpace);
         mutable bool m_ComputeReadable=false;
-        DXGI_FORMAT m_ViewFormat;
-        UINT m_MipCount;
+        DXGI_FORMAT m_ViewFormat=DXGI_FORMAT_UNKNOWN;
+        UINT m_MipCount=0;
         Microsoft::WRL::ComPtr<ID3D12Resource> m_Resource;
         std::shared_ptr<D3D12NtcTexture> m_Ntc;
     };
