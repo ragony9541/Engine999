@@ -1,4 +1,4 @@
-// Compressed audio (B-2): encode a 1 s 440 Hz tone to AAC (.m4a) with the Windows Media
+// Compressed audio (B-2): OGG Vorbis via stb_vorbis (Tests/Assets/Tone440.ogg), and a 1 s 440 Hz tone encoded to AAC (.m4a) with the Windows Media
 // Foundation encoder, then decode it through the engine's playback path. Also checks WAV
 // still decodes and that unsupported data is rejected.
 #include "Engine/gameplay/GameServices.h"
@@ -29,7 +29,7 @@ static void WriteAac(const std::filesystem::path& file,const std::vector<std::in
         ComPtr<IMFSample> sample;MFCreateSample(&sample);sample->AddBuffer(buffer.Get());sample->SetSampleTime(LONGLONG(offset/channels)*10000000/rate);sample->SetSampleDuration(LONGLONG(count/channels)*10000000/rate);Check(writer->WriteSample(stream,sample.Get()),"Write sample");}
     Check(writer->Finalize(),"Finalize");
 }
-int main(){try{
+int main(int argc,char** argv){try{
     Need(SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)),"COM");Check(MFStartup(MF_VERSION),"Media Foundation");
     wchar_t temp[MAX_PATH]{};GetTempPathW(MAX_PATH,temp);auto folder=std::filesystem::path(temp)/(L"e999-audio-"+std::to_wstring(GetCurrentProcessId()));std::filesystem::create_directories(folder);
     struct Cleanup{std::filesystem::path path;~Cleanup(){std::error_code e;std::filesystem::remove_all(path,e);}} cleanup{folder};
@@ -44,5 +44,10 @@ int main(){try{
     const auto wav=ProbeAudioFile(folder/"tone.wav");Need(wav.channels==1&&wav.sampleRate==22050&&wav.frames==11025,"WAV decode changed");
     // Garbage with an audio extension is rejected, not played as noise.
     {std::ofstream(folder/"broken.mp3",std::ios::binary)<<"not an mp3 stream at all";}bool rejected=false;try{ProbeAudioFile(folder/"broken.mp3");}catch(const std::runtime_error&){rejected=true;}Need(rejected,"Corrupt MP3 accepted");
-    MFShutdown();std::cout<<"AAC/MP3 Media Foundation decode, WAV path and corrupt-file rejection passed.\n";return 0;
+    // OGG Vorbis (stb_vorbis): 1 s 440 Hz stereo tone, amplitude 0.5 (RMS ~0.354), encoded by Blender 5.2 mixdown.
+    if(argc>1){const auto ogg=ProbeAudioFile(std::filesystem::u8path(argv[1]));std::cout<<"ogg: "<<ogg.channels<<" ch, "<<ogg.sampleRate<<" Hz, "<<ogg.frames<<" frames, peak RMS "<<ogg.peak<<'\n';
+     Need(ogg.channels==2&&ogg.sampleRate==48000,"OGG format not preserved");Need(ogg.frames>=47000&&ogg.frames<=49500,"OGG duration wrong");Need(ogg.peak>.3f&&ogg.peak<.4f,"OGG level wrong (expected ~0.354 RMS)");
+     {std::ofstream(folder/"broken.ogg",std::ios::binary)<<"OggS but not a vorbis stream";}bool bad=false;try{ProbeAudioFile(folder/"broken.ogg");}catch(const std::runtime_error&){bad=true;}Need(bad,"Corrupt OGG accepted");}
+    else Need(false,"Pass Tests/Assets/Tone440.ogg");
+    MFShutdown();std::cout<<"AAC/MP3 Media Foundation decode, OGG Vorbis, WAV path and corrupt-file rejection passed.\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

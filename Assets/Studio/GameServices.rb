@@ -64,7 +64,7 @@ class StudioAudio
   end
   def play(path,volume:1,pitch:1,loop:false,position:nil)
     xyz=position||[0,0,0];validate(volume,pitch,xyz)
-    raise 'Audio path must be Assets/... .wav/.mp3/.m4a/.wma' unless path.is_a?(String)&&path.start_with?('Assets/')&&path.downcase.end_with?('.wav','.mp3','.m4a','.wma')&&!path.match?(/[\\\t\r\n:]/)&&!path.split('/').any? { |p| ['.','..',''].include?(p) }
+    raise 'Audio path must be Assets/... .wav/.ogg/.mp3/.m4a/.wma' unless path.is_a?(String)&&path.start_with?('Assets/')&&path.downcase.end_with?('.wav','.ogg','.mp3','.m4a','.wma')&&!path.match?(/[\\\t\r\n:]/)&&!path.split('/').any? { |p| ['.','..',''].include?(p) }
     raise "Audio handle limit is 64" if @voices.size>=64;@next+=1;@voices[@next]=[volume,pitch,xyz.dup];@commands<<['AUDIO','play',@next,path,volume,pitch,loop ? 1 : 0,position ? 1 : 0,*xyz];@next
   end
   def update(id,volume:nil,pitch:nil,position:nil)

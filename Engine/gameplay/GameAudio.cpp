@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "GameServices.h"
+#include "OggVorbis.h"
 #include <Windows.h>
 #include <xaudio2.h>
 #include <fstream>
@@ -40,8 +41,21 @@ Wave ReadCompressed(const std::filesystem::path& file){
  for(size_t start=0;start<frames;start+=window){double energy=0;size_t end=std::min(frames,start+window);for(size_t frame=start;frame<end;++frame)for(unsigned channel=0;channel<wave.format.nChannels;++channel){std::int16_t v;std::memcpy(&v,wave.bytes.data()+frame*wave.format.nBlockAlign+channel*2,2);energy+=(v/32768.0)*(v/32768.0);}wave.envelope.push_back(float(std::sqrt(energy/((end-start)*wave.format.nChannels))));}
  return wave;
 }
-Wave ReadAudio(const std::filesystem::path& file){return Compressed(file)?ReadCompressed(file):ReadWave(file);}
-std::filesystem::path Asset(const std::filesystem::path& root,const std::string& ref){auto relative=std::filesystem::u8path(ref);Need(!relative.is_absolute()&&!relative.empty()&&*relative.begin()==L"Assets"&&(relative.extension()==L".wav"||Compressed(relative)),"Audio path must be Assets/... .wav, .mp3, .m4a or .wma.");for(auto& part:relative)Need(part!=L".."&&part!=L"."&&part.wstring().find(L':')==std::wstring::npos,"Invalid audio path.");auto resolved=std::filesystem::weakly_canonical(root/relative);auto rel=resolved.lexically_relative(std::filesystem::weakly_canonical(root));Need(!rel.empty()&&*rel.begin()!=L"..","Audio escapes project.");return resolved;}
+bool Ogg(const std::filesystem::path& file){auto ext=file.extension().wstring();std::transform(ext.begin(),ext.end(),ext.begin(),[](wchar_t c){return wchar_t(towlower(c));});return ext==L".ogg";}
+// OGG Vorbis through stb_vorbis (OggVorbis.cpp): same limits as the Media Foundation formats.
+Wave ReadOgg(const std::filesystem::path& file){
+ Need(std::filesystem::is_regular_file(file),"Audio file is missing.");Need(std::filesystem::file_size(file)<=256ull*1024*1024,"Compressed audio must be <=256 MiB.");
+ std::ifstream in(file,std::ios::binary);std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(in)),{});Need(bytes.size()>=4&&!std::memcmp(bytes.data(),"OggS",4),"Audio .ogg file is not Ogg.");
+ int channels=0,rate=0;std::vector<std::int16_t> samples;Need(DecodeOggVorbis(bytes,channels,rate,samples),"Cannot decode OGG Vorbis audio.");
+ Need(channels>=1&&channels<=2&&rate>=8000&&rate<=192000,"OGG audio must be mono or stereo, 8..192 kHz.");Need(samples.size()*2<=512ull*1024*1024,"Decoded audio exceeds 512 MiB.");
+ Wave wave;auto& f=wave.format;f.wFormatTag=WAVE_FORMAT_PCM;f.nChannels=WORD(channels);f.nSamplesPerSec=DWORD(rate);f.wBitsPerSample=16;f.nBlockAlign=WORD(channels*2);f.nAvgBytesPerSec=f.nSamplesPerSec*f.nBlockAlign;f.cbSize=0;
+ wave.bytes.resize(samples.size()*2);std::memcpy(wave.bytes.data(),samples.data(),wave.bytes.size());
+ const size_t frames=samples.size()/channels,window=std::max<DWORD>(1,f.nSamplesPerSec/100);
+ for(size_t start=0;start<frames;start+=window){double energy=0;size_t end=std::min(frames,start+window);for(size_t i=start*channels;i<end*channels;++i)energy+=(samples[i]/32768.0)*(samples[i]/32768.0);wave.envelope.push_back(float(std::sqrt(energy/((end-start)*channels))));}
+ return wave;
+}
+Wave ReadAudio(const std::filesystem::path& file){return Ogg(file)?ReadOgg(file):Compressed(file)?ReadCompressed(file):ReadWave(file);}
+std::filesystem::path Asset(const std::filesystem::path& root,const std::string& ref){auto relative=std::filesystem::u8path(ref);Need(!relative.is_absolute()&&!relative.empty()&&*relative.begin()==L"Assets"&&(relative.extension()==L".wav"||Compressed(relative)||Ogg(relative)),"Audio path must be Assets/... .wav, .ogg, .mp3, .m4a or .wma.");for(auto& part:relative)Need(part!=L".."&&part!=L"."&&part.wstring().find(L':')==std::wstring::npos,"Invalid audio path.");auto resolved=std::filesystem::weakly_canonical(root/relative);auto rel=resolved.lexically_relative(std::filesystem::weakly_canonical(root));Need(!rel.empty()&&*rel.begin()!=L"..","Audio escapes project.");return resolved;}
 }
 struct GameAudio::Impl {
  struct Apartment {HRESULT result=CoInitializeEx(nullptr,COINIT_MULTITHREADED);~Apartment(){if(SUCCEEDED(result))CoUninitialize();}} apartment;

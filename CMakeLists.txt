@@ -70,6 +70,7 @@ add_library(EngineRuntime STATIC
     Engine/assets/Terrain.h
     Engine/assets/Terrain.cpp
     Engine/assets/MaterialGraph.cpp
+    Engine/gameplay/OggVorbis.cpp
     Engine/assets/ModelLoader.h
     Engine/assets/ModelLoader.cpp
     Engine/core/Application.cpp
@@ -252,6 +253,12 @@ target_compile_definitions(EngineRuntime PUBLIC UNICODE _UNICODE)
 target_compile_features(EngineRuntime PUBLIC cxx_std_17)
 set_target_properties(EngineRuntime PROPERTIES CXX_EXTENSIONS OFF)
 target_include_directories(EngineRuntime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/Streamline-2.14.1/include")
+# Game-system libraries pinned by Tools/FetchGameLibraries.ps1.
+set(E999_STB_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/stb-2c980bb5/source/stb-2c980bb59875b0d32144a71867fbdebb2f77cd20")
+if(NOT EXISTS "${E999_STB_ROOT}/stb_vorbis.c")
+    message(FATAL_ERROR "stb_vorbis is required (OGG audio): run Tools/FetchGameLibraries.ps1")
+endif()
+set_source_files_properties(Engine/gameplay/OggVorbis.cpp PROPERTIES INCLUDE_DIRECTORIES "${E999_STB_ROOT}")
 target_link_libraries(EngineRuntime PUBLIC wintrust)
 
 if(MSVC)
@@ -1347,7 +1354,7 @@ add_test(NAME RtPostTests COMMAND RtPostTests)
 set_tests_properties(RtPostTests PROPERTIES TIMEOUT 1800 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
 add_executable(AudioFormatTests Tests/AudioFormatTests.cpp)
 target_link_libraries(AudioFormatTests PRIVATE EngineRuntime)
-add_test(NAME AudioFormatTests COMMAND AudioFormatTests)
+add_test(NAME AudioFormatTests COMMAND AudioFormatTests "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Assets/Tone440.ogg")
 set_tests_properties(AudioFormatTests PROPERTIES TIMEOUT 60)
 add_executable(TextureStreamingTests Tests/TextureStreamingTests.cpp)
 target_link_libraries(TextureStreamingTests PRIVATE EngineRuntime DirectXTex d3dcompiler)

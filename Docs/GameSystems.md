@@ -50,6 +50,7 @@ end
 
 - **`.wav`**: mono/stereo PCM 8/16/24/32 bit 또는 float32, 8~192 kHz, 파일당 64 MiB까지.
 - **`.mp3` / `.m4a`(AAC) / `.wma`**: Windows Media Foundation으로 16-bit PCM으로 디코드한다. 파일 256 MiB, 디코드 결과 512 MiB, mono/stereo까지.
+- **`.ogg`(Vorbis)**: stb_vorbis 1.22로 16-bit PCM으로 디코드한다. 한계는 위와 같고 8..192 kHz다. Opus는 지원하지 않는다.
 
 공간 음원은 mono이며 카메라와의 거리 감쇠와 좌우 방향을 반영한다. Assets Import에서 오디오를 고르면 `Assets/Audio`에 복사한다. OGG, 음향 차폐·반사·HRTF는 아직 없다.
 
