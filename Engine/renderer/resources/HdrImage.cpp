@@ -1,4 +1,6 @@
 #include "HdrImage.h"
+#include "Engine/assets/ExrImage.h"
+#include <algorithm>
 #define STBI_ONLY_HDR
 #define STBI_NO_STDIO
 #define STBI_MAX_DIMENSIONS 8192
@@ -21,6 +23,21 @@ namespace e999
 {
     HdrImage HdrImage::Load(const std::filesystem::path& path)
     {
+        auto extension = path.extension().wstring();
+        std::transform(extension.begin(), extension.end(), extension.begin(), [](wchar_t c) { return wchar_t(towlower(c)); });
+        if (extension == L".exr")
+        {
+            // OpenEXR panorama (linear RGB); small negative values from filtering are clamped.
+            const auto exr = LoadExrImage(path, 16 * 1024 * 1024);
+            if (exr.width != exr.height * 2) throw std::runtime_error("Expected a 2:1 EXR panorama up to 16 megapixels.");
+            HdrImage image;
+            image.width = exr.width;
+            image.height = exr.height;
+            image.pixels.resize(static_cast<size_t>(exr.width) * exr.height * 3);
+            for (size_t i = 0; i < static_cast<size_t>(exr.width) * exr.height; ++i)
+                for (int c = 0; c < 3; ++c) image.pixels[i * 3 + c] = std::max(exr.rgba[i * 4 + c], 0.0f);
+            return image;
+        }
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         if (!file) throw std::runtime_error("HDR file open failed.");
         const auto bytes = file.tellg();

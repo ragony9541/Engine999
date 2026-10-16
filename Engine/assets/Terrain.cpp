@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "Terrain.h"
+#include "ExrImage.h"
 #include <Windows.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -31,6 +32,12 @@ std::vector<std::uint16_t> ReadHeightmap(const std::filesystem::path& file,unsig
   std::ifstream input(file,std::ios::binary|std::ios::ate);Need(bool(input),"cannot open heightmap "+file.u8string());auto bytes=std::size_t(input.tellg());
   auto side=unsigned(std::lround(std::sqrt(double(bytes/2))));Need(bytes==std::size_t(side)*side*2&&side>=2,"raw heightmaps must be square 16-bit little-endian");
   std::vector<std::uint16_t> values(std::size_t(side)*side);input.seekg(0);input.read(reinterpret_cast<char*>(values.data()),std::streamsize(bytes));Need(bool(input),"heightmap read failed");width=height=side;return values;
+ }
+ // Float EXR (first channel, 0..1 = 0..height; clamped and stored at the same 16-bit precision).
+ if(extension==L".exr"){
+  auto image=LoadExrImage(file,std::size_t(TerrainDescription::MaxSamples)*TerrainDescription::MaxSamples);width=unsigned(image.width);height=unsigned(image.height);
+  Need(width>=2&&height>=2&&width<=TerrainDescription::MaxSamples&&height<=TerrainDescription::MaxSamples,"heightmap must be 2..4097 samples per side");
+  std::vector<std::uint16_t> values(std::size_t(width)*height);for(std::size_t i=0;i<values.size();++i)values[i]=std::uint16_t(std::lround(std::clamp(image.rgba[i*4],0.f,1.f)*65535));return values;
  }
  Com com;if(FAILED(com.result)&&com.result!=RPC_E_CHANGED_MODE)throw std::runtime_error("COM initialization failed.");
  auto check=[&](HRESULT result){Need(SUCCEEDED(result),"cannot decode heightmap "+file.u8string());};

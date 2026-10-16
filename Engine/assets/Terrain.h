@@ -8,7 +8,7 @@
 #include <vector>
 namespace e999 {
 // Heightmap terrain (B-4). A text .e999terrain descriptor names a grayscale heightmap
-// (8/16-bit PNG/TIFF/BMP via WIC, or square little-endian .r16/.raw) and up to four layers
+// (8/16-bit PNG/TIFF/BMP via WIC, square little-endian .r16/.raw, or float EXR 0..1) and up to four layers
 // blended by an RGBA splat map. E999File::Load turns it into a chunked model, so the editor,
 // bounds, rendering and export treat it like any model; physics uses a PxHeightField.
 // Paths are relative to the descriptor (forward slashes, no "..").

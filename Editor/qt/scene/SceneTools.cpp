@@ -127,7 +127,7 @@ void SceneTools::CreateTerrain(){
  auto* name=new QLineEdit("Terrain",&dialog);form->addRow("Name",name);
  auto picker=[&](const QString& label,const QString& filter){auto* row=new QWidget(&dialog);auto* line=new QHBoxLayout(row);line->setContentsMargins(0,0,0,0);auto* path=new QLineEdit(row);auto* browse=new QPushButton("...",row);line->addWidget(path,1);line->addWidget(browse);connect(browse,&QPushButton::clicked,&dialog,[=,&dialog]{auto file=QFileDialog::getOpenFileName(&dialog,label,{},filter);if(!file.isEmpty())path->setText(file);});form->addRow(label,row);return path;};
  const QString images="Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff)";
- auto* height=picker("Heightmap (16-bit PNG/TIFF or .r16)","Heightmap (*.png *.tif *.tiff *.bmp *.r16 *.raw)");auto* splat=picker("Splat map (RGBA = layers 0..3)",images);
+ auto* height=picker("Heightmap (16-bit PNG/TIFF, .r16 or float EXR 0..1)","Heightmap (*.png *.tif *.tiff *.bmp *.r16 *.raw *.exr)");auto* splat=picker("Splat map (RGBA = layers 0..3)",images);
  QLineEdit* layers[4];for(int i=0;i<4;++i)layers[i]=picker(QString("Layer %1 albedo").arg(i),images);
  auto* sizeX=Spin(&dialog,"terrainSizeX",1,100000,10);sizeX->setValue(512);auto* sizeZ=Spin(&dialog,"terrainSizeZ",1,100000,10);sizeZ->setValue(512);auto* rise=Spin(&dialog,"terrainHeight",0,10000,1);rise->setValue(60);auto* tiling=Spin(&dialog,"terrainTiling",.01,10000,1);tiling->setValue(8);
  form->addRow("Width X (m)",sizeX);form->addRow("Depth Z (m)",sizeZ);form->addRow("Height (m)",rise);form->addRow("Layer tile size (m)",tiling);
