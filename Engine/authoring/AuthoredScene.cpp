@@ -3,6 +3,7 @@
 #include "ProjectDocument.h"
 #include "Hierarchy.h"
 #include "Engine/assets/ModelLoader.h"
+#include "Engine/assets/MaterialGraph.h"
 #include "Engine/renderer/D3D12/D3D12CommandContext.h"
 #include "Engine/renderer/resources/Mesh.h"
 #include "Engine/renderer/resources/Texture.h"
@@ -42,8 +43,8 @@ bool AuthoredScene::Update(const D3D12Device& device,D3D12CommandContext& contex
  const bool arrived=m_Streamer&&m_Streamer->Pump(device,context,m_StreamBudget)&&ApplyStreamed();
  {std::string signature;for(auto& pair:document.particles)signature+=pair.first+'\t'+std::to_string(pair.second->settings.capacity)+'\t'+std::to_string(reinterpret_cast<std::uintptr_t>(pair.second.get()))+'\n';if(signature!=m_ParticleSignature){m_ParticleSignature=signature;m_Structure=0;}}
  if(m_Revision==document.revision&&m_Structure==document.structure&&m_Root==document.assetRoot)return arrived;
- if(m_Assets!=document.assets||m_Root!=document.assetRoot){context.WaitForGpu();m_Models.clear();m_DecalTextures.clear();if(m_Streamer)m_Streamer->Clear();m_Structure=0;m_Assets=document.assets;m_Root=document.assetRoot;}
- if(m_Structure==document.structure){hierarchy::WorldTable worlds(document.objects);for(size_t i=0;i<m_Bindings.size();++i){auto& binding=m_Bindings[i];auto* found=worlds.Node(binding.id);if(!found)throw std::runtime_error("Invalid scene revision.");auto& node=*found;Transform parent;parent.position={node.position[0],node.position[1],node.position[2]};parent.rotation={node.rotation[0],node.rotation[1],node.rotation[2]};parent.scale={node.scale[0],node.scale[1],node.scale[2]};auto local=binding.local.GetMatrix();DirectX::XMFLOAT4X4 world;DirectX::XMStoreFloat4x4(&world,worlds.World(node.id));auto& object=m_Scene.ObjectAt(i);DirectX::XMStoreFloat4x4(&object.transform.worldOverride,DirectX::XMLoadFloat4x4(&local)*DirectX::XMLoadFloat4x4(&world));object.transform.position={object.transform.worldOverride._41,object.transform.worldOverride._42,object.transform.worldOverride._43};if(node.primitive!=2||node.overrideMaterial){object.material.baseColor={node.color[0],node.color[1],node.color[2],1};object.material.roughness=node.roughness;object.material.metallic=node.metallic;}}Lights(m_Scene,document);Decals(m_Scene,document,device,context);m_Revision=document.revision;m_Nodes=document.objects;return true;}
+ if(m_Assets!=document.assets||m_Root!=document.assetRoot){context.WaitForGpu();m_Models.clear();m_DecalTextures.clear();m_Graphs.clear();if(m_Streamer)m_Streamer->Clear();m_Structure=0;m_Assets=document.assets;m_Root=document.assetRoot;}
+ if(m_Structure==document.structure){hierarchy::WorldTable worlds(document.objects);for(size_t i=0;i<m_Bindings.size();++i){auto& binding=m_Bindings[i];auto* found=worlds.Node(binding.id);if(!found)throw std::runtime_error("Invalid scene revision.");auto& node=*found;Transform parent;parent.position={node.position[0],node.position[1],node.position[2]};parent.rotation={node.rotation[0],node.rotation[1],node.rotation[2]};parent.scale={node.scale[0],node.scale[1],node.scale[2]};auto local=binding.local.GetMatrix();DirectX::XMFLOAT4X4 world;DirectX::XMStoreFloat4x4(&world,worlds.World(node.id));auto& object=m_Scene.ObjectAt(i);DirectX::XMStoreFloat4x4(&object.transform.worldOverride,DirectX::XMLoadFloat4x4(&local)*DirectX::XMLoadFloat4x4(&world));object.transform.position={object.transform.worldOverride._41,object.transform.worldOverride._42,object.transform.worldOverride._43};if(node.primitive!=2||node.overrideMaterial){object.material.baseColor={node.color[0],node.color[1],node.color[2],1};object.material.roughness=node.roughness;object.material.metallic=node.metallic;}object.material.heightScale=node.heightScale;if(!node.materialGraph.empty()){auto baked=m_Graphs.find(document.assetRoot/std::filesystem::u8path(node.materialGraph));if(baked!=m_Graphs.end())ApplyGraph(object.material,baked->second);}}Lights(m_Scene,document);Decals(m_Scene,document,device,context);m_Revision=document.revision;m_Nodes=document.objects;return true;}
  context.WaitForGpu();Scene next;std::vector<Binding> bindings;
  // Node texture overrides replace the slot's request; streamed slots stay empty until arrival.
  auto texture=[&](Material& material,unsigned slot,const std::string& reference){if(reference.empty())return;if(!ProjectDocument::AssetPath(reference))throw std::runtime_error("Invalid texture reference.");TextureRequest request{document.assetRoot/std::filesystem::u8path(reference),slot==0?TextureColorSpace::SRGB:TextureColorSpace::Linear,0};material.textureRequests[slot]=request;auto& target=material.TextureSlot(slot);if(!m_Streaming){target=Streamer().Load(device,context,request);return;}target=Streamer().Find(request);if(!target)Streamer().Request(request);};
@@ -55,7 +56,8 @@ bool AuthoredScene::Update(const D3D12Device& device,D3D12CommandContext& contex
   for(auto& part:parts){if(next.GetObjects().size()>=Scene::MaxObjects)throw std::runtime_error("Scene render mesh limit is "+std::to_string(Scene::MaxObjects)+".");bindings.push_back({node.id,part.transform,part.material});
    auto local=part.transform.GetMatrix();part.transform.hasWorldOverride=true;DirectX::XMStoreFloat4x4(&part.transform.worldOverride,DirectX::XMLoadFloat4x4(&local)*DirectX::XMLoadFloat4x4(&parentMatrix));part.transform.position={part.transform.worldOverride._41,part.transform.worldOverride._42,part.transform.worldOverride._43};
    if(node.primitive!=2||node.overrideMaterial){part.material.baseColor={node.color[0],node.color[1],node.color[2],1};part.material.roughness=node.roughness;part.material.metallic=node.metallic;}
-   texture(part.material,0,node.albedo);texture(part.material,1,node.normal);texture(part.material,2,node.roughnessMap);texture(part.material,3,node.metallicMap);
+   if(!node.materialGraph.empty()){if(!ProjectDocument::AssetPath(node.materialGraph))throw std::runtime_error("Invalid material graph reference.");const auto& baked=Graph(device,context,document.assetRoot/std::filesystem::u8path(node.materialGraph));for(unsigned slot=0;slot<baked.textures.size();++slot)if(baked.textures[slot]){part.material.textureRequests[slot]={};part.material.TextureSlot(slot)=baked.textures[slot];}ApplyGraph(part.material,baked);}
+   texture(part.material,0,node.albedo);texture(part.material,1,node.normal);texture(part.material,2,node.roughnessMap);texture(part.material,3,node.metallicMap);texture(part.material,6,node.heightMap);part.material.heightScale=node.heightScale;
    if(m_Streamer)m_Streamer->Apply(part.material);
    part.receivesDecals=false;next.Add(std::move(part));
   }
@@ -70,6 +72,15 @@ bool AuthoredScene::Update(const D3D12Device& device,D3D12CommandContext& contex
 TextureStreamer& AuthoredScene::Streamer(){if(!m_Streamer)m_Streamer=std::make_shared<TextureStreamer>();return *m_Streamer;}
 // Fills arrived textures into the live scene, the bindings and the cached models (rebuilds copy them).
 bool AuthoredScene::ApplyStreamed(){bool changed=false;for(size_t i=0;i<m_Scene.GetObjects().size();++i)changed|=m_Streamer->Apply(m_Scene.ObjectAt(i).material);for(auto& binding:m_Bindings)m_Streamer->Apply(binding.material);for(auto& model:m_Models)for(size_t i=0;i<model.second.GetObjects().size();++i)m_Streamer->Apply(model.second.ObjectAt(i).material);return changed;}
+const AuthoredScene::BakedGraph& AuthoredScene::Graph(const D3D12Device& device,D3D12CommandContext& context,const std::filesystem::path& path){
+ const auto time=std::filesystem::last_write_time(path);auto& entry=m_Graphs[path];if(entry.textures!=decltype(entry.textures){}&&entry.time==time)return entry;
+ const auto graph=MaterialGraph::Load(path);const auto bake=BakeMaterialGraph(graph,m_Root.empty()?path.parent_path():m_Root);BakedGraph next;next.time=time;
+ for(unsigned slot=0;slot<bake.maps.size();++slot)if(bake.Has(slot))next.textures[slot]=std::make_shared<Texture>(device,context,bake.size,bake.size,bake.maps[slot],slot==0||slot==4?TextureColorSpace::SRGB:TextureColorSpace::Linear);
+ if(const auto* output=graph.Output()){auto found=output->values.find("emissive_strength");if(found!=output->values.end())next.emissive=std::stof(found->second);}
+ entry=std::move(next);return entry;
+}
+// Graph roughness / metallic maps carry the full value; emission is the map x emissive_strength.
+void AuthoredScene::ApplyGraph(Material& material,const BakedGraph& baked){if(baked.textures[2])material.roughness=1;if(baked.textures[3])material.metallic=1;if(baked.textures[4])material.emissiveColor={baked.emissive,baked.emissive,baked.emissive};}
 bool AuthoredScene::FlushTextures(const D3D12Device& device,D3D12CommandContext& context){if(!m_Streamer)return false;m_Streamer->Flush(device,context);return ApplyStreamed();}
 std::size_t AuthoredScene::PendingTextures()const{return m_Streamer?m_Streamer->Pending():0;}
 std::size_t AuthoredScene::ResidentTextures()const{return m_Streamer?m_Streamer->Resident():0;}

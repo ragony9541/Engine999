@@ -26,6 +26,7 @@ struct EngineControls {
  bool rtAutoExposure=false,rtColorGrading=false;float rtAutoExposureSpeed=1.5f,rtSaturation=1,rtContrast=1,rtTemperature=0;
  bool rtSky=false;float rtTimeOfDay=10,rtSunAzimuth=0,rtLatitude=40,rtSunIntensity=1,rtSkyHaze=1,rtSunSize=.53f;
  bool rtHdr=false;float rtHdrPaperWhite=200,rtHdrPeak=1000;
+ float rtMegaGeometryError=1;
  float rtExposure=0;bool rtGi=true,rtDenoise=true,rtRayReconstruction=false,rtNrd=false,rtReGir=false,rtReStirPt=false,rtMegaGeometry=false,rtReStirDi=false,rtReStirGi=false;unsigned rtBounces=3;
  bool vsync=false, bloom=true, ao=false, gtao=true, ssr=false, taa=true;
  bool fog=true, halfFog=true, sunScattering=false, localScattering=false;

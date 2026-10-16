@@ -15,12 +15,12 @@ public:
  void Group();void Ungroup();
  void Sync(bool playing,bool force=false,bool previewing=false);void RefreshAssets();void ImportFiles(const QStringList&);void EditScene();void Add(unsigned);void Duplicate();void Remove();void Undo();void Redo();void Place();void PlaceAt(const QString&,const std::array<float,3>&);void Apply(bool live=false);
 private:
- void Guard(const std::function<void()>&);void Selected();void Commit();void AssetSelected();void Assign(int);void Rename();void Delete();void CreateTerrain();
+ void Guard(const std::function<void()>&);void Selected();void Commit();void AssetSelected();void Assign(int);void Rename();void Delete();void CreateTerrain();void CreateGraph();void OpenGraph(const QString&);
  ProjectDocument& m_Project;QWidget* m_HierarchyHost;QWidget* m_InspectorHost;QWidget* m_AssetsHost;
  QTreeWidget* m_Objects=nullptr;QTreeWidget* m_Assets=nullptr;QLineEdit* m_Filter=nullptr;QLineEdit* m_Name=nullptr;QLabel* m_Id=nullptr;QLabel* m_AssetInfo=nullptr;QLabel* m_Thumbnail=nullptr;QLabel* m_Mode=nullptr;
  QDoubleSpinBox* m_Position[3]{};QDoubleSpinBox* m_Rotation[3]{};QDoubleSpinBox* m_Scale[3]{};QDoubleSpinBox* m_Color[3]{};QDoubleSpinBox* m_Roughness=nullptr;QDoubleSpinBox* m_Metallic=nullptr;QDoubleSpinBox* m_Mass=nullptr;QDoubleSpinBox* m_Friction=nullptr;QDoubleSpinBox* m_Restitution=nullptr;
  QCheckBox* m_DefaultLights=nullptr;QCheckBox* m_Enabled=nullptr;QCheckBox* m_Shadow=nullptr;QCheckBox* m_Primary=nullptr;QDoubleSpinBox* m_Intensity=nullptr;QDoubleSpinBox* m_Range=nullptr;QDoubleSpinBox* m_Inner=nullptr;QDoubleSpinBox* m_Outer=nullptr;QDoubleSpinBox* m_Fov=nullptr;
- QComboBox* m_Parent=nullptr;QComboBox* m_Body=nullptr;QComboBox* m_Script=nullptr;QComboBox* m_Model=nullptr;QComboBox* m_Maps[4]{};QCheckBox* m_Override=nullptr;
+ QComboBox* m_Parent=nullptr;QComboBox* m_Body=nullptr;QComboBox* m_Script=nullptr;QComboBox* m_Model=nullptr;QComboBox* m_Maps[5]{};QDoubleSpinBox* m_HeightScale=nullptr;QComboBox* m_Graph=nullptr;QPushButton* m_EditGraph=nullptr;QCheckBox* m_Override=nullptr;
  bool m_LivePending=false;bool m_Loading=false,m_Playing=false,m_Previewing=false;std::uint64_t m_InspectorRefresh=0,m_Revision=0,m_Structure=0,m_AssetsRevision=0,m_Selected=~std::uint64_t(0);std::filesystem::path m_Root;QString m_SelectedAsset;
 };
 }

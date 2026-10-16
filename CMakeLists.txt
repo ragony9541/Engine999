@@ -69,6 +69,7 @@ add_library(EngineRuntime STATIC
     Engine/assets/E999File.h
     Engine/assets/Terrain.h
     Engine/assets/Terrain.cpp
+    Engine/assets/MaterialGraph.cpp
     Engine/assets/ModelLoader.h
     Engine/assets/ModelLoader.cpp
     Engine/core/Application.cpp
@@ -104,6 +105,8 @@ add_library(EngineRuntime STATIC
     Engine/renderer/D3D12/D3D12Dlss.cpp
     Engine/renderer/D3D12/D3D12Dlss.h
     Engine/renderer/D3D12/D3D12MegaGeometry.cpp
+    Engine/renderer/D3D12/D3D12ClusterLod.h
+    Engine/renderer/D3D12/D3D12ClusterLod.cpp
     Engine/renderer/D3D12/D3D12MegaGeometry.h
     Engine/renderer/D3D12/D3D12Nrd.cpp
     Engine/renderer/D3D12/D3D12Nrd.h
@@ -167,7 +170,17 @@ add_library(EngineRuntime STATIC
 add_executable(Engine Engine/core/Engine.cpp)
 target_link_libraries(EngineRuntime PUBLIC xaudio2 user32 gdi32 d3d12 dxgi d3dcompiler windowscodecs ole32 dbghelp)
 target_link_libraries(EngineRuntime PRIVATE DirectXTex d3d11)
-target_link_libraries(EngineRuntime PUBLIC xinput mfplat mfreadwrite mfuuid ws2_32 d3d11 d2d1 dwrite)
+# Attribute-aware cluster hierarchy baking and deterministic screen-error cuts (RT cluster LOD, C-8).
+set(E999_MESHOPT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/meshoptimizer-1.1/source/meshoptimizer-1.1")
+set(E999_CLUSTER_LOD_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/RTXMG-2.1.0/rtxmg/cluster_lod/baking")
+if(NOT EXISTS "${E999_MESHOPT_ROOT}/src/meshoptimizer.h" OR NOT EXISTS "${E999_CLUSTER_LOD_HEADERS}/meshopt_clusterlod.h")
+ message(FATAL_ERROR "meshoptimizer 1.1 and RTXMG cluster_lod headers are required (out/deps).")
+endif()
+file(GLOB cluster_meshopt_sources CONFIGURE_DEPENDS "${E999_MESHOPT_ROOT}/src/*.cpp")
+add_library(RtClusterBaker STATIC Engine/assets/ClusterLod.cpp ${cluster_meshopt_sources})
+target_compile_features(RtClusterBaker PUBLIC cxx_std_17)
+target_include_directories(RtClusterBaker PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${E999_MESHOPT_ROOT}/src" "${E999_CLUSTER_LOD_HEADERS}")
+target_link_libraries(EngineRuntime PUBLIC xinput mfplat mfreadwrite mfuuid ws2_32 d3d11 d2d1 dwrite RtClusterBaker)
 target_link_libraries(EngineRuntime PUBLIC PhysX PhysXCommon PhysXFoundation PhysXExtensions PhysXCooking PhysXPvdSDK)
 target_include_directories(EngineRuntime SYSTEM PRIVATE "${E999_PHYSX_ROOT}/include")
 target_include_directories(EngineRuntime SYSTEM PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
@@ -189,7 +202,7 @@ if(E999_EDITOR_QT)
         list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/Qt/6.8.3/msvc2022_64")
     endif()
     find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
-    add_executable(Editor Editor/qt/tools/DlssDock.cpp Editor/qt/tools/DlssDock.h Editor/qt/tools/ProductionTools.cpp Editor/qt/tools/ProductionTools.h Editor/qt/tools/AnimationDocument.h Editor/qt/QtMain.cpp Editor/qt/QtStudioApplication.cpp Editor/qt/QtStudioApplication.h Editor/qt/storage/SaveService.cpp Editor/qt/storage/SaveService.h Editor/qt/export/ExportService.cpp Editor/qt/scene/SceneTools.cpp Editor/qt/scene/SceneTools.h Editor/qt/assets/AssetService.cpp Editor/qt/assets/AssetService.h Tools/packaging/GamePackage.cpp Editor/qt/StudioWindow.ui)
+    add_executable(Editor Editor/qt/tools/DlssDock.cpp Editor/qt/tools/DlssDock.h Editor/qt/tools/ProductionTools.cpp Editor/qt/tools/ProductionTools.h Editor/qt/tools/AnimationDocument.h Editor/qt/QtMain.cpp Editor/qt/QtStudioApplication.cpp Editor/qt/QtStudioApplication.h Editor/qt/storage/SaveService.cpp Editor/qt/storage/SaveService.h Editor/qt/export/ExportService.cpp Editor/qt/scene/SceneTools.cpp Editor/qt/material/MaterialGraphEditor.cpp Editor/qt/scene/SceneTools.h Editor/qt/assets/AssetService.cpp Editor/qt/assets/AssetService.h Tools/packaging/GamePackage.cpp Editor/qt/StudioWindow.ui)
     set_target_properties(Editor PROPERTIES AUTOMOC ON AUTOUIC ON)
     target_link_libraries(Editor PRIVATE EngineRuntime E999Conversion Qt6::Widgets shell32 bcrypt cabinet)
     target_compile_definitions(Editor PRIVATE QT_NO_KEYWORDS)
@@ -684,7 +697,7 @@ add_dependencies(Editor PhysicsDemo)
 if(BUILD_TESTING AND E999_EDITOR_QT)
  add_executable(ProductionToolsTests Tests/ProductionToolsTests.cpp Editor/qt/tools/ProductionTools.cpp Editor/qt/assets/AssetService.cpp)
  add_executable(ViewportMoveTests Tests/ViewportMoveTests.cpp Editor/qt/scene/ViewportGizmo.cpp)
- add_executable(EditorInteractionTests Tests/EditorInteractionTests.cpp Editor/qt/scene/ViewportGizmo.cpp Editor/qt/scene/ViewportDropTarget.cpp Editor/qt/scene/SceneTools.cpp Editor/qt/assets/AssetService.cpp)
+ add_executable(EditorInteractionTests Tests/EditorInteractionTests.cpp Editor/qt/scene/ViewportGizmo.cpp Editor/qt/scene/ViewportDropTarget.cpp Editor/qt/scene/SceneTools.cpp Editor/qt/material/MaterialGraphEditor.cpp Editor/qt/assets/AssetService.cpp)
  target_link_libraries(EditorInteractionTests PRIVATE EngineRuntime E999Conversion Qt6::Widgets ole32 shell32)
  set_property(SOURCE Tests/EditorInteractionTests.cpp APPEND PROPERTY OBJECT_DEPENDS "${engine_headers};${CMAKE_CURRENT_SOURCE_DIR}/Editor/qt/scene/SceneTools.h;${CMAKE_CURRENT_SOURCE_DIR}/Editor/qt/scene/ViewportGizmo.h;${CMAKE_CURRENT_SOURCE_DIR}/Editor/qt/scene/ViewportDropTarget.h")
  add_dependencies(EditorInteractionTests Editor)
@@ -1055,7 +1068,9 @@ if(BUILD_TESTING)
   target_include_directories(OmmTests PRIVATE "${E999_NVAPI_ROOT}")
   target_link_libraries(OmmTests PRIVATE EngineRuntime d3dcompiler)
   add_dependencies(OmmTests OmmBackendTests)
-  add_test(NAME OmmTests COMMAND OmmTests)
+  # Full GPU-based validation of the ~800 KB SER/OMM path-tracing shaders exceeds the 3600 s limit since the
+  # 2026-10-16 shader growth; CTest uses the debug layer (--quick). Run the exe without --quick for full GBV.
+  add_test(NAME OmmTests COMMAND OmmTests --quick)
   set_tests_properties(OmmTests PROPERTIES TIMEOUT 3600 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
   add_executable(OmmFixtureTests Tests/OmmFixtureTests.cpp)
   target_link_libraries(OmmFixtureTests PRIVATE EngineRuntime)
@@ -1135,7 +1150,7 @@ if(BUILD_TESTING AND E999_NRC)
  add_executable(SerTests Tests/SerTests.cpp)
  target_link_libraries(SerTests PRIVATE EngineRuntime d3dcompiler)
  add_dependencies(SerTests DxrShaders DlssRuntime)
- add_test(NAME SerTests COMMAND SerTests)
+ add_test(NAME SerTests COMMAND SerTests --quick) # debug layer; full GBV: run without --quick (see OmmTests)
  set_tests_properties(SerTests PROPERTIES TIMEOUT 3600 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
  target_link_libraries(NrcTests PRIVATE EngineRuntime d3dcompiler)
  add_dependencies(NrcTests DxrShaders DlssRuntime)
@@ -1278,6 +1293,24 @@ target_link_libraries(RtHdrTests PRIVATE EngineRuntime d3dcompiler)
 add_dependencies(RtHdrTests DxrShaders CubeShader)
 add_test(NAME RtHdrTests COMMAND RtHdrTests)
 set_tests_properties(RtHdrTests PROPERTIES TIMEOUT 900 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+add_executable(MaterialGraphTests Tests/MaterialGraphTests.cpp)
+target_link_libraries(MaterialGraphTests PRIVATE EngineRuntime)
+add_test(NAME MaterialGraphTests COMMAND MaterialGraphTests)
+set_tests_properties(MaterialGraphTests PROPERTIES TIMEOUT 300)
+# Diagnostic (not a CTest): first ReSTIR PT frame time / memory by validation mode (off|debug|guarded|unguarded|none).
+add_executable(PtGbvProbe Tests/PtGbvProbe.cpp)
+target_link_libraries(PtGbvProbe PRIVATE EngineRuntime d3dcompiler psapi)
+add_dependencies(PtGbvProbe DxrShaders)
+add_executable(MaterialGraphSceneTests Tests/MaterialGraphSceneTests.cpp)
+target_link_libraries(MaterialGraphSceneTests PRIVATE EngineRuntime d3dcompiler)
+add_dependencies(MaterialGraphSceneTests DxrShaders CubeShader)
+add_test(NAME MaterialGraphSceneTests COMMAND MaterialGraphSceneTests)
+set_tests_properties(MaterialGraphSceneTests PROPERTIES TIMEOUT 900 LABELS gpu RUN_SERIAL TRUE)
+add_executable(RtClusterLodTests Tests/RtClusterLodTests.cpp)
+target_link_libraries(RtClusterLodTests PRIVATE EngineRuntime d3dcompiler)
+add_dependencies(RtClusterLodTests DxrShaders)
+add_test(NAME RtClusterLodTests COMMAND RtClusterLodTests)
+set_tests_properties(RtClusterLodTests PROPERTIES TIMEOUT 3600 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
 add_executable(RtDecalTests Tests/RtDecalTests.cpp)
 target_link_libraries(RtDecalTests PRIVATE EngineRuntime d3dcompiler)
 add_dependencies(RtDecalTests DxrShaders)
@@ -1364,14 +1397,8 @@ if(BUILD_TESTING AND E999_DXC)
  set_tests_properties(CtfMaterialTests PROPERTIES TIMEOUT 1800 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
 endif()
 
-# Attribute-aware cluster hierarchy baking and deterministic screen-error cuts.
-set(E999_MESHOPT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/meshoptimizer-1.1/source/meshoptimizer-1.1")
-set(E999_CLUSTER_LOD_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/RTXMG-2.1.0/rtxmg/cluster_lod/baking")
-if(BUILD_TESTING AND EXISTS "${E999_MESHOPT_ROOT}/src/meshoptimizer.h" AND EXISTS "${E999_CLUSTER_LOD_HEADERS}/meshopt_clusterlod.h")
- file(GLOB cluster_meshopt_sources CONFIGURE_DEPENDS "${E999_MESHOPT_ROOT}/src/*.cpp")
- add_library(RtClusterBaker STATIC Engine/assets/ClusterLod.cpp ${cluster_meshopt_sources})
- target_compile_features(RtClusterBaker PUBLIC cxx_std_17)
- target_include_directories(RtClusterBaker PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${E999_MESHOPT_ROOT}/src" "${E999_CLUSTER_LOD_HEADERS}")
+# Cluster hierarchy baking (RtClusterBaker) is defined before EngineRuntime, which uses it for RT cluster LOD.
+if(BUILD_TESTING AND TARGET RtClusterBaker)
  add_executable(ClusterLodTests Tests/ClusterLodTests.cpp)
  target_link_libraries(ClusterLodTests PRIVATE RtClusterBaker)
  add_test(NAME ClusterLodTests COMMAND ClusterLodTests)

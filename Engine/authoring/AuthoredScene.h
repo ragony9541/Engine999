@@ -27,6 +27,11 @@ private:
  // Decal nodes (primitive 7) become RT projected decals; their maps load synchronously.
  void Decals(Scene&,const AuthoringSession&,const D3D12Device&,D3D12CommandContext&);
  std::map<std::pair<std::filesystem::path,int>,std::shared_ptr<const Texture>> m_DecalTextures;
+ // Material graphs (B-5) bake once per file version into textures for every slot they output.
+ struct BakedGraph {std::filesystem::file_time_type time{};std::array<std::shared_ptr<const Texture>,7> textures;float emissive=1;};
+ const BakedGraph& Graph(const D3D12Device&,D3D12CommandContext&,const std::filesystem::path&);
+ static void ApplyGraph(Material&,const BakedGraph&);
+ std::map<std::filesystem::path,BakedGraph> m_Graphs;
  TextureStreamer& Streamer();
  bool ApplyStreamed();
  struct Binding {std::uint64_t id;Transform local;Material material;};

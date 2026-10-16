@@ -1,6 +1,7 @@
 // Raster emission and ambient-occlusion maps (C-6): the raster profile uses the same emissive /
 // occlusion textures as RT. A face whose emission map is red on one half glows only there; a
-// black AO map darkens the image-based ambient light of a white face.
+// black AO map darkens the image-based ambient light of a white face. C-9: a height map moves the
+// shading UV along the view ray (parallax occlusion mapping) by about heightScale x tan(view angle).
 #include "Engine/renderer/D3D12/D3D12Pipeline.h"
 #include "Engine/renderer/D3D12/D3D12CommandContext.h"
 #include "Engine/renderer/resources/CubeMesh.h"
@@ -48,6 +49,16 @@ int main(){try{
     // 2) Occlusion map darkens the ambient term of a white face.
     auto shade=[&](bool occluded){Scene scene;SceneObject o;o.mesh=cube;o.material.baseColor={.9f,.9f,.9f,1};o.material.roughness=.9f;if(occluded){o.material.occlusionTexture=Halves(device,context,{0,0,0},{0,0,0},TextureColorSpace::Linear);o.material.occlusionStrength=1;}scene.Add(o);auto c=render(scene,40,88);return c[1];};
     const double open=shade(false),closed=shade(true);std::cout<<"raster ambient: no AO "<<open<<", black AO "<<closed<<'\n';Need(closed<open*.85,"Raster occlusion map did not darken the ambient light");
+    // 3) Height map: red/green albedo halves seen from the side. A white (high) height map keeps the
+    // boundary in place; a black (deep) one shifts it; heightScale 0 disables the map.
+    auto boundary=[&](std::shared_ptr<Texture> height,float scale){Scene scene;SceneObject o;o.mesh=cube;o.material.albedoTexture=Halves(device,context,{230,20,20},{20,230,20},TextureColorSpace::SRGB);o.material.heightTexture=height;o.material.heightScale=scale;o.material.roughness=.9f;scene.Add(o);
+        Camera side;side.LookAt({-.75f,0,-1.25f},{0,0,0});for(int frame=0;frame<4;++frame)context.RenderScene(target.Get(),rtv,clear,pipeline,scene,side.GetViewProjection(1),side.GetPosition());auto pixels=Pixels(device,context,target.Get());
+        auto kind=[&](UINT x){auto* p=&pixels[(size_t(64)*size+x)*4];return p[0]>p[1]+40?1:p[1]>p[0]+40?2:0;};// The last red-to-green edge of the row is on the front face (the left side face also shows one).
+        double edge=-1;for(UINT x=0;x+4<size;++x)if(kind(x)==1)for(UINT d=1;d<=4;++d){int b=kind(x+d);if(b==2){edge=x+d*.5;break;}if(b==1)break;}return edge;};
+    const auto white=Halves(device,context,{255,255,255},{255,255,255},TextureColorSpace::Linear),black=Halves(device,context,{0,0,0},{0,0,0},TextureColorSpace::Linear);
+    const double flat=boundary(nullptr,0),high=boundary(white,.2f),deep=boundary(black,.2f),off=boundary(black,0);
+    std::cout<<"raster parallax boundary column: no map "<<flat<<", white "<<high<<", black "<<deep<<", scale 0 "<<off<<'\n';
+    Need(flat>0&&std::abs(high-flat)<1.5&&std::abs(off-flat)<1.5,"Height map changed the image without relief");Need(deep>0&&std::abs(deep-flat)>8,"Height map did not shift the shading UV");
     context.WaitForGpu();for(UINT64 i=0;i<messages->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T bytes=0;messages->GetMessage(i,nullptr,&bytes);std::vector<unsigned char> storage(bytes);auto* message=reinterpret_cast<D3D12_MESSAGE*>(storage.data());Check(messages->GetMessage(i,message,&bytes));if(message->Severity<=D3D12_MESSAGE_SEVERITY_ERROR)throw std::runtime_error(message->pDescription);}
-    std::cout<<"Raster emission / occlusion maps passed.\n";return 0;
+    std::cout<<"Raster emission / occlusion / height maps passed.\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

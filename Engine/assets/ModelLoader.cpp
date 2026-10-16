@@ -86,6 +86,8 @@ namespace e999
                 }
                 mesh->SetNativeCurveVertices(device,context,endpoints);
             }
+            // Static meshes large enough for RT cluster LOD keep a CPU copy (built on demand by the RT scene).
+            if(!skeleton&&source.morphs.empty()&&nativeCurves.endpoints.empty()&&source.indices.size()/3>=Mesh::LodMinimumTriangles)mesh->SetSourceData(std::make_shared<std::vector<MeshVertex>>(std::move(vertices)),std::make_shared<std::vector<std::uint32_t>>(source.indices));
             meshes.push_back(mesh);
         }
         using TextureKey = std::tuple<std::string, TextureColorSpace, float>;

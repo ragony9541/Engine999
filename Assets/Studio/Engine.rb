@@ -104,7 +104,8 @@ def configure_graphics
   # SHaRC는 ReSTIR GI/PT를 모두 false로 하고 사용하세요 (서로 다른 간접광 추정기).
   graphics.rt.sharc_scale = 64.0 # 1..4096. 클수록 작은 캐시 셀.
   graphics.rt.mega_geometry = false # NVIDIA 네이티브 CLAS/BLAS. GPU/드라이버 지원 필요.
-  # 현재 구현은 전체 해상도 클러스터. 계층 LOD/스트리밍까지 완성된 옵션은 아닙니다.
+  # 삼각형 4096개 이상인 정적 메시(알파 테스트·발광 제외)는 클러스터 LOD 계층을 만들고, 인스턴스마다 화면 오차로 고른 클러스터로 BLAS를 다시 만듭니다.
+  graphics.rt.mega_geometry_error = 1.0 # 0..16 픽셀. LOD 화면 오차(클수록 먼 물체를 더 단순하게). 0이면 전체 해상도. 스트리밍·테셀레이션은 아직 없습니다.
   # Random-walk 피부: 닫힌 watertight opaque :skin 메시와 character=true, gi=true, restir_pt=false 필요.
   # scatter 0..1은 표면 diffuse와 체적 산란의 혼합 비중. 실제 메시 내부 자유 행로/HG/굴절/반사를 추적합니다.
   # 광원 연결은 직선 경계 근사. max steps에서 남은 경로 종료로 작은 잔여 bias가 생길 수 있습니다.
@@ -212,7 +213,13 @@ end
 # Raster는 스플랫과 레이어 평균색으로 구운 매크로 컬러 맵(최대 1024²)만 그립니다. 에디터 Assets > New terrain..., Docs/GameSystems.md 참고.
 # 텍스처 스트리밍(스크립트 옵션 없음): 에디터 편집 중에는 텍스처를 백그라운드 스레드에서 읽고 프레임당 약 4 ms 예산으로 GPU에 올립니다.
 # 도착 전에는 재질 색으로 보입니다. 알파 테스트 albedo는 OMM 때문에 즉시 로드합니다. Play 시작 시 첫 씬은 모든 텍스처를 기다린 뒤 시작합니다.
-# Mega Geometry의 계층 생성/화면 오차 선택과 선택 결과의 native CLAS/BLAS GPU 검사를 통과했습니다. 기존 RT 옵션은 전체 해상도이며 자동 LOD·스트리밍·테셀레이션은 아직 연결되지 않았습니다. Docs/MegaGeometry.md 참고.
+# Mega Geometry 클러스터 LOD(graphics.rt.mega_geometry = true, mega_geometry_error 0..16 픽셀): 삼각형 4096개 이상의 정적 메시는
+# 인스턴스마다 카메라 거리에 따른 클러스터 단계를 고르고 BLAS를 다시 만듭니다(프레임당 최대 64개). 0이면 전체 해상도.
+# 스킨·모프·바람·알파 마스크·이미시브·LSS·파티클 메시는 전체 해상도입니다. 스트리밍·테셀레이션은 아직 없습니다. Docs/MegaGeometry.md 참고.
+# 높이(시차) 맵(Raster, 그래픽 옵션 없음): 에디터 인스펙터의 Height map(R 채널, 흰색=높음)과 Height scale(UV 단위 깊이 0..0.2, 기본 0.04).
+# Raster는 시차 차폐 매핑(8..32단계)으로 셰이딩 UV만 옮깁니다(깊이·윤곽·그림자는 그대로). RT는 높이 맵을 쓰지 않습니다.
+# 머티리얼 그래프(Raster/RT 공통, 그래픽 옵션 없음): Assets > New material graph...로 .e999matgraph 노드 그래프를 만들고 인스펙터 Material graph로
+# 지정합니다. 장면을 불러올 때 CPU가 알베도·노멀·거칠기·금속·이미시브·AO·높이 슬롯으로 굽습니다(16..4096², 기본 512). Docs/MaterialGraph.md 참고.
 # Native LSS와 실제 4개 광선 HDR 재구성/NRD 모션 누적을 검증했습니다. DLSS/FG 병용 확대와 skeletal groom은 현재 지원 범위 밖입니다.
 
 

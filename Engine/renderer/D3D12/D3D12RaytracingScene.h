@@ -2,6 +2,7 @@
 
 #include "D3D12Device.h"
 #include "D3D12MegaGeometry.h"
+#include "D3D12ClusterLod.h"
 #include <vector>
 #include <memory>
 #include <array>
@@ -35,6 +36,15 @@ namespace e999
         UINT MegaGeometryClusters()const{return m_ClusterCount;}
         bool HasDeformation()const{return bool(m_SkinState);}
         ID3D12Resource* GetResource() const { return m_Top.Get(); }
+        // Cluster LOD (C-8): with MegaGeometry, static meshes of at least Mesh::LodMinimumTriangles
+        // (not alpha-tested / emissive) get a per-instance DAG cut by screen error; errorPixels 0
+        // keeps full resolution. SetView each frame before Update (eye in world space,
+        // projectionScale = render height / 2 * projection[1][1]); at most 64 cuts rebuild per frame.
+        void SetClusterLod(float errorPixels){m_LodError=errorPixels;}
+        void SetView(const DirectX::XMFLOAT3& eye,float projectionScale){m_ViewEye=eye;m_ViewScale=projectionScale;}
+        struct IndexSource{ID3D12Resource* resource=nullptr;UINT count=0;DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;};
+        IndexSource Indices(UINT mesh)const;
+        UINT LodInstances()const;UINT LodTriangles()const;UINT64 LodRebuilds()const{return m_LodRebuilds;}
 
     private:
         void CapturePrevious(ID3D12GraphicsCommandList*,UINT slot);
@@ -70,6 +80,10 @@ namespace e999
         Microsoft::WRL::ComPtr<ID3D12Resource> m_UpdateScratch;size_t m_ObjectCount=0;
         UINT m_InstanceCount = 0, m_ExcludedCount = 0,m_ClusterCount=0;bool m_MegaGeometry=false;
         std::vector<std::shared_ptr<D3D12MegaGeometry>> m_ClusterBackends;
+        std::vector<std::shared_ptr<D3D12ClusterLodMesh>> m_LodMeshes;std::vector<std::shared_ptr<D3D12ClusterLodInstance>> m_LodInstances;
+        float m_LodError=0,m_LodBuiltError=-1;DirectX::XMFLOAT3 m_ViewEye{};float m_ViewScale=0;UINT64 m_LodRebuilds=0;Microsoft::WRL::ComPtr<ID3D12Device5> m_RayDevice;
+        bool LodEligible(const SceneObject&,const Mesh&,bool megaGeometry,bool omm)const;
+        DirectX::XMFLOAT3 ObjectCamera(const SceneObject&)const;
         std::vector<std::shared_ptr<D3D12Omm>> m_OmmBackends;
         std::vector<UINT> m_BakeObjects;
         std::vector<uint64_t> m_OmmMaterials;

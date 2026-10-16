@@ -69,6 +69,9 @@ public:
     UINT64 AtmosphereUpdates()const{return m_AtmosphereUpdates;}
     // True when the prepared scene uses clear coat / sheen and the base path runs PureRtLobes.
     bool LobesActive()const{return m_SceneLobes&&m_LobesState;}
+    // Cluster LOD screen error in pixels (C-8, MegaGeometry only); 0 keeps full resolution.
+    void SetMegaGeometryError(float pixels){if(!std::isfinite(pixels)||pixels<0||pixels>16)throw std::invalid_argument("MegaGeometry LOD error must be 0..16 pixels.");m_MegaGeometryError=pixels;}
+    UINT LodInstances()const{return m_Acceleration.LodInstances();}UINT LodTriangles()const{return m_Acceleration.LodTriangles();}UINT64 LodRebuilds()const{return m_Acceleration.LodRebuilds();}
     UINT64 ExposureDispatches()const{return m_ExposureDispatches;}
     void AdvanceWind(float seconds);
     void SetWindEnabled(bool enabled){if(m_WindEnabled!=enabled){m_WindEnabled=enabled;m_HasHistory=false;}}
@@ -178,7 +181,7 @@ private:
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_Frames,m_Times;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_SkyLut;Microsoft::WRL::ComPtr<ID3D12Resource> m_SkyTexture;D3D12_RESOURCE_STATES m_SkyTextureState=D3D12_RESOURCE_STATE_COMMON;UINT64 m_SkyTextureVersion=0;AtmosphereSettings m_AtmosphereSettings;AtmosphereState m_Atmosphere;UINT64 m_AtmosphereUpdates=0;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_DecalBuffers;std::unordered_map<const Texture*,UINT> m_DecalSlots;
-    bool m_Hdr=false;float m_HdrPaperWhite=200,m_HdrPeak=1000;
+    float m_MegaGeometryError=1;bool m_Hdr=false;float m_HdrPaperWhite=200,m_HdrPeak=1000;
     bool m_SceneLobes=false;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_LobesState;
     // Per frame slot: up to RT_MAX_LIGHTS current / previous local lights (root SRVs 24/25).
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_LightBuffers,m_PreviousLightBuffers;

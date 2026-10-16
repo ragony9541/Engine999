@@ -40,6 +40,11 @@ namespace e999
         const DirectX::XMFLOAT3& GetMaximum() const { return m_Max; }
         void SetNativeCurveVertices(const D3D12Device&,D3D12CommandContext&,const std::vector<MeshVertex>&);
         bool HasNativeCurves()const{return m_NativeCurveVertices!=nullptr;}
+        // CPU copy kept for RT cluster LOD (C-8): static meshes with at least LodMinimumTriangles.
+        static constexpr UINT LodMinimumTriangles = 4096;
+        void SetSourceData(std::shared_ptr<const std::vector<MeshVertex>> vertices,std::shared_ptr<const std::vector<std::uint32_t>> indices){m_SourceVertices=std::move(vertices);m_SourceIndices=std::move(indices);}
+        const std::shared_ptr<const std::vector<MeshVertex>>& SourceVertices()const{return m_SourceVertices;}
+        const std::shared_ptr<const std::vector<std::uint32_t>>& SourceIndices()const{return m_SourceIndices;}
         D3D12_VERTEX_BUFFER_VIEW GetNativeCurveView()const;
         ID3D12Resource* GetNativeCurveResource()const{return m_NativeCurveVertices?m_NativeCurveVertices->GetResource():nullptr;}
 
@@ -48,6 +53,7 @@ namespace e999
         DirectX::XMFLOAT3 m_Min{}, m_Max{};
         std::unique_ptr<D3D12Buffer> m_NativeCurveVertices;
         std::unique_ptr<D3D12Buffer> m_MorphBuffer;bool m_HasMorphs=false;
+        std::shared_ptr<const std::vector<MeshVertex>> m_SourceVertices;std::shared_ptr<const std::vector<std::uint32_t>> m_SourceIndices;
         D3D12Buffer m_VertexBuffer;
         D3D12Buffer m_IndexBuffer;
         UINT m_IndexCount;

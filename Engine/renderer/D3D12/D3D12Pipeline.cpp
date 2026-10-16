@@ -25,7 +25,7 @@ namespace e999
     namespace
     {
         // Material SRVs per object: albedo, normal, roughness, metallic, emission, occlusion.
-        constexpr UINT MaterialDescriptors = 6;
+        constexpr UINT MaterialDescriptors = 7;
         void Check(HRESULT result, const char* message)
         {
             if (FAILED(result))
@@ -85,12 +85,12 @@ namespace e999
         parameters[1].DescriptorTable.pDescriptorRanges = &range;
         parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         // Per-object material table: albedo/normal/roughness/metallic at t1..t4, emission and
-        // occlusion maps at t15..t16 (MaterialDescriptors descriptors per object).
+        // occlusion / height maps at t15..t17 (MaterialDescriptors descriptors per object).
         D3D12_DESCRIPTOR_RANGE albedoRanges[2] = { range, range };
         albedoRanges[0].BaseShaderRegister = 1;
         albedoRanges[0].NumDescriptors = 4;
         albedoRanges[1].BaseShaderRegister = 15;
-        albedoRanges[1].NumDescriptors = 2;
+        albedoRanges[1].NumDescriptors = 3;
         albedoRanges[1].OffsetInDescriptorsFromTableStart = 4;
         parameters[2] = parameters[1];
         parameters[2].DescriptorTable.NumDescriptorRanges = 2;
@@ -803,6 +803,7 @@ namespace e999
             descriptorTextures.push_back(object.material.metallicTexture);
             descriptorTextures.push_back(object.material.emissiveTexture);
             descriptorTextures.push_back(object.material.occlusionTexture);
+            descriptorTextures.push_back(object.material.heightTexture);
         }
         const bool hdri = m_Environment.IsHdriEnabled();
         if (m_TextureDescriptorsReady && m_CachedHdri == hdri && m_CachedTextures == descriptorTextures) return;
@@ -850,13 +851,13 @@ namespace e999
             const std::shared_ptr<const Texture> textures[MaterialDescriptors] = {
                 object.material.albedoTexture, object.material.normalTexture,
                 object.material.roughnessTexture, object.material.metallicTexture,
-                object.material.emissiveTexture, object.material.occlusionTexture
+                object.material.emissiveTexture, object.material.occlusionTexture, object.material.heightTexture
             };
             for (UINT slot = 0; slot < MaterialDescriptors; ++slot)
             {
                 const auto& texture = textures[slot];
                 if (slot > 0 && slot != 4 && texture && texture->GetViewFormat() != DXGI_FORMAT_R8G8B8A8_UNORM && texture->GetViewFormat() != DXGI_FORMAT_BC7_UNORM)
-                    throw std::invalid_argument("Normal, roughness and metallic textures must use Linear color space.");
+                    throw std::invalid_argument("Normal, roughness, metallic, occlusion and height textures must use Linear color space.");
                 handle.ptr += m_SrvDescriptorSize;
                 srv.Format = texture ? texture->GetViewFormat() : DXGI_FORMAT_R8G8B8A8_UNORM;
                 srv.Texture2D.MipLevels = texture ? texture->GetMipCount() : 1;
@@ -1125,7 +1126,7 @@ namespace e999
             const auto& material = object.material;
             // Pixel shaders always have a valid profile record, including ordinary static draws.
             constants.characterSettings={float(material.characterType),m_SubsurfaceEnabled?material.scatter:0.f,material.wetness,material.anisotropy};
-            constants.mapSettings={std::clamp(material.occlusionStrength,0.f,1.f),0,0,0};
+            constants.mapSettings={std::clamp(material.occlusionStrength,0.f,1.f),std::isfinite(material.heightScale)?std::clamp(material.heightScale,0.f,.2f):0.f,0,0};
             const bool objectProbe = m_Environment.IsLocalEnabled() && object.reflectionProbe>=0
                 && static_cast<size_t>(object.reflectionProbe)<m_ObjectProbes.size() && m_ObjectProbes[object.reflectionProbe];
             auto reflectionHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
@@ -1139,7 +1140,7 @@ namespace e999
                 std::clamp(material.subsurfaceColor.y,0.0f,1.0f), std::clamp(material.subsurfaceColor.z,0.0f,1.0f),
                 m_SubsurfaceEnabled ? std::clamp(material.subsurfaceStrength,0.0f,1.0f) : 0.0f};
             const UINT textureFlags = (material.albedoTexture ? 1u : 0u) | (material.normalTexture ? 2u : 0u)
-                | (material.roughnessTexture ? 4u : 0u) | (material.metallicTexture ? 8u : 0u) | (material.alphaMasked ? 16u : 0u) | (ssrPass ? 32u : 0u) | (objectProbe ? 64u : 0u) | (object.receivesDecals ? 128u : 0u) | (material.characterType?1024u:0u) | (material.emissiveTexture?4096u:0u) | (material.occlusionTexture?8192u:0u);
+                | (material.roughnessTexture ? 4u : 0u) | (material.metallicTexture ? 8u : 0u) | (material.alphaMasked ? 16u : 0u) | (ssrPass ? 32u : 0u) | (objectProbe ? 64u : 0u) | (object.receivesDecals ? 128u : 0u) | (material.characterType?1024u:0u) | (material.emissiveTexture?4096u:0u) | (material.occlusionTexture?8192u:0u) | (material.heightTexture&&material.heightScale>0?16384u:0u);
             constants.textureSettings = { material.uvScale.x, material.uvScale.y, static_cast<float>(textureFlags), m_SsaoEnabled ? 1.0f : 0.0f };
             if(m_DepthPrepassReuse && (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled))
                 constants.textureSettings.z=static_cast<float>(textureFlags|512u);

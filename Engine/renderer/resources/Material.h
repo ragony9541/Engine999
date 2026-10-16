@@ -51,6 +51,10 @@ namespace e999
         std::shared_ptr<const Texture> emissiveTexture;
         std::shared_ptr<const Texture> occlusionTexture;
         float occlusionStrength = 1.0f;
+        // C-9 height map (linear red channel, white = high): Raster parallax occlusion mapping.
+        // heightScale is the full relief depth in UV units (0..0.2); 0 disables it.
+        std::shared_ptr<const Texture> heightTexture;
+        float heightScale = 0.04f;
         // C-4 (RT): clear coat layer over the base (IOR 1.5 GGX, own roughness) and a Charlie sheen lobe.
         float clearcoat = 0.0f, clearcoatRoughness = 0.03f;
         DirectX::XMFLOAT3 sheenColor{ 0, 0, 0 };
@@ -63,9 +67,9 @@ namespace e999
         std::array<std::shared_ptr<const Texture>, 4> terrainAlbedo, terrainNormal;
         std::array<float, 4> terrainRepeats{ 1, 1, 1, 1 }, terrainRoughness{ 1, 1, 1, 1 }; // repeats across the terrain width
         float terrainAspect = 1; // depth / width
-        static constexpr unsigned TextureSlots = 6;
-        // albedo, normal, roughness, metallic, emissive, occlusion sources; a slot whose texture is null is still streaming.
+        static constexpr unsigned TextureSlots = 7;
+        // albedo, normal, roughness, metallic, emissive, occlusion, height sources; a slot whose texture is null is still streaming.
         std::array<TextureRequest, TextureSlots> textureRequests;
-        std::shared_ptr<const Texture>& TextureSlot(unsigned slot) { return slot == 0 ? albedoTexture : slot == 1 ? normalTexture : slot == 2 ? roughnessTexture : slot == 3 ? metallicTexture : slot == 4 ? emissiveTexture : occlusionTexture; }
+        std::shared_ptr<const Texture>& TextureSlot(unsigned slot) { return slot == 0 ? albedoTexture : slot == 1 ? normalTexture : slot == 2 ? roughnessTexture : slot == 3 ? metallicTexture : slot == 4 ? emissiveTexture : slot == 5 ? occlusionTexture : heightTexture; }
     };
 }

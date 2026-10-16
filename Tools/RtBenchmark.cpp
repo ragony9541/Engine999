@@ -86,7 +86,11 @@ int main(int argc,char** argv) {
         const bool validate=argc>2 && (std::string(argv[2])=="--validate"||std::string(argv[2])=="--advanced-validate");
         const bool present=argc>2 && std::string(argv[2])=="--present";
         const bool quick=qualityQuick||(argc>2 && std::string(argv[2])=="--quick");
-        if(validate||dlssTest) { ComPtr<ID3D12Debug> debug; Check(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))); debug->EnableDebugLayer(); ComPtr<ID3D12Debug1> gpu; Check(debug.As(&gpu)); if(validate||(argc>3&&std::string(argv[3])=="--gpu"))gpu->SetEnableGPUBasedValidation(TRUE); }
+        // --validate uses the debug layer. GPU-based validation of the ~1 MB ReSTIR PT shaders made PSO
+        // creation run for over 30 minutes and then commit 24 GB+ (2026-10-16: a 211 GB run exhausted the
+        // page file), so the full-stack GBV run is opt-in: E999_FULL_GBV=1 or a third argument --gpu.
+        const bool fullGbv=(argc>3&&std::string(argv[3])=="--gpu")||[]{char* v=nullptr;size_t n=0;const bool on=_dupenv_s(&v,&n,"E999_FULL_GBV")==0&&v&&std::string(v)=="1";free(v);return on;}();
+        if(validate||dlssTest) { ComPtr<ID3D12Debug> debug; Check(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))); debug->EnableDebugLayer(); ComPtr<ID3D12Debug1> gpu; Check(debug.As(&gpu)); if(fullGbv)gpu->SetEnableGPUBasedValidation(TRUE); std::cout<<(fullGbv?"GPU-based validation ON":"Debug layer validation (GPU-based validation: E999_FULL_GBV=1)")<<std::endl; }
         D3D12Device device(dlssTest||qualityQuick); device.GetDevice()->QueryInterface(IID_PPV_ARGS(&messages));
         if(device.GetRaytracingTier()<D3D12_RAYTRACING_TIER_1_1) return 77;
         D3D12CommandContext context(device);

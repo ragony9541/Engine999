@@ -28,6 +28,8 @@ Texture2D<float4> metallicTexture : register(t4);
 // strength mapSettings.x, darkens ambient light only, flag 8192).
 Texture2D<float4> emissiveTexture : register(t15);
 Texture2D<float4> occlusionTexture : register(t16);
+// C-9 height map (linear red channel, white = high, flag 16384); relief depth mapSettings.y in UV units.
+Texture2D<float4> heightTexture : register(t17);
 SamplerState albedoSampler : register(s1);
 TextureCube<float4> environmentMap : register(t5);
 TextureCube<float4> irradianceMap : register(t6);
@@ -347,6 +349,41 @@ float3 SurfaceNormal(PixelInput input, uint flags)
     mapped.xy *= materialSettings.z;
     float3 result = tangent * mapped.x + bitangent * mapped.y + n * mapped.z;
     return dot(result, result) > 0.00000001f ? normalize(result) : n;
+}
+
+// Parallax occlusion mapping: marches the view ray down through the height field in the
+// surface's UV frame (8..32 layers, more at grazing angles), then interpolates between the
+// last two layers. Depth and silhouettes are unchanged; only the shading UV moves.
+float2 ParallaxUv(PixelInput input)
+{
+    float3 n = normalize(input.normal);
+    float3 dpdx = ddx(input.worldPosition), dpdy = ddy(input.worldPosition);
+    float2 duvdx = ddx(input.uv), duvdy = ddy(input.uv);
+    float determinant = duvdx.x * duvdy.y - duvdx.y * duvdy.x;
+    if (abs(determinant) < 1e-12f) return input.uv;
+    float3 t = (dpdx * duvdy.y - dpdy * duvdx.y) / determinant, b = (dpdy * duvdx.x - dpdx * duvdy.x) / determinant;
+    t -= n * dot(n, t); b -= n * dot(n, b);
+    if (dot(t, t) < 1e-12f || dot(b, b) < 1e-12f) return input.uv;
+    t = normalize(t); b = normalize(b);
+    float3 v = normalize(cameraPosition.xyz - input.worldPosition);
+    float vn = dot(v, n);
+    if (vn <= 0) return input.uv;
+    uint layers = (uint)lerp(32.0, 8.0, vn);
+    float layer = 1.0 / layers;
+    float2 delta = float2(dot(v, t), dot(v, b)) / max(vn, .2) * mapSettings.y * layer;
+    float2 uv = input.uv;
+    float depth = 0, surface = 1 - heightTexture.SampleGrad(albedoSampler, uv, duvdx, duvdy).r;
+    if (surface <= 0) return uv;
+    float previous = 0;
+    [loop] for (uint i = 0; i < layers && depth < surface; ++i)
+    {
+        previous = surface - depth;
+        uv -= delta; depth += layer;
+        surface = 1 - heightTexture.SampleGrad(albedoSampler, uv, duvdx, duvdy).r;
+    }
+    // previous > 0: above the height field one layer back; after <= 0: below it now.
+    float after = surface - depth;
+    return uv + delta * saturate(after / min(after - previous, -1e-6f));
 }
 
 void ShadowPS(PixelInput input)
@@ -734,6 +771,7 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
         if(abs(aoGeometry.Load(int3(int2(input.position.xy),0)).w-abs(emissive.w))>0.5) discard;
     }
     uint flags = (uint)textureSettings.z;
+    [branch] if ((flags & 16384u) != 0) input.uv = ParallaxUv(input);
     float4 color = input.color;
     if ((flags & 1u) != 0) color *= albedoTexture.Sample(albedoSampler, input.uv);
     if ((flags & 16u) != 0) clip(color.a - materialSettings.w);

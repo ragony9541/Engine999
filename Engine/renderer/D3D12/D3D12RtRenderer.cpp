@@ -213,6 +213,7 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
     context.WaitForGpu();
     if(m_Nrc)m_Nrc->Reset();
     if(scene.GetObjects().empty() || scene.GetObjects().size()>RT_MAX_OBJECTS) throw std::runtime_error("RT scene needs 1.."+std::to_string(RT_MAX_OBJECTS)+" render objects.");
+    m_Acceleration.SetClusterLod(m_MegaGeometryError);
     if(!m_Acceleration.CanUpdate(scene,true,m_MegaGeometry,m_Omm,m_OmmLevel,m_NativeHair))m_Acceleration.Build(device,context,scene,true,m_MegaGeometry,m_Omm,m_OmmLevel,m_NativeHair);
     if(!m_Acceleration.GetAddress()) throw std::runtime_error("RT scene has no traceable geometry.");
     std::unordered_map<UINT,UINT> meshes;m_MeshStrides=Upload(m_Device.Get(),RT_MAX_MESHES*sizeof(UINT));std::array<UINT,RT_MAX_MESHES> strides;strides.fill(80);
@@ -234,11 +235,11 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
         if(found==meshes.end()) {
             UINT id=meshIndex; if(id>=RT_MAX_MESHES) throw std::runtime_error("RT mesh table capacity exceeded.");
             found=meshes.emplace(meshIndex,id).first;
-            const auto vb=m_Acceleration.VertexView(id);strides[id]=vb.StrideInBytes;const auto ib=object.mesh->GetIndexView();
+            const auto vb=m_Acceleration.VertexView(id);strides[id]=vb.StrideInBytes;const auto ib=m_Acceleration.Indices(id);
             view.Format=DXGI_FORMAT_R32_TYPELESS; view.Buffer.Flags=D3D12_BUFFER_SRV_FLAG_RAW; view.Buffer.NumElements=vb.SizeInBytes/4;
             m_Device->CreateShaderResourceView(m_Acceleration.VertexResource(id),&view,descriptor(id));
-            view.Format=ib.Format; view.Buffer.Flags=D3D12_BUFFER_SRV_FLAG_NONE; view.Buffer.NumElements=object.mesh->GetIndexCount();
-            m_Device->CreateShaderResourceView(object.mesh->GetIndexResource(),&view,descriptor(RT_MAX_MESHES+id));
+            view.Format=ib.format; view.Buffer.Flags=D3D12_BUFFER_SRV_FLAG_NONE; view.Buffer.NumElements=ib.count;
+            m_Device->CreateShaderResourceView(ib.resource,&view,descriptor(RT_MAX_MESHES+id));
         }
         const auto& material=object.material; ObjectGpu gpu{};
         const auto matrix=object.transform.GetMatrix();
@@ -251,7 +252,7 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
          // coat roughness, sheen roughness, sheen colour (R8G8B8 unorm in float bits). A separate
          // float4 (384-byte objects) measured 4% slower on the 4K benchmark.
          UINT sheen=0;for(int c=0;c<3;++c)sheen|=UINT(std::lround(std::clamp((&material.sheenColor.x)[c],0.f,1.f)*255))<<(8*c);float bits;std::memcpy(&bits,&sheen,4);gpu.layerTiling={std::clamp(material.clearcoat,0.f,1.f),std::clamp(material.clearcoatRoughness,0.f,1.f),std::clamp(material.sheenRoughness,0.f,1.f),bits};}
-        gpu.materialOptions={material.alphaMasked?1.f:0.f,material.alphaCutoff,material.normalStrength,float(object.mesh->GetIndexCount()/3)};
+        gpu.materialOptions={material.alphaMasked?1.f:0.f,material.alphaCutoff,material.normalStrength,float(m_Acceleration.Indices(meshIndex).count/3)};
         // Terrain objects bind their layers below; the baked macro map is for raster only.
         std::array<std::shared_ptr<const Texture>,6> maps{};if(!material.terrain)maps={material.albedoTexture,material.normalTexture,material.roughnessTexture,material.metallicTexture,material.emissiveTexture,material.occlusionTexture};
         // Shared textures get one table slot (and one NTC companion) no matter how many objects use them.
@@ -395,6 +396,8 @@ void D3D12RtRenderer::SetExposureEV(float ev) { if(!std::isfinite(ev)) throw std
 void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* back,const Scene& scene,const XMFLOAT4X4& vp,const XMFLOAT3& eye,UINT slot) {
     if(&scene!=m_Source || !m_Output) throw std::runtime_error("RT scene/size has not been prepared.");
     m_LastRecordedSlot=slot;list->EndQuery(m_Queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,slot*2);
+    // Cluster LOD cuts use the render height and the projection's vertical scale.
+    {const float p11=std::sqrt(vp._12*vp._12+vp._22*vp._22+vp._32*vp._32);m_Acceleration.SetView(eye,.5f*float(m_InputHeight?m_InputHeight:m_Height)*p11);}
     bool objectsChanged=m_Acceleration.Update(list,scene,slot,m_WindTime,m_WindEnabled);if(objectsChanged)m_Samples=0;
     // Incremental object constants: unchanged objects (same matrix, settled previous matrix,
     // same material) are skipped; changed ones are queued for every frame slot's buffer.

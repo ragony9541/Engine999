@@ -17,15 +17,19 @@ struct PhysicsCollision {std::uint64_t first=0,second=0;};
 struct AuthoringObject {
  std::uint64_t id=0,parent=0;
  std::string name="Object",script;
- unsigned primitive=0; // cube=0, sphere=1, model=2, group=3, point light=4, spot light=5, camera=6
+ unsigned primitive=0; // cube=0, sphere=1, model=2, group=3, point light=4, spot light=5, camera=6, decal=7
  std::string model,albedo,normal,roughnessMap,metallicMap,prefab;std::uint64_t prefabNode=0;
+ // C-9: height map (Raster parallax occlusion mapping) and relief depth in UV units 0..0.2.
+ std::string heightMap;float heightScale=.04f;
+ // B-5: material graph (.e999matgraph) baked into the texture slots; explicit maps above override it.
+ std::string materialGraph;
  bool overrideMaterial=false;
  std::array<float,3> position{0,1,0},rotation{0,0,0},scale{1,1,1};
  std::array<float,3> color{.3f,.65f,.9f};
  float roughness=.35f,metallic=0;
  bool enabled=true,castsShadow=true,primaryCamera=false;float lightIntensity=35,lightRange=25,innerAngle=18,outerAngle=28,cameraFov=45;
  BodyType body=BodyType::None;float mass=1,friction=.5f,restitution=.1f;
- bool operator==(const AuthoringObject& o)const{return id==o.id&&parent==o.parent&&name==o.name&&script==o.script&&primitive==o.primitive&&model==o.model&&albedo==o.albedo&&normal==o.normal&&roughnessMap==o.roughnessMap&&metallicMap==o.metallicMap&&overrideMaterial==o.overrideMaterial&&position==o.position&&rotation==o.rotation&&scale==o.scale&&color==o.color&&roughness==o.roughness&&metallic==o.metallic&&body==o.body&&mass==o.mass&&friction==o.friction&&restitution==o.restitution&&enabled==o.enabled&&castsShadow==o.castsShadow&&primaryCamera==o.primaryCamera&&lightIntensity==o.lightIntensity&&lightRange==o.lightRange&&innerAngle==o.innerAngle&&outerAngle==o.outerAngle&&cameraFov==o.cameraFov&&prefab==o.prefab&&prefabNode==o.prefabNode;}
+ bool operator==(const AuthoringObject& o)const{return id==o.id&&parent==o.parent&&name==o.name&&script==o.script&&primitive==o.primitive&&model==o.model&&albedo==o.albedo&&normal==o.normal&&roughnessMap==o.roughnessMap&&metallicMap==o.metallicMap&&overrideMaterial==o.overrideMaterial&&position==o.position&&rotation==o.rotation&&scale==o.scale&&color==o.color&&roughness==o.roughness&&metallic==o.metallic&&body==o.body&&mass==o.mass&&friction==o.friction&&restitution==o.restitution&&enabled==o.enabled&&castsShadow==o.castsShadow&&primaryCamera==o.primaryCamera&&lightIntensity==o.lightIntensity&&lightRange==o.lightRange&&innerAngle==o.innerAngle&&outerAngle==o.outerAngle&&cameraFov==o.cameraFov&&prefab==o.prefab&&prefabNode==o.prefabNode&&heightMap==o.heightMap&&heightScale==o.heightScale&&materialGraph==o.materialGraph;}
 };
 struct AuthoringSession {
  std::filesystem::path assetRoot;std::string sceneName;
