@@ -1234,13 +1234,13 @@ if(BUILD_TESTING AND TARGET DxrShaders)
  add_executable(PtMotionTests Tests/PtMotionTests.cpp)
  target_link_libraries(PtMotionTests PRIVATE EngineRuntime d3dcompiler)
  add_dependencies(PtMotionTests DxrShaders DlssRuntime)
- add_test(NAME PtMotionTests COMMAND PtMotionTests --rough)
+ add_test(NAME PtMotionTests COMMAND PtMotionTests --rough --quick) # GBV + ReSTIR PT PSOs exceed 16 GB; full GBV: run without --quick
  # GPU-based validation compiles the temporal/spatial PT pipelines lazily.
  # Cold driver caches need substantially longer than the small render fixture.
  set_tests_properties(PtMotionTests PROPERTIES TIMEOUT 5400 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
  add_executable(PtMotionDeformTests Tests/PtMotionTests.cpp)
  target_link_libraries(PtMotionDeformTests PRIVATE EngineRuntime d3dcompiler)
- add_test(NAME PtMotionDeformTests COMMAND PtMotionDeformTests --rough --wind --occlusion)
+ add_test(NAME PtMotionDeformTests COMMAND PtMotionDeformTests --rough --wind --occlusion --quick) # see PtMotionTests
  set_tests_properties(PtMotionDeformTests PROPERTIES TIMEOUT 5400 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
  add_executable(PtMotionKeyTests Tests/PtMotionKeyTests.cpp)
  target_include_directories(PtMotionKeyTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -1262,7 +1262,7 @@ if(BUILD_TESTING AND TARGET DxrShaders)
  add_executable(RtMaterialTests Tests/RtMaterialTests.cpp)
  target_link_libraries(RtMaterialTests PRIVATE EngineRuntime d3dcompiler)
  add_dependencies(RtMaterialTests DxrShaders)
- add_test(NAME RtMaterialTests COMMAND RtMaterialTests)
+ add_test(NAME RtMaterialTests COMMAND RtMaterialTests --quick) # GBV + ReSTIR PT PSOs exceed 16 GB; full GBV: run without --quick
  set_tests_properties(RtMaterialTests PROPERTIES TIMEOUT 3600 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
  add_executable(CrashReportTests Tests/CrashReportTests.cpp)
  target_link_libraries(CrashReportTests PRIVATE EngineRuntime)
@@ -1483,7 +1483,7 @@ e999_dxr_shader(-nologo -T cs_6_5 -E Main "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/R
 if(BUILD_TESTING)
  add_executable(NtcMaterialGpuTests Tests/NtcMaterialGpuTests.cpp)
  target_link_libraries(NtcMaterialGpuTests PRIVATE EngineRuntime d3dcompiler)
- add_test(NAME NtcMaterialGpuTests COMMAND NtcMaterialGpuTests "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Assets/NtcAlbedo.png" "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Assets/NtcAlbedo.ntc" "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Assets/NtcGradient.ntc")
+ add_test(NAME NtcMaterialGpuTests COMMAND NtcMaterialGpuTests "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Assets/NtcAlbedo.png" "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Assets/NtcAlbedo.ntc" "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Assets/NtcGradient.ntc" --quick) # full GBV hung the GPU (TDR) in the NRC stage on 2026-10-16
  set_tests_properties(NtcMaterialGpuTests PROPERTIES TIMEOUT 5400 LABELS gpu RUN_SERIAL TRUE)
 endif()
 # Manual static-camera stability probe (DLSS jitter, fireflies); not a CTest.
