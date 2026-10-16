@@ -25,6 +25,7 @@ struct EngineControls {
  bool rtSer=false;bool rtNrc=false;float rtNrcBounds=1024.f,rtNrcThreshold=.1f,rtNrcLearningRate=.01f;unsigned rtNrcIterations=4; bool rtSharc=false;float rtSharcScale=64.f;
  bool rtAutoExposure=false,rtColorGrading=false;float rtAutoExposureSpeed=1.5f,rtSaturation=1,rtContrast=1,rtTemperature=0;
  bool rtSky=false;float rtTimeOfDay=10,rtSunAzimuth=0,rtLatitude=40,rtSunIntensity=1,rtSkyHaze=1,rtSunSize=.53f;
+ bool rtHdr=false;float rtHdrPaperWhite=200,rtHdrPeak=1000;
  float rtExposure=0;bool rtGi=true,rtDenoise=true,rtRayReconstruction=false,rtNrd=false,rtReGir=false,rtReStirPt=false,rtMegaGeometry=false,rtReStirDi=false,rtReStirGi=false;unsigned rtBounces=3;
  bool vsync=false, bloom=true, ao=false, gtao=true, ssr=false, taa=true;
  bool fog=true, halfFog=true, sunScattering=false, localScattering=false;
@@ -65,6 +66,7 @@ struct EngineStatus {
     bool rtSupported=false, paused=false;
  std::array<float,3> cameraPosition{};std::array<float,16> viewProjection{};std::array<float,3> cameraForward{},cameraUp{};float cameraFov=45;
  bool preserveAspect=true;std::uint64_t selectedBoundsId=0,selectedBoundsRevision=0;std::array<float,3> selectedBoundsCenter{};
+ bool hdrSupported=false,hdrActive=false;
  bool dlssSupported=false,frameGenerationSupported=false;unsigned dlssInputWidth=0,dlssInputHeight=0,dlssActiveQuality=0,dlssMaxMultiplier=1,dlssActiveMultiplier=1;std::uint64_t rtNrdDispatches=0,rtPtDispatches=0,rtRegirDispatches=0;unsigned rtMegaClusters=0;std::uint64_t dlssPresentedFrames=0;std::string dlssMessage;
  std::string message;
  std::array<float,9> selectedGizmoAxes{};bool selectedGizmoAxesValid=false;bool rasterResourcesCreated=false;

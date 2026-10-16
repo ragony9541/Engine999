@@ -12,11 +12,15 @@ namespace e999
         if(device.Dlss())device.Dlss()->DisableGeneration();
         if (!width || !height) throw std::invalid_argument("Invalid swap chain size.");
         for (auto& buffer : m_BackBuffers) buffer.Reset();
-        if (FAILED(m_SwapChain->ResizeBuffers(BufferCount, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, m_SwapChainFlags)))
+        if (FAILED(m_SwapChain->ResizeBuffers(BufferCount, width, height, Format(), m_SwapChainFlags)))
             throw std::runtime_error("Swap chain resize failed.");
+        CreateViews(device);
+    }
+    void D3D12SwapChain::CreateViews(const D3D12Device& device)
+    {
         auto handle = m_RtvHeap->GetCPUDescriptorHandleForHeapStart();
         D3D12_RENDER_TARGET_VIEW_DESC view{};
-        view.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        view.Format = m_Hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
         view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
         for (auto& buffer : m_BackBuffers)
         {
@@ -26,6 +30,30 @@ namespace e999
             device.GetDevice()->CreateRenderTargetView(buffer.Get(), &view, handle);
             handle.ptr += m_RtvDescriptorSize;
         }
+    }
+    void D3D12SwapChain::SetHdr(const D3D12Device& device, bool enabled)
+    {
+        if (enabled == m_Hdr) return;
+        if (device.Dlss()) device.Dlss()->DisableGeneration();
+        for (auto& buffer : m_BackBuffers) buffer.Reset();
+        m_Hdr = enabled;
+        if (FAILED(m_SwapChain->ResizeBuffers(BufferCount, 0, 0, Format(), m_SwapChainFlags)))
+            throw std::runtime_error("Swap chain HDR format change failed.");
+        const auto space = enabled ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        UINT support = 0;
+        if (FAILED(m_SwapChain->CheckColorSpaceSupport(space, &support)) || !(support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) || FAILED(m_SwapChain->SetColorSpace1(space)))
+        {
+            if (enabled) { m_Hdr = false; m_SwapChain->ResizeBuffers(BufferCount, 0, 0, Format(), m_SwapChainFlags); CreateViews(device); throw std::runtime_error("The display does not accept scRGB HDR output."); }
+        }
+        CreateViews(device);
+    }
+    bool D3D12SwapChain::DisplayHdr(float* peakNits) const
+    {
+        Microsoft::WRL::ComPtr<IDXGIOutput> output; Microsoft::WRL::ComPtr<IDXGIOutput6> output6;
+        if (FAILED(m_SwapChain->GetContainingOutput(&output)) || FAILED(output.As(&output6))) return false;
+        DXGI_OUTPUT_DESC1 desc{}; if (FAILED(output6->GetDesc1(&desc))) return false;
+        if (peakNits) *peakNits = desc.MaxLuminance;
+        return desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
     }
     ID3D12Resource* D3D12SwapChain::GetCurrentBackBuffer() const
     {

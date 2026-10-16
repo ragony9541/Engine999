@@ -28,6 +28,8 @@ public:
  struct Hit{bool consumed=false;std::string button;};
  Hit HitTest(float x,float y)const;
  unsigned Count()const;std::uint64_t Draws()const;
+ // HDR back buffers (FP16 scRGB): the layer is linearised and scaled to paper white / 80.
+ void SetPaperWhiteScale(float scale);
 private:struct Impl;std::unique_ptr<Impl> m_Impl;
 };
 }

@@ -170,6 +170,10 @@ def configure_graphics
   graphics.rt.sun_intensity = 1.0 # 0..100. 태양·하늘 밝기 배율.
   graphics.rt.sky_haze = 1.0 # 0..10. 대기 에어로졸(뿌연 정도, 해 주변 광륜).
   graphics.rt.sun_size = 0.53 # 0.1..5도. 태양 겉보기 지름. 클수록 그림자 가장자리가 부드러움.
+  # HDR 출력(RT 전용): Windows 설정에서 HDR이 켜진 모니터일 때만 동작하고, 아니면 SDR을 유지합니다. Raster로 바꾸면 SDR로 돌아갑니다.
+  graphics.rt.hdr = false # true: scRGB(FP16 선형) 스왑체인으로 하이라이트를 SDR 흰색 이상으로 표시. 게임 UI·에디터 오버레이는 paper white 밝기로 합성.
+  graphics.rt.hdr_paper_white = 200.0 # 80..500 nits. SDR 흰색(UI 포함)의 밝기.
+  graphics.rt.hdr_peak = 1000.0 # 400..10000 nits(paper white 이상). 모니터 최대 밝기에 맞추세요.
 
   # DLSS 4.5 (DLSS 5 제외). GPU 지원 여부는 에디터 상태 표시에서 확인하세요.
   graphics.rt.dlss = true # true=DLAA/SR 사용, false=네이티브 해상도. 지원하지 않는 GPU는 네이티브로 동작합니다.

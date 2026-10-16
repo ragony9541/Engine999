@@ -21,7 +21,10 @@ constexpr float CanvasWidth=1280,CanvasHeight=720;
 const char* CompositeShader=R"(
 float4 Vertex(uint id:SV_VertexID):SV_Position{float2 p=float2((id<<1)&2,id&2);return float4(p*float2(2,-2)+float2(-1,1),0,1);}
 Texture2D<float4> layer:register(t0);
+cbuffer Hdr:register(b0){float paperScale;};
 float4 Pixel(float4 position:SV_Position):SV_Target{return layer.Load(int3(position.xy,0));}
+float3 Decode(float3 c){return lerp(c/12.92,pow(max(c+.055,0)/1.055,2.4),step(.04045,c));}
+float4 PixelHdr(float4 position:SV_Position):SV_Target{float4 c=layer.Load(int3(position.xy,0));if(c.a<=0)return 0;return float4(Decode(saturate(c.rgb/c.a))*c.a*paperScale,c.a);}
 )";
 }
 struct GameUiRenderer::Impl{
@@ -33,7 +36,7 @@ struct GameUiRenderer::Impl{
  std::map<std::filesystem::path,ComPtr<ID2D1Bitmap1>> images;std::map<std::tuple<std::wstring,float,unsigned,bool>,ComPtr<IDWriteTextFormat>> formats;
  ComPtr<ID3D12Resource> layer,hudless;ComPtr<ID3D11Resource> wrapped;ComPtr<ID2D1Bitmap1> target;UINT width=0,height=0;
  std::map<std::string,GameUiNode> drawn;bool visible=false;std::uint64_t draws=0;D3D12_RESOURCE_STATES hudlessState=D3D12_RESOURCE_STATE_COMMON;
- ComPtr<ID3D12RootSignature> root12;ComPtr<ID3D12PipelineState> pso;ComPtr<ID3D12DescriptorHeap> srvHeap,rtvHeap;
+ ComPtr<ID3D12RootSignature> root12;ComPtr<ID3D12PipelineState> pso,psoHdr;float paperScale=2.5f;ComPtr<ID3D12DescriptorHeap> srvHeap,rtvHeap;
  struct Box{std::string id;bool button;unsigned order;D2D1_RECT_F rect;};std::vector<Box> boxes;
  IDWriteTextFormat* Format(const std::string& family,float size,unsigned align,bool wrap){
   auto name=family.empty()?std::wstring(L"Segoe UI"):Wide(family);auto key=std::make_tuple(name,size,align,wrap);auto found=formats.find(key);if(found!=formats.end())return found->second.Get();
@@ -79,13 +82,15 @@ GameUiRenderer::GameUiRenderer(const D3D12Device& device,ID3D12CommandQueue* que
  Check(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&m.wic)),"WIC factory");
  D3D12_DESCRIPTOR_HEAP_DESC srv{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,1,D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,0};Check(m.device->CreateDescriptorHeap(&srv,IID_PPV_ARGS(&m.srvHeap)),"UI SRV heap");
  D3D12_DESCRIPTOR_HEAP_DESC rtv{D3D12_DESCRIPTOR_HEAP_TYPE_RTV,1,D3D12_DESCRIPTOR_HEAP_FLAG_NONE,0};Check(m.device->CreateDescriptorHeap(&rtv,IID_PPV_ARGS(&m.rtvHeap)),"UI RTV heap");
- D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,0,0,0};D3D12_ROOT_PARAMETER parameter{};parameter.ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;parameter.DescriptorTable={1,&range};parameter.ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
- D3D12_ROOT_SIGNATURE_DESC rootDesc{1,&parameter,0,nullptr,D3D12_ROOT_SIGNATURE_FLAG_NONE};ComPtr<ID3DBlob> blob,errors;Check(D3D12SerializeRootSignature(&rootDesc,D3D_ROOT_SIGNATURE_VERSION_1,&blob,&errors),"UI root serialization");Check(m.device->CreateRootSignature(0,blob->GetBufferPointer(),blob->GetBufferSize(),IID_PPV_ARGS(&m.root12)),"UI root signature");
+ D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,0,0,0};D3D12_ROOT_PARAMETER parameters[2]{};parameters[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;parameters[0].DescriptorTable={1,&range};parameters[0].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
+ parameters[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;parameters[1].Constants={0,0,1};parameters[1].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
+ D3D12_ROOT_SIGNATURE_DESC rootDesc{2,parameters,0,nullptr,D3D12_ROOT_SIGNATURE_FLAG_NONE};ComPtr<ID3DBlob> blob,errors;Check(D3D12SerializeRootSignature(&rootDesc,D3D_ROOT_SIGNATURE_VERSION_1,&blob,&errors),"UI root serialization");Check(m.device->CreateRootSignature(0,blob->GetBufferPointer(),blob->GetBufferSize(),IID_PPV_ARGS(&m.root12)),"UI root signature");
  ComPtr<ID3DBlob> vs,ps;Check(D3DCompile(CompositeShader,strlen(CompositeShader),"GameUi",nullptr,nullptr,"Vertex","vs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&vs,&errors),"UI vertex shader");Check(D3DCompile(CompositeShader,strlen(CompositeShader),"GameUi",nullptr,nullptr,"Pixel","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&ps,&errors),"UI pixel shader");
  D3D12_GRAPHICS_PIPELINE_STATE_DESC pso{};pso.pRootSignature=m.root12.Get();pso.VS={vs->GetBufferPointer(),vs->GetBufferSize()};pso.PS={ps->GetBufferPointer(),ps->GetBufferSize()};
  auto& blend=pso.BlendState.RenderTarget[0];blend.BlendEnable=TRUE;blend.SrcBlend=D3D12_BLEND_ONE;blend.DestBlend=D3D12_BLEND_INV_SRC_ALPHA;blend.BlendOp=D3D12_BLEND_OP_ADD;blend.SrcBlendAlpha=D3D12_BLEND_ONE;blend.DestBlendAlpha=D3D12_BLEND_INV_SRC_ALPHA;blend.BlendOpAlpha=D3D12_BLEND_OP_ADD;blend.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
  pso.SampleMask=UINT_MAX;pso.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;pso.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;pso.RasterizerState.DepthClipEnable=TRUE;pso.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;pso.NumRenderTargets=1;pso.RTVFormats[0]=DXGI_FORMAT_R8G8B8A8_UNORM;pso.SampleDesc.Count=1;
  Check(m.device->CreateGraphicsPipelineState(&pso,IID_PPV_ARGS(&m.pso)),"UI pipeline");
+ ComPtr<ID3DBlob> hdr;Check(D3DCompile(CompositeShader,strlen(CompositeShader),"GameUi",nullptr,nullptr,"PixelHdr","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&hdr,&errors),"UI HDR pixel shader");pso.PS={hdr->GetBufferPointer(),hdr->GetBufferSize()};pso.RTVFormats[0]=DXGI_FORMAT_R16G16B16A16_FLOAT;Check(m.device->CreateGraphicsPipelineState(&pso,IID_PPV_ARGS(&m.psoHdr)),"UI HDR pipeline");
 }
 GameUiRenderer::~GameUiRenderer(){if(m_Impl&&m_Impl->context){m_Impl->target.Reset();m_Impl->wrapped.Reset();m_Impl->context->Flush();}}
 void GameUiRenderer::Prepare(const std::map<std::string,GameUiNode>& nodes,UINT width,UINT height,const std::filesystem::path& assetRoot,const std::vector<std::string>& fonts){
@@ -107,8 +112,8 @@ void GameUiRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* back
   transition(barriers[0],back,D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_COPY_SOURCE);UINT count=1;if(m.hudlessState!=D3D12_RESOURCE_STATE_COPY_DEST){transition(barriers[1],m.hudless.Get(),m.hudlessState,D3D12_RESOURCE_STATE_COPY_DEST);count=2;}list->ResourceBarrier(count,barriers);
   list->CopyResource(m.hudless.Get(),back);transition(barriers[0],back,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);transition(barriers[1],m.hudless.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);list->ResourceBarrier(2,barriers);m.hudlessState=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
  }else{transition(barriers[0],back,D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_RENDER_TARGET);list->ResourceBarrier(1,barriers);}
- D3D12_RENDER_TARGET_VIEW_DESC view{};view.Format=DXGI_FORMAT_R8G8B8A8_UNORM;view.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2D;const auto rtv=m.rtvHeap->GetCPUDescriptorHandleForHeapStart();m.device->CreateRenderTargetView(back,&view,rtv);
- ID3D12DescriptorHeap* heaps[]={m.srvHeap.Get()};list->SetDescriptorHeaps(1,heaps);list->SetGraphicsRootSignature(m.root12.Get());list->SetGraphicsRootDescriptorTable(0,m.srvHeap->GetGPUDescriptorHandleForHeapStart());list->SetPipelineState(m.pso.Get());
+ const bool hdr=desc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT;D3D12_RENDER_TARGET_VIEW_DESC view{};view.Format=hdr?DXGI_FORMAT_R16G16B16A16_FLOAT:DXGI_FORMAT_R8G8B8A8_UNORM;view.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2D;const auto rtv=m.rtvHeap->GetCPUDescriptorHandleForHeapStart();m.device->CreateRenderTargetView(back,&view,rtv);
+ ID3D12DescriptorHeap* heaps[]={m.srvHeap.Get()};list->SetDescriptorHeaps(1,heaps);list->SetGraphicsRootSignature(m.root12.Get());list->SetGraphicsRootDescriptorTable(0,m.srvHeap->GetGPUDescriptorHandleForHeapStart());list->SetGraphicsRoot32BitConstants(1,1,&m.paperScale,0);list->SetPipelineState(hdr?m.psoHdr.Get():m.pso.Get());
  D3D12_VIEWPORT viewport{0,0,float(m.width),float(m.height),0,1};D3D12_RECT scissor{0,0,LONG(m.width),LONG(m.height)};list->RSSetViewports(1,&viewport);list->RSSetScissorRects(1,&scissor);list->OMSetRenderTargets(1,&rtv,FALSE,nullptr);list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);list->DrawInstanced(3,1,0,0);
  transition(barriers[0],back,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PRESENT);list->ResourceBarrier(1,barriers);
 }
@@ -116,6 +121,7 @@ ID3D12Resource* GameUiRenderer::Hudless()const{return m_Impl->hudless.Get();}
 ID3D12Resource* GameUiRenderer::Layer()const{return m_Impl->layer.Get();}
 // Boxes are kept in draw order, so the last box under the point is the topmost one.
 GameUiRenderer::Hit GameUiRenderer::HitTest(float x,float y)const{Hit hit;if(!m_Impl->visible)return hit;const Impl::Box* top=nullptr;for(auto& box:m_Impl->boxes)if(x>=box.rect.left&&x<box.rect.right&&y>=box.rect.top&&y<box.rect.bottom)top=&box;if(top){hit.consumed=true;if(top->button)hit.button=top->id;}return hit;}
+void GameUiRenderer::SetPaperWhiteScale(float scale){if(!(scale>0))throw std::invalid_argument("UI paper white scale must be positive.");m_Impl->paperScale=scale;}
 unsigned GameUiRenderer::Count()const{return unsigned(m_Impl->drawn.size());}
 std::uint64_t GameUiRenderer::Draws()const{return m_Impl->draws;}
 }

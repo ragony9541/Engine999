@@ -64,6 +64,7 @@ cbuffer Frame : register(b0) {
     float4 sunDirection; // towards the sun, cos(angular radius)
     float4 sunIrradiance; // ground irradiance after the atmosphere, sun above horizon
     float4 skyOptions; // physical sky enabled, LUT width, LUT height, projected decal count
+    float4 hdrOptions; // scRGB HDR output, paper white / 80 nits, peak / paper white
 };
 // Projected decals (C-7). rows: world -> unit box; color.a opacity; material: roughness,
 // metallic, normal strength, fade; textures: albedo / normal table slots; axisU/V for normals.
@@ -834,10 +835,22 @@ void ExposureMain(uint3 thread:SV_GroupThreadID){
 // saturation around luminance and contrast around middle grey.
 float3 WhiteBalance(float3 color){if(gradeOptions.w<.5)return color;float3 balance=float3(1+.2*gradeOptions.z,1,1-.2*gradeOptions.z);return color*balance/dot(balance,float3(.2126,.7152,.0722));}
 float3 Grade(float3 color){if(gradeOptions.w<.5)return color;float luminance=dot(color,float3(.2126,.7152,.0722));color=max(luminance+(color-luminance)*gradeOptions.x,0);return saturate(.18*pow(max(color,0)/.18,gradeOptions.y));}
+// HDR tone curve in paper-white units: the SDR filmic curve (unclamped) up to a knee of 0.6,
+// then the brightest channel expands smoothly (matching slope) towards hdrOptions.z (peak /
+// paper white), hue kept. Shadows and mid tones therefore match the SDR image. Grading as SDR
+// but without the [0,1] clamp.
+float3 HdrDisplay(float3 color){
+    color=max(color,0);float3 c=(color*(2.51*color+.03))/(color*(2.43*color+.59)+.14);
+    const float limit=hdrOptions.z,knee=.6,top=1.0329,peak=max(c.r,max(c.g,c.b));
+    [branch]if(peak>knee){const float a=(top-knee)/(limit-knee),u=saturate((peak-knee)/(top-knee));c*=(knee+(limit-knee)*a*u/(1-(1-a)*u))/peak;}
+    [branch]if(gradeOptions.w>.5){const float l=dot(c,float3(.2126,.7152,.0722));c=max(l+(c-l)*gradeOptions.x,0);c=.18*pow(max(c,0)/.18,gradeOptions.y);}
+    return min(c,limit);
+}
 [numthreads(8,8,1)]
 void ToneMain(uint3 dispatch:SV_DispatchThreadID){
     uint2 pixel=dispatch.xy;if(any(pixel>=uint2(counts.zw)))return;float3 color=PostHdr(pixel)*SceneExposure();
     if(postOptions.x>0){float3 bloom=0;float2 uv=(float2(pixel)+.5)/counts.zw;for(uint level=0;level<6;++level)bloom+=BloomAt(level,uv);color+=bloom*(postOptions.x/6);}
+    [branch]if(hdrOptions.x>.5){outputImage[pixel]=float4(HdrDisplay(WhiteBalance(color))*hdrOptions.y,1);return;}
     outputImage[pixel]=float4(Srgb(Grade(Filmic(WhiteBalance(color)))),1);
 }
 

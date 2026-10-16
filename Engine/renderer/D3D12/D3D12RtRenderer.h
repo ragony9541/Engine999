@@ -62,6 +62,9 @@ public:
     // Physical sky + sun (B-6). Disabled keeps the original gradient sky. Changing the time of
     // day recomputes the sky LUT on the CPU (about 1 ms) and restarts accumulation only.
     void SetAtmosphere(const AtmosphereSettings& settings);
+    // HDR output (C-5): the tone pass writes linear scRGB (1.0 = 80 nits) into an FP16 output
+    // instead of sRGB 8-bit. paperWhite 80..500 nits (SDR white), peak 400..10000 nits.
+    void SetHdr(bool enabled,float paperWhite,float peak);bool IsHdr()const{return m_Hdr;}
     const AtmosphereState& Atmosphere()const{return m_Atmosphere;}
     UINT64 AtmosphereUpdates()const{return m_AtmosphereUpdates;}
     // True when the prepared scene uses clear coat / sheen and the base path runs PureRtLobes.
@@ -175,6 +178,7 @@ private:
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_Frames,m_Times;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_SkyLut;Microsoft::WRL::ComPtr<ID3D12Resource> m_SkyTexture;D3D12_RESOURCE_STATES m_SkyTextureState=D3D12_RESOURCE_STATE_COMMON;UINT64 m_SkyTextureVersion=0;AtmosphereSettings m_AtmosphereSettings;AtmosphereState m_Atmosphere;UINT64 m_AtmosphereUpdates=0;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_DecalBuffers;std::unordered_map<const Texture*,UINT> m_DecalSlots;
+    bool m_Hdr=false;float m_HdrPaperWhite=200,m_HdrPeak=1000;
     bool m_SceneLobes=false;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_LobesState;
     // Per frame slot: up to RT_MAX_LIGHTS current / previous local lights (root SRVs 24/25).
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_LightBuffers,m_PreviousLightBuffers;
