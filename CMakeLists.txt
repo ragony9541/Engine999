@@ -66,6 +66,18 @@ if(MSVC)
     set_source_files_properties("${E999_TINYEXR_ROOT}/deps/miniz/miniz.c" PROPERTIES COMPILE_OPTIONS "/w")
 endif()
 
+# Navigation meshes (Recast / Detour 1.6.0), pinned by Tools/FetchGameLibraries.ps1.
+set(E999_RECAST_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/recastnavigation-1.6.0/source/recastnavigation-1.6.0")
+if(NOT EXISTS "${E999_RECAST_ROOT}/Recast/Include/Recast.h")
+    message(FATAL_ERROR "Recast/Detour is required (navmesh): run Tools/FetchGameLibraries.ps1")
+endif()
+file(GLOB E999_RECAST_SOURCES "${E999_RECAST_ROOT}/Recast/Source/*.cpp" "${E999_RECAST_ROOT}/Detour/Source/*.cpp")
+add_library(E999Recast STATIC ${E999_RECAST_SOURCES})
+target_include_directories(E999Recast SYSTEM PUBLIC "${E999_RECAST_ROOT}/Recast/Include" "${E999_RECAST_ROOT}/Detour/Include")
+if(MSVC)
+    target_compile_options(E999Recast PRIVATE /w)
+endif()
+
 add_library(EngineRuntime STATIC
     Engine/assets/Skeleton.h
     Engine/assets/Skeleton.cpp
@@ -84,6 +96,7 @@ add_library(EngineRuntime STATIC
     Engine/assets/Terrain.cpp
     Engine/assets/MaterialGraph.cpp
     Engine/gameplay/OggVorbis.cpp
+    Engine/gameplay/NavMesh.cpp
     Engine/assets/ModelLoader.h
     Engine/assets/ModelLoader.cpp
     Engine/core/Application.cpp
@@ -194,7 +207,7 @@ file(GLOB cluster_meshopt_sources CONFIGURE_DEPENDS "${E999_MESHOPT_ROOT}/src/*.
 add_library(RtClusterBaker STATIC Engine/assets/ClusterLod.cpp ${cluster_meshopt_sources})
 target_compile_features(RtClusterBaker PUBLIC cxx_std_17)
 target_include_directories(RtClusterBaker PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${E999_MESHOPT_ROOT}/src" "${E999_CLUSTER_LOD_HEADERS}")
-target_link_libraries(EngineRuntime PUBLIC xinput mfplat mfreadwrite mfuuid ws2_32 d3d11 d2d1 dwrite RtClusterBaker E999Exr)
+target_link_libraries(EngineRuntime PUBLIC xinput mfplat mfreadwrite mfuuid ws2_32 d3d11 d2d1 dwrite RtClusterBaker E999Exr E999Recast)
 target_link_libraries(EngineRuntime PUBLIC PhysX PhysXCommon PhysXFoundation PhysXExtensions PhysXCooking PhysXPvdSDK)
 target_include_directories(EngineRuntime SYSTEM PRIVATE "${E999_PHYSX_ROOT}/include")
 target_include_directories(EngineRuntime SYSTEM PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
@@ -1314,6 +1327,14 @@ target_link_libraries(RtHdrTests PRIVATE EngineRuntime d3dcompiler)
 add_dependencies(RtHdrTests DxrShaders CubeShader)
 add_test(NAME RtHdrTests COMMAND RtHdrTests)
 set_tests_properties(RtHdrTests PROPERTIES TIMEOUT 900 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+add_executable(NavMeshTests Tests/NavMeshTests.cpp)
+target_link_libraries(NavMeshTests PRIVATE EngineRuntime)
+add_test(NAME NavMeshTests COMMAND NavMeshTests)
+set_tests_properties(NavMeshTests PROPERTIES TIMEOUT 120)
+add_executable(NavRuntimeTests Tests/NavRuntimeTests.cpp)
+target_link_libraries(NavRuntimeTests PRIVATE EngineRuntime)
+add_test(NAME NavRuntimeTests COMMAND NavRuntimeTests --cpu-physics)
+set_tests_properties(NavRuntimeTests PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
 add_executable(ExrTests Tests/ExrTests.cpp)
 target_link_libraries(ExrTests PRIVATE EngineRuntime)
 target_include_directories(ExrTests PRIVATE "${E999_TINYEXR_ROOT}")

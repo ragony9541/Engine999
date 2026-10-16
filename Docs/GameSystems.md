@@ -112,6 +112,36 @@ layer 4 0.7 rock.png
 - **스크립트**: 지형 높이는 `physics.cast`로 아래 방향 레이를 쏘아 얻는다.
 - **아직 없는 것**: 에디터에서 높이·스플랫 페인팅, 거리별 지형 LOD, 홀(구멍), 풀·나무 자동 배치.
 
+## 길찾기 (내비메시)
+
+Recast/Detour 1.6.0으로 걸을 수 있는 영역을 굽고 경로를 찾는다. 재료는 장면의 **정적 콜라이더**다. Static body, 메시 콜라이더, 지형 높이필드가 해당되고, 구·캡슐은 감싸는 상자로 본다. 그래서 충돌과 걸을 수 있는 영역이 일치한다. Dynamic/Kinematic body는 장애물로 넣지 않는다.
+
+```ruby
+def start
+  nav.build(radius: 0.4, height: 1.8, climb: 0.4, slope: 45, cell: 0.2)
+end
+def update(dt)
+  return unless nav.ready?                       # 굽기는 다음 틱 이후 끝난다
+  @path ||= nav.path(entity.position.dup, [10, 0, 4])
+  if @path.ready? && @path.found?
+    p @path.points                                # [[x,y,z], ...] 모서리 점
+  end
+  nav.walk(9, [10, 0, 4], speed: 3) unless nav.walking?(9)
+end
+```
+
+- **`nav.build`**: 반지름 0..10 m, 키 0.1..20 m, 오를 수 있는 턱 0..5 m, 경사 0..89°, 셀 0.05..4 m. 범위를 벗어나면 예외다.
+  - 한 타일이라 셀 격자는 변마다 최대 4096개다. 넓은 맵은 `cell`을 키운다(예: 400 m는 0.1, 4 km는 1).
+  - 실패하면 `nav.error`에 이유가 남고 로그에도 찍힌다. `nav.building?`이 false로 바뀌어도 `ready?`가 false면 실패한 것이다.
+  - 장면이 바뀌어도 자동으로 다시 굽지 않는다. 필요할 때 다시 `nav.build`를 부른다.
+- **`nav.path(from, to)`**: 결과는 다음 틱 이후 채워진다. 대기 중인 질의는 최대 128개다.
+  - 양 끝은 메시 위로 맞춘다(수평 2 m, 수직 4 m 안).
+  - `found?`: 끝까지 가는 경로. `partial?`: 갈 수 있는 곳 중 목표에 가장 가까운 점까지의 경로.
+  - 둘 다 아니면 경로가 없다.
+- **`nav.walk(id, target, speed:)`**: 동적 body가 없는 엔티티를 경로를 따라 매 틱 옮긴다. `nav.stop(id)`, `nav.walking?(id)`.
+  - 캐릭터 컨트롤러를 쓰는 엔티티는 `nav.path`의 점을 목표로 직접 이동시킨다.
+- **아직 없는 것**: 군중 회피(DetourCrowd), 움직이는 장애물, 오프메시 링크(점프·사다리), 타일 단위 부분 갱신, 에디터의 내비메시 표시.
+
 ## 컷신 시퀀서
 
 한 타임라인에 카메라 샷, FOV, 노드 애니메이션 클립, 스켈레탈 클립, 소리, 자막, 페이드, 레터박스, 이벤트를 놓는다.

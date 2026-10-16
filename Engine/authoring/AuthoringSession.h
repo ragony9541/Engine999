@@ -14,6 +14,11 @@ struct PhysicsQuery {std::uint64_t token=0,ignore=0;std::array<float,3> origin{}
 struct PhysicsHit {std::uint64_t token=0,id=0;float distance=0;std::array<float,3> position{},normal{};};
 struct ColliderSettings {bool capsule=false,mesh=false;float radius=.35f,height=1.8f,step=.3f,slope=50;};
 struct PhysicsCollision {std::uint64_t first=0,second=0;};
+// Navigation (B-3): scripts bake a navmesh from the static colliders and ask for paths.
+struct NavBuild {std::uint64_t token=0;float radius=.4f,height=1.8f,climb=.4f,slope=45,cell=.2f;};
+struct NavBuildResult {std::uint64_t token=0;bool ok=false;unsigned polygons=0,triangles=0;std::string error;};
+struct NavQuery {std::uint64_t token=0;std::array<float,3> from{},to{};};
+struct NavPathResult {std::uint64_t token=0;int status=0;std::vector<std::array<float,3>> points;}; // status 0 none, 1 complete, 2 partial
 struct AuthoringObject {
  std::uint64_t id=0,parent=0;
  std::string name="Object",script;
@@ -36,7 +41,8 @@ struct AuthoringSession {
  std::vector<AuthoringObject> objects;
  std::map<std::uint64_t,SkeletalRequest> skeletal;
  std::map<std::uint64_t,ColliderSettings> colliders;std::map<std::uint64_t,bool> grounded;
- std::vector<PhysicsQuery> queries;std::vector<PhysicsHit> queryResults;std::vector<PhysicsCommand> physicsCommands;std::vector<PhysicsCollision> collisions;
+ std::vector<PhysicsQuery> queries;std::vector<PhysicsHit> queryResults;
+ std::vector<NavBuild> navBuilds;std::vector<NavBuildResult> navBuildResults;std::vector<NavQuery> navQueries;std::vector<NavPathResult> navResults;std::vector<PhysicsCommand> physicsCommands;std::vector<PhysicsCollision> collisions;
  std::vector<std::pair<std::uint64_t,std::uint64_t>> spawnReplies;
  // Particles: scripts declare systems and emit/clear; physics publishes clouds for rendering.
  std::map<std::string,ParticleSystemSettings> particleSystems;std::vector<ParticleEmit> particleEmits;std::vector<std::string> particleClears;

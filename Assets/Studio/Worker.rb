@@ -140,8 +140,54 @@ class StudioPhysicsHit
   def ready?;@ready==true;end
   def resolve(id,distance,position,normal);@id=id==0 ? nil : id;@distance=distance;@position=position;@normal=normal;@ready=true;end
 end
+# Navigation (B-3): nav.build bakes a Recast navmesh from the static colliders (static bodies,
+# mesh colliders, terrain); nav.path asks Detour for a path. Both answer on a later tick.
+class StudioNavPath
+  attr_reader :points
+  def ready?;@ready==true;end
+  def found?;@status==1;end
+  def partial?;@status==2;end
+  def resolve(status,points);@status=status;@points=points;@ready=true;end
+end
+class StudioNav
+  attr_reader :polygons,:error
+  def initialize(entities,commands);@entities=entities;@commands=commands;@paths={};@next=0;@walkers={};@ready=false;@building=false;end
+  def ready?;@ready;end
+  def building?;@building;end
+  def build(radius: 0.4,height: 1.8,climb: 0.4,slope: 45,cell: 0.2)
+    values=[radius,height,climb,slope,cell];raise 'Navmesh settings must be finite numbers' unless values.all? { |v| v.is_a?(Numeric)&&v.finite? }
+    raise 'Navmesh radius 0..10, height 0.1..20, climb 0..5, slope 0..89, cell 0.05..4' unless radius.between?(0,10)&&height.between?(0.1,20)&&climb.between?(0,5)&&slope.between?(0,89)&&cell.between?(0.05,4)
+    @next+=1;@building=true;@commands<<['NAV_BUILD',@next,*values];self
+  end
+  def built(fields);@building=false;@ready=fields[1]=='1';@polygons=Integer(fields[2]);@error=@ready ? nil : fields[4..].to_a.join(" ");puts "Navmesh: #{@error}" unless @ready;end
+  def path(from,to)
+    [from,to].each { |p| raise 'Path points must be [x, y, z]' unless p.is_a?(Array)&&p.size==3&&p.all? { |v| v.is_a?(Numeric)&&v.finite? } };raise 'Navmesh path limit is 128 pending queries' if @paths.size>=128
+    result=StudioNavPath.new;@next+=1;@paths[@next]=result;@commands<<['NAV_PATH',@next,*from,*to];result
+  end
+  def result(fields);token=Integer(fields[0]);status=Integer(fields[1]);count=Integer(fields[2]);values=fields[3,count*3].map { |v| Float(v) };@paths.delete(token)&.resolve(status,values.each_slice(3).to_a);end
+  # Moves an entity (without a dynamic body) along a navmesh path at speed m/s; returns the path request.
+  def walk(id,target,speed: 3)
+    entity=@entities.fetch(id);raise 'Walk speed must be 0..100 m/s' unless speed.is_a?(Numeric)&&speed.finite?&&speed>0&&speed<=100
+    request=path(entity.position.dup,target);@walkers[id]={request: request,speed: speed,index: 1};request
+  end
+  def stop(id);@walkers.delete(id);end
+  def walking?(id);@walkers.key?(id);end
+  def update(dt)
+    @walkers.delete_if do |id,walker|
+      entity=@entities[id];next true unless entity;request=walker[:request];next false unless request.ready?
+      points=request.points;next true if points.nil?||points.size<2&&!request.found?
+      budget=walker[:speed]*dt
+      while budget>0&&walker[:index]<points.size
+        target=points[walker[:index]];delta=(0..2).map { |k| target[k]-entity.position[k] };distance=Math.sqrt(delta.sum { |v| v*v })
+        if distance<=budget;3.times { |k| entity.position[k]=target[k] };budget-=distance;walker[:index]+=1
+        else;3.times { |k| entity.position[k]+=delta[k]/distance*budget };budget=0;end
+      end
+      walker[:index]>=points.size
+    end
+  end
+end
 class StudioPhysics
-  attr_reader :commands
+  attr_reader :commands,:nav
   def capsule(id,radius:0.35,height:1.8,step:0.3,slope:50)
     @entities.fetch(id);raise "Invalid capsule settings" unless [radius,height,step,slope].all? { |v| v.is_a?(Numeric)&&v.finite? }&&radius.between?(0.05,10)&&height.between?(radius*2,30)&&step.between?(0,1)&&slope.between?(1,80)
     @commands<<["COLLIDER",id,radius,height,step,slope]
@@ -150,7 +196,7 @@ class StudioPhysics
   def dynamic?(id);@bodies[id]==:dynamic;end
   def grounded?(id);@grounded.fetch(id,false);end
   def grounds(fields);@grounded={};fields.each_slice(2) { |id,value| @grounded[Integer(id)]=value=="1" };end
-  def initialize(entities);@bodies={};@casts={};@next_cast=0;@grounded={}; @entities=entities; @commands=[]; end
+  def initialize(entities);@bodies={};@casts={};@next_cast=0;@grounded={}; @entities=entities; @commands=[];@nav=StudioNav.new(entities,@commands); end
   def cast(origin,direction,distance:100,radius:0,ignore:0)
     vector(origin);vector(direction);raise 'Invalid cast range / radius' unless [distance,radius].all? { |v| v.is_a?(Numeric)&&v.finite? }&&distance.between?(0.001,10000)&&radius.between?(0,2);raise 'Physics cast limit is 128 pending queries' if @casts.size>=128
     hit=StudioPhysicsHit.new;length=Math.sqrt(direction.sum { |v| v*v });if length<1e-6;hit.resolve(0,distance,origin,[0,0,0]);return hit;end
@@ -174,6 +220,10 @@ class StudioPhysics
     end
   end
   def gravity=(value); @commands << ['PHYSICS','gravity',0,*vector(value)]; end
+  # Navigation (Recast/Detour) from the static colliders; results arrive on a later tick.
+  #   nav.build(radius: 0.4, height: 1.8, climb: 0.4, slope: 45, cell: 0.2)   nav.ready? / nav.error
+  #   path = nav.path([0,0,0], [10,0,4])   path.ready? / path.found? / path.partial? / path.points
+  #   nav.walk(id, [10,0,4], speed: 3)     nav.walking?(id) / nav.stop(id)
   # Particles (PhysX GPU PBD; CPU ballistic fallback). Up to 8 systems / 65536 particles.
   #   physics.particle_system('water', capacity: 8000, radius: 0.04, color: [0.2,0.4,0.9], fluid: true, lifetime: 20)
   #   physics.emit_particles('water', position: [0,3,0], velocity: [0,0,0], count: 500, spread: 0.2)
@@ -396,6 +446,7 @@ end
 class StudioBehaviour
   attr_reader :entity, :graphics, :physics, :input, :camera, :scene, :debug, :state, :audio, :ui, :animation, :skeletal, :gameplay, :net, :sequencer
   def initialize(entity,graphics=nil,physics=nil,input=nil,camera=nil,scene=nil,debug=nil,state=nil,audio=nil,ui=nil,animation=nil,skeletal=nil,gameplay=nil,net=nil,sequencer=nil); @net=net;@sequencer=sequencer;@gameplay=gameplay;@entity=entity; @graphics=graphics; @physics=physics;@input=input;@camera=camera;@scene=scene;@debug=debug;@state=state;@audio=audio;@ui=ui;@animation=animation;@skeletal=skeletal; end
+  def nav;physics&.nav;end
   def character(speed: 4,jump: 5,radius:0.35,height:1.8,step:0.3,slope:50);physics.body(entity.id,type: :dynamic,mass:80,friction:0,restitution:0) if entity;physics.capsule(entity.id,radius:radius,height:height,step:step,slope:slope) if entity;raise 'Character script needs an entity' unless entity;StudioCharacter.new(entity.id,physics,input,speed: speed,jump: jump);end
   def configure_graphics; end
   def start; end
@@ -417,6 +468,10 @@ while (line=STDIN.gets)
       state.restore(fields.join("\t"));gameplay&.restore_state
     when 'RAY_RESULT'
       physics.cast_result(fields)
+    when 'NAV_BUILT'
+      physics.nav.built(fields)
+    when 'NAV_RESULT'
+      physics.nav.result(fields)
     when 'RAGDOLL_STATES'
       skeletal.ragdoll_states(fields)
     when 'GROUND'
@@ -462,7 +517,7 @@ while (line=STDIN.gets)
     when 'CONTACT'
       a=Integer(fields[0]); b=Integer(fields[1]); config&.on_collision(a,b); behaviours[a]&.on_collision(b); behaviours[b]&.on_collision(a)
     when 'TICK'
-      dt=Float(fields[0]);gameplay&.update(dt); config&.update(dt); behaviours.each_value { |b| b.update(dt) }
+      dt=Float(fields[0]);gameplay&.update(dt); config&.update(dt); behaviours.each_value { |b| b.update(dt) };physics.nav.update(dt)
       sequencer.update(dt);animation.update(dt);skeletal.update(dt);camera.update(dt);camera.commands.each { |command| protocol.puts(command.join("\t")) };camera.commands.clear
       entities.each_value { |e| next unless e.changed?; protocol.puts(['ENTITY',e.id,*e.validate].join("\t")); e.mark_sent }
       unless logs.empty?; protocol.puts("LOG\t#{escape.call(logs.join)}"); end; logs.clear
