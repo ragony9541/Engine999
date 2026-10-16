@@ -24,6 +24,9 @@ public:
  bool GizmoAxes(std::uint64_t,std::array<float,9>&)const;
 private:
  void Lights(Scene&,const AuthoringSession&);
+ // Decal nodes (primitive 7) become RT projected decals; their maps load synchronously.
+ void Decals(Scene&,const AuthoringSession&,const D3D12Device&,D3D12CommandContext&);
+ std::map<std::pair<std::filesystem::path,int>,std::shared_ptr<const Texture>> m_DecalTextures;
  TextureStreamer& Streamer();
  bool ApplyStreamed();
  struct Binding {std::uint64_t id;Transform local;Material material;};

@@ -28,6 +28,17 @@ namespace e999
         bool enabled = true;
     };
 
+    // Textured projector decal (C-7, RT only). world maps the unit cube to the decal box; it
+    // projects along local -Y (the box height is the projection depth, fading towards its faces)
+    // and local X/Z are texture U/V. Later decals draw over earlier ones.
+    struct ProjectedDecal
+    {
+        DirectX::XMFLOAT4X4 world{ 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+        DirectX::XMFLOAT4 color{ 1, 1, 1, 1 }; // multiplies the albedo map; alpha is opacity
+        float roughness = 0.5f, metallic = 0, normalStrength = 1, fade = 0.25f;
+        std::shared_ptr<const Texture> albedoTexture, normalTexture;
+    };
+
     struct SceneObject
     {
         std::shared_ptr<SkeletonPose> skeleton;std::array<std::string,MaxMorphTargets> morphNames;std::array<float,MaxMorphTargets> morphDefaults{};unsigned morphNode=0;
@@ -66,11 +77,15 @@ namespace e999
         std::size_t AddDecal(Decal decal);
         Decal& DecalAt(std::size_t index) { return m_Decals.at(index); }
         const std::vector<Decal>& GetDecals() const { return m_Decals; }
+        static constexpr std::size_t MaxProjectedDecals = 64; // RT_MAX_DECALS
+        void SetProjectedDecals(std::vector<ProjectedDecal> decals);
+        const std::vector<ProjectedDecal>& GetProjectedDecals() const { return m_ProjectedDecals; }
 
     private:
         std::vector<SceneObject> m_Objects;
         std::vector<Light> m_Lights;
         std::vector<Decal> m_Decals;
+        std::vector<ProjectedDecal> m_ProjectedDecals;
     };
 }
 

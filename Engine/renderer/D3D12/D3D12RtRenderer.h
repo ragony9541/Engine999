@@ -5,10 +5,12 @@
 #include "Engine/renderer/scene/Atmosphere.h"
 #include <DirectXMath.h>
 #include <array>
+#include <unordered_map>
 #include <chrono>
 #include <vector>
 
 namespace e999 {
+class Texture;
 class D3D12Nrd;
 class D3D12Nrc;
 class D3D12Ser;
@@ -17,7 +19,7 @@ public:
     explicit D3D12RtRenderer(const D3D12Device& device,bool omm=false,UINT ommLevel=6);
     bool OmmEnabled()const{return m_Omm;}UINT OmmLevel()const{return m_OmmLevel;}
     UINT OpacityMicromaps()const{return m_Acceleration.OpacityMicromaps();}
-    bool NeedsPrepare(const Scene& scene)const{return !m_Acceleration.CanUpdate(scene,true,m_MegaGeometry,m_Omm,m_OmmLevel,m_NativeHair);}
+    bool NeedsPrepare(const Scene& scene)const; // geometry changed or a decal uses an unregistered map
     UINT PtMotionHistoryFrames()const{return m_PtMotionRing-1;}
     ID3D12Resource* PtRcMotionBuffer()const{return m_PtRcPrevious.Get();}
     ~D3D12RtRenderer();
@@ -172,6 +174,7 @@ private:
     std::array<void*,2> m_ObjectMapped{};std::array<std::vector<UINT>,2> m_ObjectDirty;std::array<std::vector<unsigned char>,2> m_ObjectDirtyFlag;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_Frames,m_Times;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_SkyLut;Microsoft::WRL::ComPtr<ID3D12Resource> m_SkyTexture;D3D12_RESOURCE_STATES m_SkyTextureState=D3D12_RESOURCE_STATE_COMMON;UINT64 m_SkyTextureVersion=0;AtmosphereSettings m_AtmosphereSettings;AtmosphereState m_Atmosphere;UINT64 m_AtmosphereUpdates=0;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_DecalBuffers;std::unordered_map<const Texture*,UINT> m_DecalSlots;
     bool m_SceneLobes=false;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_LobesState;
     // Per frame slot: up to RT_MAX_LIGHTS current / previous local lights (root SRVs 24/25).
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_LightBuffers,m_PreviousLightBuffers;

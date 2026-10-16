@@ -10,7 +10,7 @@ PureRt.cso 793800
 PureRtBloom.cso 7158
 PureRtDenoise.cso 6422
 PureRtGiSpatial.cso 85700
-PureRtHistorySurface.cso 37300
+PureRtHistorySurface.cso 42700
 PureRtMotionBlur.cso 8437
 PureRtNrcComposite.cso 9472
 PureRtNrcQuery.cso 800200

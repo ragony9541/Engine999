@@ -38,3 +38,11 @@ namespace e999
 }
 
 
+namespace e999
+{
+    void Scene::SetProjectedDecals(std::vector<ProjectedDecal> decals)
+    {
+        if (decals.size() > MaxProjectedDecals) throw std::length_error("Scene supports at most 64 projected decals.");
+        m_ProjectedDecals = std::move(decals);
+    }
+}

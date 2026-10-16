@@ -30,6 +30,8 @@
 #define RT_LIGHT_SLOT 49159
 #define RT_LIGHT_SHADER_REGISTER (RT_SRV_COUNT + 7)
 #define RT_PREVIOUS_LIGHT_SHADER_REGISTER (RT_SRV_COUNT + 8)
+// Textured projector decals (C-7): root CBV b0, space7.
+#define RT_MAX_DECALS 64
 // The physical sky LUT (B-6) occupies the last material-texture slot.
 #define RT_SKY_TEXTURE (RT_MAX_TEXTURES - 1)
 // Object texture index meaning "no texture"; the shader also checks the flag bits.

@@ -63,8 +63,12 @@ cbuffer Frame : register(b0) {
     float4 gradeOptions; // saturation, contrast, temperature, enabled
     float4 sunDirection; // towards the sun, cos(angular radius)
     float4 sunIrradiance; // ground irradiance after the atmosphere, sun above horizon
-    float4 skyOptions; // physical sky enabled, LUT width, LUT height
+    float4 skyOptions; // physical sky enabled, LUT width, LUT height, projected decal count
 };
+// Projected decals (C-7). rows: world -> unit box; color.a opacity; material: roughness,
+// metallic, normal strength, fade; textures: albedo / normal table slots; axisU/V for normals.
+struct DecalData{float4 rows[3];float4 color,material;uint4 textures;float4 axisU,axisV;};
+cbuffer Decals:register(b0,space7){DecalData decals[RT_MAX_DECALS];};
 
 // Up to RT_MAX_LIGHTS local lights (counts.x); previous frame for temporal reuse.
 StructuredBuffer<LightData> lights : register(RT_LIGHT_REGISTER);
@@ -151,6 +155,22 @@ void TerrainSurface(ObjectData o,float2 uv,float footprint,inout uint flags,inou
         normal+=w[i]*mapped;}}
     samples[0]=float4(color,1);samples[2]=roughness;flags|=5;
     [branch]if((info&240)!=0){samples[1]=float4(normalize(normal)*.5+.5,1);flags|=2;}
+}
+// Decals blend over the shaded surface parameters in list order. They project along the box's
+// local -Y; faces turned away from the projector and points near the box ends fade out.
+void ApplyDecals(float3 p,float3 geometricNormal,float footprint,inout float3 color,inout float roughness,inout float metallic,inout float3 n){
+    const uint count=uint(skyOptions.w);
+    [loop]for(uint i=0;i<count;++i){
+        const DecalData d=decals[i];const float3 local=float3(dot(d.rows[0],float4(p,1)),dot(d.rows[1],float4(p,1)),dot(d.rows[2],float4(p,1)));
+        if(any(abs(local)>.5))continue;
+        const float3 up=normalize(cross(d.axisV.xyz,d.axisU.xyz));const float facing=saturate(dot(geometricNormal,up)*4);
+        float4 albedo=d.color;const float2 uv=float2(local.x+.5,.5-local.z);
+        [branch]if(d.textures.x!=RT_NO_TEXTURE)albedo*=materialTextures[NonUniformResourceIndex(d.textures.x)].SampleLevel(wrapSampler,uv,TableLod(d.textures.x,footprint));
+        const float a=saturate(albedo.a*facing*saturate((.5-abs(local.y))/d.material.w));if(a<=0)continue;
+        color=lerp(color,albedo.rgb,a);roughness=lerp(roughness,max(d.material.x,.045),a);metallic=lerp(metallic,d.material.y,a);
+        [branch]if(d.textures.y!=RT_NO_TEXTURE){float3 m=materialTextures[NonUniformResourceIndex(d.textures.y)].SampleLevel(wrapSampler,uv,TableLod(d.textures.y,footprint)).xyz*2-1;m.xy*=d.material.z;
+            const float3 t=normalize(d.axisU.xyz-n*dot(d.axisU.xyz,n)),b=cross(n,t);n=normalize(lerp(n,normalize(t*m.x-b*m.y+n*m.z),a));}
+    }
 }
 #if E999_NO_MATERIAL_MAPS || E999_NO_EMISSION_MAPS // diagnostic A/B builds only
 #define EmissionAt(o,uv,footprint) ((o).emissionGlass.rgb)
@@ -468,6 +488,7 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
         if((flags&2)!=0){float2 d1=uv1-uv0,d2=uv2-uv0;float determinant=d1.x*d2.y-d1.y*d2.x;if(abs(determinant)>1e-8){float3 tangent=((p1-p0)*d2.y-(p2-p0)*d1.y)/determinant;tangent-=n*dot(tangent,n);if(dot(tangent,tangent)>1e-12){tangent=normalize(tangent);float3 derivativeBitangent=(-(p1-p0)*d2.x+(p2-p0)*d1.x)/determinant;float3 bitangent=normalize(cross(n,tangent))*sign(dot(cross(n,tangent),derivativeBitangent));float3 mapped=materialSamples[1].xyz*2-1;mapped.xy*=o.materialOptions.z;n=normalize(tangent*mapped.x+bitangent*mapped.y+n*mapped.z);if(dot(n,ray.Direction)>0)n=-n;}}}
         if((flags&4)!=0){roughness=max(.045,roughness*materialSamples[2].r);}
         if((flags&8)!=0){metallic=saturate(metallic*materialSamples[3].r);}
+        [branch]if(skyOptions.w>0&&(flags&16384)==0)ApplyDecals(p,geometricNormal,footprint,color,roughness,metallic,n);
         const float3 hitEmission=EmissionAt(o,uv,footprint);const float occlusion=OcclusionAt(o,uv,footprint);SetLobes(o);
         uint character=CharacterType(o);float3 characterTangent=CharacterTangent(n,p0,p1,p2,uv0,uv1,uv2);
         if(character==2){roughness=lerp(roughness,.06,saturate(o.optical.z));metallic=0;}if(character==1)metallic=0;
