@@ -57,4 +57,9 @@ Tempfile.create(['invalid-graphics','.rb']) do |f|
   rejected=false;begin;PreviewGraphics.load(f.path,StudioGraphics.new);rescue StandardError;rejected=true;end
   need(rejected,'Preview allowed arbitrary expression')
 end
-puts 'Graphics template coverage, boolean toggles, renderer isolation, preview/runtime parity and history drain passed.'
+# NVIDIA Flow fluids: separate Raster/RT switches and cell sizes, boolean switch.
+f=StudioGraphics.new;f.raster.fluid=false;f.raster.fluid_cell_size=0.005;f.rt.fluid=true;f.rt.fluid_cell_size=0.02
+out=f.drain;need(out[:fluid]==false&&out[:fluid_cell_size]==0.005,'Raster fluid profile failed')
+f.use_rt=true;out=f.drain;need(out[:fluid]==true&&out[:fluid_cell_size]==0.02,'RT fluid profile failed')
+rejected=false;begin;f.rt.fluid=1;rescue StandardError;rejected=true;end;need(rejected,'Non-boolean fluid switch accepted')
+puts 'Graphics template coverage, boolean toggles, renderer isolation, preview/runtime parity and history drain, fluid profiles passed.'

@@ -20,6 +20,8 @@ required = {
     "Shaders/RTXCR-Geometry-Library-d6886b9f.license.txt", "Shaders/RTXTF-Library-771b42b2.license.txt",
     # Game-system libraries (navmesh, EXR, OGG, import tangents).
     "recastnavigation.license.txt", "tinyexr.license.txt", "miniz.license.txt", "stb.license.txt", "mikktspace.license.txt",
+    # NVIDIA Flow fluids (Engine999 D3D12 backend) and the PhysX/Flow BSD-3 notice.
+    "nvflow.dll", "nvflowext.dll", "physx-flow.license.txt", "Docs/FlowD3D12.md",
 }
 manifest = {}
 if (args.runtime / "omm-lib.dll").is_file():

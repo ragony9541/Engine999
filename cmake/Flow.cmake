@@ -81,3 +81,13 @@ if(BUILD_TESTING)
     add_test(NAME FluidSceneTests COMMAND FluidSceneTests)
     set_tests_properties(FluidSceneTests PROPERTIES TIMEOUT 900 LABELS gpu RUN_SERIAL TRUE)
 endif()
+
+# Licence notice next to the programs for PhysX (PhysXGpu.dll, static PhysX) and NVIDIA Flow
+# (nvflow.dll / nvflowext.dll): both are in the PhysX repository under its BSD-3-Clause LICENSE.md.
+file(READ "${E999_PHYSX_ROOT}/../LICENSE.md" e999_physx_license)
+file(WRITE "${CMAKE_BINARY_DIR}/physx-flow.license.txt" "NVIDIA PhysX SDK 5.9.0 and NVIDIA Flow 2 (github.com/NVIDIA-Omniverse/PhysX, tag 110.1-omni-and-physx-5.9.0)\n\nnvflow.dll and nvflowext.dll are built from the Flow sources of that release with modifications by\nEngine999: a D3D12 device backend (Engine/fluid/flow), shaders compiled with DXC (Tools/FlowShaderGen)\nand NvFlowExt.cpp changed to register the D3D12 backend instead of Vulkan/CPU.\n\n${e999_physx_license}")
+add_custom_target(FlowLicense ALL
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_BINARY_DIR}/physx-flow.license.txt" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/physx-flow.license.txt"
+    VERBATIM)
+add_dependencies(nvflowext FlowLicense)

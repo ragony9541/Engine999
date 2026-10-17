@@ -81,7 +81,57 @@ end
   - 입자마다 팔면체를 그리고, 매 프레임 BLAS를 새로 빌드한다(PREFER_FAST_BUILD).
   - emissive 입자는 빛나 보이지만 광원 샘플링 목록에는 넣지 않는다. 주변을 비추려면 조명을 따로 두면 된다.
   - Raster 프로필은 파티클을 그리지 않는다.
-- **아직 없는 것**: NVIDIA Flow 연기·불(볼륨 격자), 입자별 색, 스크립트에서 입자 위치 읽기.
+- **아직 없는 것**: 입자별 색, 스크립트에서 입자 위치 읽기. 연기·불은 아래 "연기와 불" 참고.
+
+## 연기와 불 (NVIDIA Flow)
+
+NVIDIA Flow 2의 희소 격자 유체(연기·불)를 Engine999 D3D12 백엔드에서 돌린다. 백엔드 구조는 `Docs/FlowD3D12.md`에 있다. 스크립트에서 구 모양 방출기를 만들면 Run 중에 시뮬레이션한다. 결과는 Raster와 RT 화면에 합성된다.
+
+```ruby
+def start
+  fluid.emitter('torch', position: [0, 0.3, 0], radius: 0.15, velocity: [0, 2, 0],
+    temperature: 0.5, fuel: 0.8, smoke: 0, rate: 2)
+end
+
+def update(dt)  # 객체 스크립트: 방출기를 객체에 붙이고 Space를 누르는 동안만 켠다
+  fluid.emitter('torch', position: entity.position.dup, enabled: input.down?(:space))
+end
+```
+
+- **방출기**: 최대 32개. 이름은 공백·탭 없이 1..64자.
+  - 같은 이름으로 다시 부르면 갱신된다.
+  - position(m), velocity(±1000 m/s), radius 0.01..10 m
+  - temperature, fuel, smoke 0..10, rate 0..100
+  - enabled
+- **값의 의미**:
+  - 연료는 불이 붙을 온도 이상에서 타며 열과 연기를 만든다.
+  - 열은 부력이 되어 +Y로 올라간다. 중력은 Y축 아래다.
+  - rate는 방출기 안의 유체를 설정값으로 끌어당기는 세기(1/s)다. smoke가 0이면 연기는 연소에서만 생긴다.
+- **fluid.remove(name)**: 방출기를 끈다. 이미 나온 연기는 남아서 흩어진다.
+- **fluid.clear**: 연기·불·속도를 모두 지운다.
+- **그래픽 옵션**: Raster/RT 프로필이 따로다(`Assets/Studio/Engine.rb`).
+  - `graphics.raster.fluid` / `graphics.rt.fluid` (true/false, 기본 true)
+  - `graphics.raster.fluid_cell_size` / `graphics.rt.fluid_cell_size` (0.002..0.1 m, 기본 0.01): 격자 크기다. 바꾸면 기존 연기는 지워진다.
+  - 끄면 시뮬레이션을 해제한다. Qt RT 설정 패널에도 같은 항목이 있다.
+- **렌더링**:
+  - Flow 레이마치가 같은 카메라와 장면 깊이로 HDR 장면 색에 합성한다. 그래서 앞의 물체가 연기를 가린다.
+  - 위치는 Raster는 안개 다음·TAA/블룸/톤매핑 전, RT는 디노이즈·DLSS 다음·모션 블러/노출/블룸/톤매핑 전이다.
+  - 색은 Flow의 불 컬러맵을 쓴다(어두운 연기 → 주황 → 밝은 노란 불꽃, HDR).
+  - Flow 패스는 엔진의 프레임 커맨드 리스트 안에 기록된다. 별도 큐 제출이나 동기화는 없다.
+- **한계**:
+  - RT에서도 합성 방식이다. 경로 추적 GI·그림자·반사에는 아직 참여하지 않고, 연기가 장면을 비추지도 않는다.
+  - 충돌(장면 물체에 막히는 연기)은 없다.
+  - 에디터 미리보기에서는 시뮬레이션하지 않는다.
+- **유닛**: Flow는 센티미터 기준이라 엔진 좌표를 100배 해서 넘긴다. 셀 0.01 m = Flow 1.
+- **검증**:
+  - FluidSceneTests(Raster·RT, 각 90프레임):
+    - 연기 기둥이 화면 픽셀의 약 4%를 바꾼다.
+    - 카메라 앞 벽이 있으면 0%다.
+    - fluid.clear 뒤 Raster 0%, RT 0.2%(경로 추적 노이즈).
+    - 디버그 레이어 오류 0건.
+  - GameplayRubyTests: 명령 형식, 범위 거부, 32개 제한.
+  - RubyProtocolScaleTests: emitter·remove·clear가 엔진 세션에 도달한다.
+  - GraphicsRubyTests: Raster/RT 프로필 분리.
 
 ## 지형
 
