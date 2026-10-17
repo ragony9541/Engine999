@@ -543,6 +543,20 @@ target_include_directories(E999Conversion PRIVATE "${E999_MIKKTSPACE_ROOT}")
 if(MSVC)
     set_source_files_properties("${E999_MIKKTSPACE_ROOT}/mikktspace.c" PROPERTIES COMPILE_OPTIONS "/w")
 endif()
+# Licence notices of the game-system libraries (Tools/FetchGameLibraries.ps1) next to the programs,
+# like the other SDK *.license.txt files. MikkTSpace keeps its zlib-style notice in mikktspace.h.
+file(STRINGS "${E999_MIKKTSPACE_ROOT}/mikktspace.h" e999_mikk_lines LIMIT_COUNT 22)
+list(SUBLIST e999_mikk_lines 4 18 e999_mikk_notice)
+list(JOIN e999_mikk_notice "\n" e999_mikk_notice)
+file(WRITE "${CMAKE_BINARY_DIR}/mikktspace.license.txt" "MikkTSpace (mikktspace.c / mikktspace.h, commit 3e895b49)\n${e999_mikk_notice}\n")
+add_custom_target(GameLibraryLicenses ALL
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${E999_RECAST_ROOT}/License.txt" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/recastnavigation.license.txt"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${E999_TINYEXR_ROOT}/LICENSE" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/tinyexr.license.txt"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${E999_TINYEXR_ROOT}/deps/miniz/LICENSE" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/miniz.license.txt"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${E999_STB_ROOT}/LICENSE" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/stb.license.txt"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_BINARY_DIR}/mikktspace.license.txt" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/mikktspace.license.txt"
+    VERBATIM)
 target_include_directories(E999Conversion PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(E999Conversion PUBLIC cxx_std_17)
 target_compile_definitions(E999Conversion PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

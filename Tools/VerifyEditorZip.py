@@ -18,6 +18,8 @@ required = {
     "Shaders/PureRt.cso", "Shaders/PureRtGiSpatial.cso", "Shaders/PureRtPtInitial.cso",
     "Shaders/SHARC.license.txt", "Shaders/RTXCR-Material-Library-eb184f96.license.txt",
     "Shaders/RTXCR-Geometry-Library-d6886b9f.license.txt", "Shaders/RTXTF-Library-771b42b2.license.txt",
+    # Game-system libraries (navmesh, EXR, OGG, import tangents).
+    "recastnavigation.license.txt", "tinyexr.license.txt", "miniz.license.txt", "stb.license.txt", "mikktspace.license.txt",
 }
 manifest = {}
 if (args.runtime / "omm-lib.dll").is_file():
