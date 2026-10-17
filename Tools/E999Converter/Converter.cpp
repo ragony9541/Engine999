@@ -1,4 +1,5 @@
 #include "Converter.h"
+#include "Tangents.h"
 #include "ImageCodec.h"
 #include "Engine/assets/E999File.h"
 #include "Engine/core/FileRetry.h"
@@ -240,6 +241,10 @@ namespace e999
                     mesh.vertices = std::move(flat);
                     std::iota(mesh.indices.begin(), mesh.indices.end(), 0u);
                 }
+                // UV tangents (C-10): glTF TANGENT, else MikkTSpace for textured meshes without morph targets
+                // (morph deltas are indexed by the original vertices). Others store w = 0 = no tangent.
+                bool uvTangents = !tangents.empty();
+                if (!uvTangents && !uvs.empty() && !p.targets_count) uvTangents = GenerateTangents(mesh.vertices, mesh.indices);
                 const auto transform = (skin?XMMatrixIdentity():world) * XMMatrixScaling(1,1,-1);
                 const float determinant = XMVectorGetX(XMMatrixDeterminant(transform));
                 Require(std::isfinite(determinant) && std::abs(determinant) > 1e-12f, "Singular or invalid node transform.");
@@ -250,7 +255,7 @@ namespace e999
                     const auto normal = Normalize(XMVector3TransformNormal(Vec(v.normal), normalMatrix));
                     v.normal = Store(normal);
                     XMVECTOR tangent;
-                    if (!tangents.empty())
+                    if (uvTangents && v.tangent[3] != 0)
                     {
                         tangent = XMVector3TransformNormal(XMVectorSet(v.tangent[0],v.tangent[1],v.tangent[2],0), transform);
                         tangent = Normalize(tangent - normal * XMVector3Dot(tangent, normal));
@@ -260,6 +265,7 @@ namespace e999
                     {
                         const auto axis = std::abs(v.normal[1]) < .99f ? XMVectorSet(0,1,0,0) : XMVectorSet(1,0,0,0);
                         tangent = Normalize(XMVector3Cross(axis, normal));
+                        v.tangent[3] = 0;
                     }
                     const auto t = Store(tangent);
                     std::copy(t.begin(), t.end(), v.tangent.begin());

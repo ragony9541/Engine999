@@ -173,6 +173,18 @@ int main(int argc, char** argv)
         e999::ConvertGlb(directory/"Cube.glb",directory/"Cube.E999");
         const auto converted=e999::E999File::Load(directory/"Cube.E999");
         Check(converted.meshes[0].indices==std::vector<std::uint32_t>(e999::CubeMesh::Indices.begin(),e999::CubeMesh::Indices.end()),"Cube winding differs from engine mesh");
+        // C-10: no glTF TANGENT, so MikkTSpace fills unit tangents (w = +-1) perpendicular to the
+        // normal and along each face's dP/du, without splitting the per-face cube vertices.
+        {const auto& mesh=converted.meshes[0];Check(mesh.vertices.size()==24,"MikkTSpace split cube vertices");
+         for(std::size_t i=0;i<mesh.indices.size();i+=3){const auto& a=mesh.vertices[mesh.indices[i]];const auto& b=mesh.vertices[mesh.indices[i+1]];const auto& c=mesh.vertices[mesh.indices[i+2]];
+          float e1[3],e2[3],t[3];const float du1=b.uv[0]-a.uv[0],dv1=b.uv[1]-a.uv[1],du2=c.uv[0]-a.uv[0],dv2=c.uv[1]-a.uv[1],det=du1*dv2-du2*dv1;Check(std::abs(det)>1e-6f,"Degenerate cube UVs");
+          for(int k=0;k<3;++k){e1[k]=b.position[k]-a.position[k];e2[k]=c.position[k]-a.position[k];t[k]=(e1[k]*dv2-e2[k]*dv1)/det;}
+          const float tl=std::sqrt(t[0]*t[0]+t[1]*t[1]+t[2]*t[2]);
+          for(const auto* v:{&a,&b,&c}){const auto& g=v->tangent;Check(g[3]==1||g[3]==-1,"Converted tangent has no handedness");const float gl=std::sqrt(g[0]*g[0]+g[1]*g[1]+g[2]*g[2]);Check(std::abs(gl-1)<1e-3f,"Tangent is not unit length");
+           Check(std::abs(g[0]*v->normal[0]+g[1]*v->normal[1]+g[2]*v->normal[2])<1e-3f,"Tangent not perpendicular to the normal");Check((g[0]*t[0]+g[1]*t[1]+g[2]*t[2])/tl>.999f,"Tangent does not follow dP/du");}}}
+        // Version 6 files carry fallback axes, which load as "no tangent" (w = 0).
+        {auto bytes=Read(directory/"Cube.E999");Check(bytes.size()>8,"Converted file too small");std::uint32_t version=6;std::memcpy(bytes.data()+4,&version,4);Write(directory/"CubeV6.E999",bytes);
+         for(const auto& v:e999::E999File::Load(directory/"CubeV6.E999").meshes[0].vertices)Check(v.tangent[3]==0,"Version 6 tangent treated as valid");}
         std::cout << "Converter tests passed: " << directory.string() << '\n';
         return 0;
     }

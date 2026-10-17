@@ -96,7 +96,9 @@ namespace e999
     class E999File
     {
     public:
-        static constexpr std::uint32_t Version = 6;
+        // Version 7 (C-10): tangents are UV tangents (glTF or MikkTSpace) when w is +-1 and absent when
+        // w is 0. Earlier files load with w = 0, so their old fallback axes are never used.
+        static constexpr std::uint32_t Version = 7;
         static void Save(const std::filesystem::path& path, const ModelAsset& asset);
         static ModelAsset Load(const std::filesystem::path& path);
         static void Validate(const ModelAsset& asset);

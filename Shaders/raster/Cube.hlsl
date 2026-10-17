@@ -238,6 +238,7 @@ struct VertexInput
     float3 normal : NORMAL;
     float2 uv : TEXCOORD0;
     uint4 joints : BLENDINDICES;float4 weights : BLENDWEIGHT;
+    float4 tangent : TANGENT; // C-10 UV tangent, w = 0 when the mesh has none
     float3 morphPosition[12] : MORPHPOS;
     float3 morphNormal[12] : MORPHNORMAL;
 };
@@ -252,6 +253,7 @@ struct PixelInput
     float3 worldPosition : TEXCOORD2;
     float4 previousPosition : TEXCOORD3;
     float4 currentPosition : TEXCOORD4;
+    float4 tangent : TEXCOORD5; // world-space vertex tangent; w = 1 valid, 0 = use derivatives
 };
 
 float2 LeafBend(float height, float time)
@@ -286,6 +288,9 @@ PixelInput VSMain(VertexInput input)
     output.worldPosition = mul(float4(position,1),world).xyz;
     output.normal = mul(float4(normal,0),normalTransform).xyz;
     output.shadowPosition = mul(float4(position,1),worldLightViewProjection);
+    // Skinned / morphed / wind-bent vertices move without their tangent: derivative frame there.
+    const bool deformed = dot(input.weights,float4(1,1,1,1)) > 0 || wind.z > 0;
+    output.tangent = float4(mul(float4(input.tangent.xyz,0),world).xyz, deformed ? 0 : abs(input.tangent.w));
     return output;
 }
 
@@ -341,6 +346,8 @@ float3 SurfaceNormal(PixelInput input, uint flags)
     if (abs(determinant) < 0.00000001f) return n;
     float3 tangent = (dpdx * duvdy.y - dpdy * duvdx.y) / determinant;
     float3 bitangent = (dpdy * duvdx.x - dpdx * duvdy.x) / determinant;
+    // MikkTSpace / glTF vertex tangent when present; the bitangent sign still follows the UVs.
+    if (input.tangent.w > .5 && dot(input.tangent.xyz, input.tangent.xyz) > 1e-12) tangent = input.tangent.xyz;
     tangent -= n * dot(n, tangent);
     if (dot(tangent, tangent) < 0.00000001f) return n;
     tangent = normalize(tangent);

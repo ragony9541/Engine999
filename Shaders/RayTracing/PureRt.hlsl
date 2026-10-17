@@ -122,6 +122,14 @@ float3 VertexNormal(uint mesh,uint index) { return asfloat(vertices[NonUniformRe
 float2 VertexUv(uint mesh,uint index) { return asfloat(vertices[NonUniformResourceIndex(mesh)].Load2(index*meshStrides[mesh]+40)); }
 float3 VertexPosition(uint mesh,uint index){return asfloat(vertices[NonUniformResourceIndex(mesh)].Load3(index*meshStrides[mesh]));}
 float3 VertexPreviousPosition(uint mesh,uint index){return asfloat(vertices[NonUniformResourceIndex(mesh)].Load3(index*meshStrides[mesh]+(meshStrides[mesh]==RT_DEFORMED_VERTEX_STRIDE?80:0)));}
+// C-10: MikkTSpace / glTF vertex tangent of a static mesh (MeshVertex stride 96, tangent at +80,
+// w = 0 when absent) taken to world space; otherwise the triangle UV tangent.
+float3 SurfaceTangent(uint mesh,uint i0,uint i1,uint i2,float3 b,float3x4 objectToWorld,float3 triangleTangent){
+ [branch]if(meshStrides[mesh]!=96)return triangleTangent;
+ const float4 t0=asfloat(vertices[NonUniformResourceIndex(mesh)].Load4(i0*96+80)),t1=asfloat(vertices[NonUniformResourceIndex(mesh)].Load4(i1*96+80)),t2=asfloat(vertices[NonUniformResourceIndex(mesh)].Load4(i2*96+80));
+ if(t0.w==0||t1.w==0||t2.w==0)return triangleTangent;
+ return mul(objectToWorld,float4(t0.xyz*b.x+t1.xyz*b.y+t2.xyz*b.z,0));
+}
 float3 VertexPreviousNormal(uint mesh,uint index){return asfloat(vertices[NonUniformResourceIndex(mesh)].Load3(index*meshStrides[mesh]+(meshStrides[mesh]==RT_DEFORMED_VERTEX_STRIDE?92:28)));}
 // Emission/occlusion maps (flags 4096/8192) use a plain trilinear lookup: the stochastic
 // filter would duplicate its code at every emission site and lengthen PSO compilation.
@@ -486,7 +494,7 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
         float4 materialSamples[4];SampleMaterialMaps(id,flags,uv,footprint,seed,materialSamples);
         [branch]if((flags&32768)!=0)TerrainSurface(o,uv,footprint,flags,materialSamples);
         if((flags&1)!=0){color*=materialSamples[0].rgb;}
-        if((flags&2)!=0){float2 d1=uv1-uv0,d2=uv2-uv0;float determinant=d1.x*d2.y-d1.y*d2.x;if(abs(determinant)>1e-8){float3 tangent=((p1-p0)*d2.y-(p2-p0)*d1.y)/determinant;tangent-=n*dot(tangent,n);if(dot(tangent,tangent)>1e-12){tangent=normalize(tangent);float3 derivativeBitangent=(-(p1-p0)*d2.x+(p2-p0)*d1.x)/determinant;float3 bitangent=normalize(cross(n,tangent))*sign(dot(cross(n,tangent),derivativeBitangent));float3 mapped=materialSamples[1].xyz*2-1;mapped.xy*=o.materialOptions.z;n=normalize(tangent*mapped.x+bitangent*mapped.y+n*mapped.z);if(dot(n,ray.Direction)>0)n=-n;}}}
+        if((flags&2)!=0){float2 d1=uv1-uv0,d2=uv2-uv0;float determinant=d1.x*d2.y-d1.y*d2.x;if(abs(determinant)>1e-8){float3 tangent=((p1-p0)*d2.y-(p2-p0)*d1.y)/determinant;if((flags&512)==0)tangent=SurfaceTangent(mesh,i0,i1,i2,b,q.CommittedObjectToWorld3x4(),tangent);tangent-=n*dot(tangent,n);if(dot(tangent,tangent)>1e-12){tangent=normalize(tangent);float3 derivativeBitangent=(-(p1-p0)*d2.x+(p2-p0)*d1.x)/determinant;float3 bitangent=normalize(cross(n,tangent))*sign(dot(cross(n,tangent),derivativeBitangent));float3 mapped=materialSamples[1].xyz*2-1;mapped.xy*=o.materialOptions.z;n=normalize(tangent*mapped.x+bitangent*mapped.y+n*mapped.z);if(dot(n,ray.Direction)>0)n=-n;}}}
         if((flags&4)!=0){roughness=max(.045,roughness*materialSamples[2].r);}
         if((flags&8)!=0){metallic=saturate(metallic*materialSamples[3].r);}
         [branch]if(skyOptions.w>0&&(flags&16384)==0)ApplyDecals(p,geometricNormal,footprint,color,roughness,metallic,n);

@@ -218,6 +218,8 @@ end
 # 스킨·모프·바람·알파 마스크·이미시브·LSS·파티클 메시는 전체 해상도입니다. 스트리밍·테셀레이션은 아직 없습니다. Docs/MegaGeometry.md 참고.
 # 높이(시차) 맵(Raster, 그래픽 옵션 없음): 에디터 인스펙터의 Height map(R 채널, 흰색=높음)과 Height scale(UV 단위 깊이 0..0.2, 기본 0.04).
 # Raster는 시차 차폐 매핑(8..32단계)으로 셰이딩 UV만 옮깁니다(깊이·윤곽·그림자는 그대로). RT는 높이 맵을 쓰지 않습니다.
+# 정점 탄젠트(Raster/RT 공통, 그래픽 옵션 없음): GLB를 가져올 때 TANGENT가 없으면 MikkTSpace로 만들어 E999 v7에 저장합니다. 노멀 맵은
+# 정적 메시에서 이 탄젠트를 쓰고(굽기 프로그램과 같은 기준), 스킨·모프·바람·옛 v6 이하 파일은 기존처럼 UV 미분으로 계산합니다. 옛 모델은 다시 가져오면 적용됩니다.
 # 머티리얼 그래프(Raster/RT 공통, 그래픽 옵션 없음): Assets > New material graph...로 .e999matgraph 노드 그래프를 만들고 인스펙터 Material graph로
 # 지정합니다. 장면을 불러올 때 CPU가 알베도·노멀·거칠기·금속·이미시브·AO·높이 슬롯으로 굽습니다(16..4096², 기본 512). Docs/MaterialGraph.md 참고.
 # Native LSS와 실제 4개 광선 HDR 재구성/NRD 모션 누적을 검증했습니다. DLSS/FG 병용 확대와 skeletal groom은 현재 지원 범위 밖입니다.

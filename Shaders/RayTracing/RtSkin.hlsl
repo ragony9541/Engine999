@@ -7,7 +7,7 @@ RWByteAddressBuffer outputVertices:register(u0);
 cbuffer Parameters:register(b0){uint vertexCount,hasMorph,hasSkin,padding;float4 weights[3],previousWeights[3];float4 wind,oldWind;};
 float2 WindBend(float height,float time,float strength,float phaseOffset){float h=max(height+.5,0),phase=time*1.7+phaseOffset+h*.8,wave=sin(phase)+.25*sin(time*4.3+phaseOffset*1.9);return strength*float2(h*h*wave,2*h*wave+h*h*.8*cos(phase));}
 [numthreads(64,1,1)]void Main(uint3 thread:SV_DispatchThreadID){
- uint index=thread.x;if(index>=vertexCount)return;uint src=index*80,dst=index*RT_DEFORMED_VERTEX_STRIDE;
+ uint index=thread.x;if(index>=vertexCount)return;uint src=index*96,dst=index*RT_DEFORMED_VERTEX_STRIDE; // source MeshVertex is 96 B; the first 80 B are copied
  for(uint word=0;word<80;word+=16)outputVertices.Store4(dst+word,sourceVertices.Load4(src+word));
  float3 position=asfloat(sourceVertices.Load3(src)),previous=position,normal=asfloat(sourceVertices.Load3(src+28)),previousNormal=normal;
  float2 bend=WindBend(position.y,wind.x,wind.z,wind.w);float2 oldBend=WindBend(previous.y,oldWind.x,oldWind.y,oldWind.z);

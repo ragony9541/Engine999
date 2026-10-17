@@ -16,7 +16,11 @@ namespace e999
         float normal[3];
         float uv[2];
         std::uint32_t joints[4]{};float weights[4]{};
+        // C-10: UV tangent (xyz, w = +-1) from glTF / MikkTSpace; w = 0 means none, and the
+        // renderers derive the tangent from screen / triangle UV derivatives instead.
+        float tangent[4]{};
     };
+    static_assert(sizeof(MeshVertex) == 96, "RT shaders read vertex attributes at fixed byte offsets (tangent at 80).");
 
     struct MorphVertex {float position[MaxMorphTargets][3]{},normal[MaxMorphTargets][3]{};};
     class Mesh

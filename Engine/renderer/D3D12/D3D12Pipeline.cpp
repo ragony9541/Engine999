@@ -169,6 +169,7 @@ namespace e999
             { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, static_cast<UINT>(offsetof(MeshVertex, uv)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
             { "BLENDINDICES",0,DXGI_FORMAT_R32G32B32A32_UINT,0,static_cast<UINT>(offsetof(MeshVertex,joints)),D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0 },
             { "BLENDWEIGHT",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,static_cast<UINT>(offsetof(MeshVertex,weights)),D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0 },
+            { "TANGENT",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,static_cast<UINT>(offsetof(MeshVertex,tangent)),D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0 },
         };
         std::vector<D3D12_INPUT_ELEMENT_DESC> inputs(std::begin(elements),std::end(elements));
         for(unsigned morph=0;morph<MaxMorphTargets;++morph){inputs.push_back({"MORPHPOS",morph,DXGI_FORMAT_R32G32B32_FLOAT,1,morph*12,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0});inputs.push_back({"MORPHNORMAL",morph,DXGI_FORMAT_R32G32B32_FLOAT,1,MaxMorphTargets*12+morph*12,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0});}

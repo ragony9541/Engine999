@@ -108,7 +108,7 @@ namespace e999
                 Finite(vertex.weights);float total=0;for(unsigned i=0;i<4;++i){Require(vertex.weights[i]>=0,"negative skin weight");total+=vertex.weights[i];if(vertex.weights[i]>0)Require(vertex.joints[i]<asset.bones.size(),"invalid skin joint");}Require(total==0||(total>.999f&&total<1.001f),"skin weights must sum to one");Finite(vertex.position); Finite(vertex.normal); Finite(vertex.tangent); Finite(vertex.uv); Finite(vertex.color);
                 const auto& n = vertex.normal;
                 Require(n[0]*n[0] + n[1]*n[1] + n[2]*n[2] > 1e-12f, "zero normal");
-                Require(vertex.tangent[3] == -1 || vertex.tangent[3] == 1, "invalid tangent handedness");
+                Require(vertex.tangent[3] == -1 || vertex.tangent[3] == 1 || vertex.tangent[3] == 0, "invalid tangent handedness (w must be -1, 1, or 0 = no tangent)");
             }
             Require(mesh.morphs.size()<=MaxMorphTargets,"morph target limit is twelve per part");for(auto& morph:mesh.morphs){Text(morph.name);Require(!morph.name.empty()&&std::isfinite(morph.weight)&&std::abs(morph.weight)<=2&&morph.positions.size()==mesh.vertices.size()&&morph.normals.size()==mesh.vertices.size(),"invalid morph target");for(auto& v:morph.positions)Finite(v);for(auto& v:morph.normals)Finite(v);}if(!mesh.morphs.empty())Require(mesh.morphNode<asset.bones.size(),"invalid morph node");
             for (auto index : mesh.indices) Require(index < mesh.vertices.size(), "index outside vertex buffer");
@@ -211,7 +211,7 @@ namespace e999
             mesh.vertices.resize(vertices); mesh.indices.resize(indices);
             for (auto& v : mesh.vertices)
             {
-                if(version>=2){for(auto& j:v.joints)j=r.U32();r.Floats(v.weights);}r.Floats(v.position); r.Floats(v.normal); r.Floats(v.tangent); r.Floats(v.uv); r.Floats(v.color);
+                if(version>=2){for(auto& j:v.joints)j=r.U32();r.Floats(v.weights);}r.Floats(v.position); r.Floats(v.normal); r.Floats(v.tangent); r.Floats(v.uv); r.Floats(v.color);if(version<7)v.tangent[3]=0;
             }
             for (auto& index : mesh.indices) index = r.U32();if(version>=3){mesh.morphNode=r.U32();auto count=r.U32();Require(count<=(version>=4?MaxMorphTargets:4),"invalid morph count");for(unsigned j=0;j<count;++j){AssetMorph m;m.name=r.String();m.weight=r.F32();Require(std::uint64_t(vertices)*24<=bytes.size()-r.cursor,"truncated morph deltas");m.positions.resize(vertices);m.normals.resize(vertices);for(auto& v:m.positions)r.Floats(v);for(auto& v:m.normals)r.Floats(v);mesh.morphs.push_back(std::move(m));}}
             asset.meshes.push_back(std::move(mesh));

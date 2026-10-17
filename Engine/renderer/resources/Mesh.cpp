@@ -1,4 +1,5 @@
 #include "Mesh.h"
+#include <string>
 #include <limits>
 #include <algorithm>
 #include <cmath>
@@ -31,7 +32,7 @@ namespace e999
                     if (!std::isfinite(value)) throw std::invalid_argument("Non-finite mesh position.");
             for (auto index : indices)
                 if (index >= vertices.size())
-                    throw std::invalid_argument("Mesh index is out of range.");
+                    throw std::invalid_argument("Mesh index " + std::to_string(index) + " is out of range (" + std::to_string(vertices.size()) + " vertices).");
             return static_cast<UINT>(vertices.size() * sizeof(MeshVertex));
         }
     }

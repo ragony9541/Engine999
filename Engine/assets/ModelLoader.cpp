@@ -75,7 +75,7 @@ namespace e999
                 std::copy(input.position.begin(), input.position.end(), vertex.position);
                 std::copy(input.normal.begin(), input.normal.end(), vertex.normal);
                 std::copy(input.color.begin(), input.color.end(), vertex.color);
-                std::copy(input.uv.begin(), input.uv.end(), vertex.uv);std::copy(input.joints.begin(),input.joints.end(),vertex.joints);std::copy(input.weights.begin(),input.weights.end(),vertex.weights);
+                std::copy(input.uv.begin(), input.uv.end(), vertex.uv);std::copy(input.joints.begin(),input.joints.end(),vertex.joints);std::copy(input.weights.begin(),input.weights.end(),vertex.weights);std::copy(input.tangent.begin(),input.tangent.end(),vertex.tangent);
                 vertices.push_back(vertex);
             }
             auto mesh=std::make_shared<Mesh>(device,context,vertices,source.indices);if(skeleton){auto bounds=vertices;for(size_t i=0;i<bounds.size();++i){auto position=SkinPosition(source.vertices[i],*skeleton);std::copy(position.begin(),position.end(),bounds[i].position);}mesh->SetBounds(bounds);}if(!source.morphs.empty()){std::vector<MorphVertex> morphVertices(vertices.size());for(size_t i=0;i<vertices.size();++i)for(size_t j=0;j<source.morphs.size();++j){std::copy(source.morphs[j].positions[i].begin(),source.morphs[j].positions[i].end(),morphVertices[i].position[j]);std::copy(source.morphs[j].normals[i].begin(),source.morphs[j].normals[i].end(),morphVertices[i].normal[j]);}mesh->SetMorphs(device,context,morphVertices);}
