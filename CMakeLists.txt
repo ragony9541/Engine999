@@ -386,6 +386,7 @@ if(E999_DXC)
 else()
     message(WARNING "DXC unavailable: DXR shader is not built; raster remains available")
 endif()
+include(cmake/Flow.cmake)
 
 configure_file(Tools/packaging/Version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/Version.rc" @ONLY)
 target_sources(Engine PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/Version.rc")

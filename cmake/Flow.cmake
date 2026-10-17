@@ -1,0 +1,73 @@
+# NVIDIA Flow 2.x (BSD-3-Clause, shipped inside the pinned PhysX archive) with the Engine999
+# D3D12 backend (Engine/fluid/flow). Upstream Flow only has Vulkan and CPU device backends and
+# compiles shaders with Slang; here Tools/FlowShaderGen compiles them to DXIL with the Windows
+# SDK DXC and the Vulkan backend is left out.
+get_filename_component(E999_FLOW_ROOT "${E999_PHYSX_ROOT}/../flow" ABSOLUTE)
+if(NOT EXISTS "${E999_FLOW_ROOT}/include/nvflow/NvFlow.h" OR NOT E999_DXC)
+    message(WARNING "NVIDIA Flow (PhysX archive) or DXC missing: Flow fluid simulation is not built")
+    return()
+endif()
+get_filename_component(e999_dxc_dir "${E999_DXC}" DIRECTORY)
+set(E999_DXCOMPILER "${e999_dxc_dir}/dxcompiler.dll")
+
+add_executable(FlowShaderGen Tools/FlowShaderGen.cpp)
+target_compile_features(FlowShaderGen PRIVATE cxx_std_17)
+
+set(E999_FLOW_GENERATED "${CMAKE_BINARY_DIR}/flowgen")
+file(GLOB_RECURSE e999_flow_shader_inputs CONFIGURE_DEPENDS
+    "${E999_FLOW_ROOT}/source/nvflow/shaders/*" "${E999_FLOW_ROOT}/source/nvflowext/shaders/*"
+    "${E999_FLOW_ROOT}/include/nvflow/shaders/*" "${E999_FLOW_ROOT}/include/nvflowext/shaders/*"
+    "${E999_FLOW_ROOT}/include/nvflow/nanovdb/*")
+set(e999_flow_stamps)
+foreach(e999_flow_project nvflow/NvFlow nvflowext/NvFlowExt)
+    get_filename_component(e999_flow_lib "${e999_flow_project}" DIRECTORY)
+    set(e999_stamp "${E999_FLOW_GENERATED}/${e999_flow_lib}.stamp")
+    add_custom_command(OUTPUT "${e999_stamp}"
+        COMMAND FlowShaderGen "${E999_DXCOMPILER}" "${E999_FLOW_ROOT}" "${E999_FLOW_ROOT}/source/${e999_flow_project}.nfproj" "${E999_FLOW_GENERATED}/${e999_flow_lib}"
+        COMMAND ${CMAKE_COMMAND} -E touch "${e999_stamp}"
+        DEPENDS FlowShaderGen "${E999_FLOW_ROOT}/source/${e999_flow_project}.nfproj" ${e999_flow_shader_inputs}
+        COMMENT "FlowShaderGen ${e999_flow_lib}"
+        VERBATIM)
+    list(APPEND e999_flow_stamps "${e999_stamp}")
+endforeach()
+add_custom_target(FlowShaders DEPENDS ${e999_flow_stamps})
+
+# nvflow.dll (simulation core) and nvflowext.dll (emitters, rendering ops, device backend), as
+# upstream builds them; NvFlowLoader.h loads both by name. Each links its own copy of shared/.
+file(GLOB e999_flow_shared "${E999_FLOW_ROOT}/shared/*.cpp")
+file(GLOB e999_flow_core "${E999_FLOW_ROOT}/source/nvflow/*.cpp")
+add_library(nvflow SHARED ${e999_flow_shared} ${e999_flow_core})
+target_include_directories(nvflow PRIVATE "${E999_FLOW_ROOT}/shared" "${E999_FLOW_ROOT}/include/nvflow"
+    "${E999_FLOW_ROOT}/include/nvflow/shaders" "${E999_FLOW_GENERATED}/nvflow")
+add_dependencies(nvflow FlowShaders)
+
+file(GLOB e999_flow_ext "${E999_FLOW_ROOT}/source/nvflowext/*.cpp" "${E999_FLOW_ROOT}/source/nvflowext/opt/*.cpp")
+list(REMOVE_ITEM e999_flow_ext "${E999_FLOW_ROOT}/source/nvflowext/NvFlowExt.cpp")
+file(GLOB e999_flow_d3d12 CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Engine/fluid/flow/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/Engine/fluid/flow/*.h")
+add_library(nvflowext SHARED ${e999_flow_shared} ${e999_flow_ext} ${e999_flow_d3d12})
+target_include_directories(nvflowext PRIVATE "${E999_FLOW_ROOT}/shared" "${E999_FLOW_ROOT}/include/nvflow"
+    "${E999_FLOW_ROOT}/include/nvflow/shaders" "${E999_FLOW_ROOT}/include/nvflowext" "${E999_FLOW_ROOT}/include/nvflowext/shaders"
+    "${E999_FLOW_GENERATED}/nvflowext" "${CMAKE_CURRENT_SOURCE_DIR}/Engine/fluid/flow")
+target_compile_features(nvflowext PRIVATE cxx_std_17)
+target_link_libraries(nvflowext PRIVATE d3d12 dxgi)
+add_dependencies(nvflowext FlowShaders)
+foreach(e999_flow_target nvflow nvflowext)
+    target_compile_definitions(${e999_flow_target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    if(MSVC)
+        # Upstream builds with /fp:fast; keep its warnings out of our build log.
+        target_compile_options(${e999_flow_target} PRIVATE /fp:fast /W1 /wd4550)
+    endif()
+endforeach()
+# Engine999's own backend sources compile at the normal warning level.
+set_source_files_properties(${e999_flow_d3d12} PROPERTIES COMPILE_OPTIONS "/W3")
+set(E999_FLOW_INCLUDE_DIRS "${E999_FLOW_ROOT}/include/nvflow" "${E999_FLOW_ROOT}/include/nvflowext" "${E999_FLOW_ROOT}/shared" "${CMAKE_CURRENT_SOURCE_DIR}/Engine/fluid/flow")
+
+if(BUILD_TESTING)
+    add_executable(FlowD3D12Tests Tests/FlowD3D12Tests.cpp)
+    target_include_directories(FlowD3D12Tests PRIVATE ${E999_FLOW_INCLUDE_DIRS} "${E999_FLOW_ROOT}/include/nvflow/nanovdb")
+    target_compile_features(FlowD3D12Tests PRIVATE cxx_std_17)
+    target_link_libraries(FlowD3D12Tests PRIVATE d3d12 dxgi)
+    add_dependencies(FlowD3D12Tests nvflow nvflowext)
+    add_test(NAME FlowD3D12Tests COMMAND FlowD3D12Tests)
+    set_tests_properties(FlowD3D12Tests PROPERTIES TIMEOUT 600 LABELS gpu RUN_SERIAL TRUE)
+endif()
