@@ -61,4 +61,24 @@ namespace e999
         XMStoreFloat4x4(&result, view * projection);
         return result;
     }
+
+    DirectX::XMFLOAT4X4 Camera::GetView() const
+    {
+        using namespace DirectX;
+        const auto facing = XMVectorSet(std::sin(m_Yaw) * std::cos(m_Pitch),
+            std::sin(m_Pitch), std::cos(m_Yaw) * std::cos(m_Pitch), 0.0f);
+        const auto up=GetUp();XMFLOAT4X4 result;
+        XMStoreFloat4x4(&result, XMMatrixLookToLH(XMLoadFloat3(&m_Position), facing, XMLoadFloat3(&up)));
+        return result;
+    }
+
+    DirectX::XMFLOAT4X4 Camera::GetProjection(float aspectRatio) const
+    {
+        using namespace DirectX;
+        if (!(aspectRatio > 0.0f))
+            throw std::invalid_argument("Invalid camera aspect ratio.");
+        XMFLOAT4X4 result;
+        XMStoreFloat4x4(&result, XMMatrixPerspectiveFovLH(XMConvertToRadians(m_Fov), aspectRatio, NearPlane, FarPlane));
+        return result;
+    }
 }

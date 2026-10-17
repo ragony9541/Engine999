@@ -212,17 +212,22 @@ void closeSemaphoreExternalHandle(NvFlowDeviceSemaphore* semaphore, const void* 
 
 /// ********************************* DeviceQueue ***************************************
 
-static void deviceQueue_beginFrame(DeviceQueue* ptr)
+// resetList is false for host-recorded frames: Flow's own list stays open and unused.
+static void deviceQueue_beginFrame(DeviceQueue* ptr, bool resetList = true)
 {
     ptr->frameIdx = (ptr->frameIdx + 1u) % kMaxFramesInFlight;
-    // block only if this allocator's previous frame is still on the GPU
+    // block only if this slot's previous frame (allocator, descriptor ring) is still on the GPU
     deviceQueue_updateFence(ptr);
     if (ptr->allocatorFenceValues[ptr->frameIdx] > ptr->lastFenceCompleted)
     {
         waitForFrame(cast(ptr), ptr->allocatorFenceValues[ptr->frameIdx]);
     }
-    ptr->allocators[ptr->frameIdx]->Reset();
-    ptr->commandList->Reset(ptr->allocators[ptr->frameIdx].Get(), nullptr);
+    if (resetList)
+    {
+        ptr->allocators[ptr->frameIdx]->Reset();
+        ptr->commandList->Reset(ptr->allocators[ptr->frameIdx].Get(), nullptr);
+    }
+    ptr->activeList = ptr->commandList.Get();
     ptr->viewHeapOffset = 0u;
     if (ptr->context)
     {
@@ -552,6 +557,34 @@ NV_FLOW_API NvFlowDevice* NvFlowD3D12CreateDeviceExternal(NvFlowDeviceManager* m
     ptr->queue = queue;
     ptr->external = NV_FLOW_TRUE;
     return cast(device_finish(ptr));
+}
+
+NV_FLOW_API void NvFlowD3D12FlushToCommandList(NvFlowDeviceQueue* queue, ID3D12GraphicsCommandList* list)
+{
+    using namespace NvFlowD3D12;
+    auto ptr = cast(queue);
+    ptr->activeList = list;
+    context_flushNodes(ptr->context);
+    ptr->activeList = ptr->commandList.Get();
+    ptr->externalPending = NV_FLOW_TRUE;
+}
+
+NV_FLOW_API NvFlowUint64 NvFlowD3D12Submitted(NvFlowDeviceQueue* queue)
+{
+    using namespace NvFlowD3D12;
+    auto ptr = cast(queue);
+    const NvFlowUint64 frameID = ptr->nextFenceValue;
+    ptr->queue->Signal(ptr->fence.Get(), frameID);
+    ptr->allocatorFenceValues[ptr->frameIdx] = frameID;
+    ptr->nextFenceValue++;
+    ptr->externalPending = NV_FLOW_FALSE;
+    deviceQueue_beginFrame(ptr, false);
+    return frameID;
+}
+
+NV_FLOW_API NvFlowTexture* NvFlowD3D12RegisterTexture(NvFlowContext* context, ID3D12Resource* resource, const NvFlowTextureDesc* desc, int state)
+{
+    return resource ? NvFlowD3D12::createTextureExternal(context, desc, resource, D3D12_RESOURCE_STATES(state)) : nullptr;
 }
 
 NV_FLOW_API ID3D12Resource* NvFlowD3D12GetBufferResource(NvFlowBuffer* buffer)

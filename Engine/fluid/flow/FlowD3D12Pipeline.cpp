@@ -252,7 +252,7 @@ void computePipeline_dispatch(Context* context, const NvFlowPassComputeParams* p
 {
     ComputePipeline* ptr = cast(params->pipeline);
     DeviceQueue* queue = context->deviceQueue;
-    ID3D12GraphicsCommandList* list = queue->commandList.Get();
+    ID3D12GraphicsCommandList* list = queue->activeList;
     if (!ptr->pipeline)
     {
         return;

@@ -8,6 +8,7 @@
 #include <memory>
 #include <chrono>
 #include "Engine/renderer/resources/EnvironmentMap.h"
+#include "Engine/renderer/FluidPass.h"
 
 namespace e999
 {
@@ -33,6 +34,8 @@ namespace e999
         void SetGtaoEnabled(bool enabled) { m_GtaoEnabled = enabled; ResetTaaHistory(); }
         bool IsGtaoEnabled() const { return m_GtaoEnabled; }
         void SetDecalsEnabled(bool enabled) { m_DecalsEnabled = enabled; ResetTaaHistory(); }
+        // Called once per frame (when set) to composite volumetric fluids into the HDR scene.
+        void SetFluidPass(FluidPass pass) { m_FluidPass = std::move(pass); }
         void SetOrderIndependentTransparency(bool enabled) { m_OitEnabled = enabled; ResetTaaHistory(); }
         void SetFilmicToneMapping(bool enabled) { m_FilmicToneMapping = enabled; }
         bool IsFilmicToneMapping() const { return m_FilmicToneMapping; }
@@ -228,6 +231,7 @@ namespace e999
         Microsoft::WRL::ComPtr<ID3D12PipelineState> m_BloomExtractState;
         Microsoft::WRL::ComPtr<ID3D12PipelineState> m_BloomBlurState;
         Microsoft::WRL::ComPtr<ID3D12Resource> m_HdrColor;
+        FluidPass m_FluidPass;
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_HdrRtvHeap;
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_PostSrvHeap;
         Microsoft::WRL::ComPtr<ID3D12RootSignature> m_PostRootSignature;

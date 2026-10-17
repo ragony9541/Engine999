@@ -3,6 +3,7 @@
 #include <cmath>
 #include "D3D12RaytracingScene.h"
 #include "Engine/renderer/scene/Atmosphere.h"
+#include "Engine/renderer/FluidPass.h"
 #include <DirectXMath.h>
 #include <array>
 #include <unordered_map>
@@ -36,6 +37,8 @@ public:
     UINT64 SharcDispatchCount()const{return m_SharcDispatches;}
     UINT64 SharcResetCount()const{return m_SharcResets;}
     ID3D12Resource* RadianceImage()const{return m_Radiance.Get();} // Diagnostic readback; caller must drain.
+    // Volumetric fluids composite into the post input each frame while set (forces the tone pass).
+    void SetFluidPass(FluidPass pass){m_FluidPass=std::move(pass);}
     ID3D12Resource* MotionImage()const{return m_Motion.Get();} // Diagnostic readback; caller must drain.
     ID3D12Resource* ResolvedImage()const{return m_Upscaled.Get();} // Diagnostic readback; caller must drain.
     ID3D12Resource* OutputImage()const{return m_Output.Get();} // RGBA8 tone-mapped output (UAV state); caller must drain.
@@ -165,6 +168,7 @@ private:
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,6> m_BloomLevels;bool m_Bloom=false;float m_BloomStrength=.09f;
     bool m_Fog=false;float m_FogDensity=.0008f,m_FogStart=6.f;
     Microsoft::WRL::ComPtr<ID3D12Resource> m_Radiance,m_Depth,m_Motion,m_Upscaled,m_NormalId,m_Filtered;
+    FluidPass m_FluidPass;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> m_HairResolveState;
     bool m_HairReconstruction=false;UINT64 m_HairResolveDispatches=0;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,4> m_RrGuides;bool m_RrRead=false,m_Reconstruction=false;

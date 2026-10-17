@@ -424,6 +424,7 @@ NvFlowTexture* createTextureExternal(NvFlowContext* contextIn, const NvFlowTextu
     ptr->desc = *desc;
     ptr->resource = resource;
     ptr->state = state;
+    ptr->restoreState = state;
     ptr->external = NV_FLOW_TRUE;
     ptr->refCount = 1;
     ptr->lastActive = context->deviceQueue->nextFenceValue;

@@ -37,6 +37,8 @@ def configure_graphics
   graphics.raster.sun_scattering = false # 태양광 산란.
   graphics.raster.local_scattering = false # 로컬 조명 산란.
   graphics.raster.decals = true # 데칼.
+  graphics.raster.fluid = true # NVIDIA Flow 연기·불(스크립트 fluid.emitter). 방출기가 있을 때만 비용이 듭니다. 톤매핑 전 HDR에 합성, 장면 깊이로 가려짐.
+  graphics.raster.fluid_cell_size = 0.01 # 0.002..0.1 m. 시뮬레이션 격자 크기. 작을수록 세밀하지만 느림. 바꾸면 기존 연기는 지워집니다.
   graphics.raster.transparency = true # 투명 패스.
   graphics.raster.transmission = true # 투과 재질.
   graphics.raster.wind = true # 바람 변형.
@@ -153,6 +155,8 @@ def configure_graphics
   graphics.rt.volume_noise = 0.4 # 밀도 변화 0..1.
   graphics.rt.volume_anisotropy = 0.3 # 산란 방향성 -0.9..0.9.
   graphics.rt.volume_bounces = 3 # 볼륨 산란 깊이 1..4.
+  graphics.rt.fluid = true # NVIDIA Flow 연기·불(fluid.emitter). 디노이즈·DLSS 뒤, 블룸·노출·톤매핑 전에 합성(광선 추적 GI·그림자에는 아직 참여하지 않음).
+  graphics.rt.fluid_cell_size = 0.01 # 0.002..0.1 m. Raster와 독립적인 값.
   graphics.rt.bloom = true
   graphics.rt.bloom_strength = 0.09 # 0..2. Raster와 독립적인 값.
   graphics.rt.exposure = 1.5 # RT 수동 노출 -10..10 EV. 실내/갤러리 기준값. 밝은 야외 씬은 0 부근으로 낮추세요.
@@ -216,6 +220,9 @@ end
 # Mega Geometry 클러스터 LOD(graphics.rt.mega_geometry = true, mega_geometry_error 0..16 픽셀): 삼각형 4096개 이상의 정적 메시는
 # 인스턴스마다 카메라 거리에 따른 클러스터 단계를 고르고 BLAS를 다시 만듭니다(프레임당 최대 64개). 0이면 전체 해상도.
 # 스킨·모프·바람·알파 마스크·이미시브·LSS·파티클 메시는 전체 해상도입니다. 스트리밍·테셀레이션은 아직 없습니다. Docs/MegaGeometry.md 참고.
+# 유체(NVIDIA Flow 2, Engine999 D3D12 백엔드): fluid.emitter('torch', position: [0,1,0], radius: 0.15, velocity: [0,2,0], temperature: 0.5, fuel: 0.8, smoke: 0, rate: 2)
+# (반지름 0.01..10 m, 속도 1000 m/s 이하, 온도·연료·연기 0..10, rate 0..100, 최대 32개), fluid.remove('torch'), fluid.clear. 연료가 타며 불과 연기를 만들고 열이 +Y로 띄웁니다.
+# Run에서만 시뮬레이션합니다(Pause 중에는 멈춘 채 표시). graphics.raster.fluid / graphics.rt.fluid = false면 시뮬레이션을 해제하고 그리지 않습니다(다시 켜면 빈 상태에서 시작). Docs/FlowD3D12.md 참고.
 # 높이(시차) 맵(Raster, 그래픽 옵션 없음): 에디터 인스펙터의 Height map(R 채널, 흰색=높음)과 Height scale(UV 단위 깊이 0..0.2, 기본 0.04).
 # Raster는 시차 차폐 매핑(8..32단계)으로 셰이딩 UV만 옮깁니다(깊이·윤곽·그림자는 그대로). RT는 높이 맵을 쓰지 않습니다.
 # 정점 탄젠트(Raster/RT 공통, 그래픽 옵션 없음): GLB를 가져올 때 TANGENT가 없으면 MikkTSpace로 만들어 E999 v7에 저장합니다. 노멀 맵은

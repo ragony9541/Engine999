@@ -1667,6 +1667,16 @@ namespace e999
             return;
         }
         transition(m_HdrColor.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        // Volumetric fluids (NVIDIA Flow) composite into the lit HDR scene before TAA, bloom and
+        // tone mapping; the post pass below rebinds heaps, root signature and PSO.
+        if(m_FluidPass&&!m_CascadeDebug&&!m_MotionDebug)
+        {
+            copySceneDepth();
+            FluidPassTarget target;target.color=m_HdrColor.Get();target.colorState=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            target.depth=m_SceneDepth.Get();target.depthState=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            target.width=target.depthWidth=m_Width;target.height=target.depthHeight=m_Height;
+            m_FluidPass(list,target);
+        }
         list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
         list->SetGraphicsRootSignature(m_PostRootSignature.Get());
         list->SetPipelineState(m_PostState.Get());

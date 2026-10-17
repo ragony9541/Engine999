@@ -4,8 +4,7 @@
 # SDK DXC and the Vulkan backend is left out.
 get_filename_component(E999_FLOW_ROOT "${E999_PHYSX_ROOT}/../flow" ABSOLUTE)
 if(NOT EXISTS "${E999_FLOW_ROOT}/include/nvflow/NvFlow.h" OR NOT E999_DXC)
-    message(WARNING "NVIDIA Flow (PhysX archive) or DXC missing: Flow fluid simulation is not built")
-    return()
+    message(FATAL_ERROR "NVIDIA Flow (flow/ in the PhysX archive, Tools/InstallPhysX.ps1) and the Windows SDK DXC are required for fluids")
 endif()
 get_filename_component(e999_dxc_dir "${E999_DXC}" DIRECTORY)
 set(E999_DXCOMPILER "${e999_dxc_dir}/dxcompiler.dll")
@@ -60,6 +59,11 @@ foreach(e999_flow_target nvflow nvflowext)
 endforeach()
 # Engine999's own backend sources compile at the normal warning level.
 set_source_files_properties(${e999_flow_d3d12} PROPERTIES COMPILE_OPTIONS "/W3")
+# Engine side: FluidSimulation loads the DLLs at run time (NvFlowLoader), so EngineRuntime only
+# needs the headers; the DLLs are built before anything that links EngineRuntime.
+target_sources(EngineRuntime PRIVATE Engine/fluid/FluidSimulation.h Engine/fluid/FluidSimulation.cpp)
+target_include_directories(EngineRuntime SYSTEM PRIVATE "${E999_FLOW_ROOT}/include/nvflow" "${E999_FLOW_ROOT}/include/nvflowext")
+add_dependencies(EngineRuntime nvflow nvflowext)
 set(E999_FLOW_INCLUDE_DIRS "${E999_FLOW_ROOT}/include/nvflow" "${E999_FLOW_ROOT}/include/nvflowext" "${E999_FLOW_ROOT}/shared" "${CMAKE_CURRENT_SOURCE_DIR}/Engine/fluid/flow")
 
 if(BUILD_TESTING)
@@ -70,4 +74,10 @@ if(BUILD_TESTING)
     add_dependencies(FlowD3D12Tests nvflow nvflowext)
     add_test(NAME FlowD3D12Tests COMMAND FlowD3D12Tests)
     set_tests_properties(FlowD3D12Tests PROPERTIES TIMEOUT 600 LABELS gpu RUN_SERIAL TRUE)
+    # Engine path: FluidSimulation through the Raster and RT FluidPass hooks.
+    add_executable(FluidSceneTests Tests/FluidSceneTests.cpp)
+    target_link_libraries(FluidSceneTests PRIVATE EngineRuntime d3dcompiler)
+    add_dependencies(FluidSceneTests DxrShaders CubeShader nvflow nvflowext)
+    add_test(NAME FluidSceneTests COMMAND FluidSceneTests)
+    set_tests_properties(FluidSceneTests PROPERTIES TIMEOUT 900 LABELS gpu RUN_SERIAL TRUE)
 endif()

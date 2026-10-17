@@ -145,6 +145,10 @@ struct DeviceQueue
     ComPtr<ID3D12CommandAllocator> allocators[kMaxFramesInFlight];
     NvFlowUint64 allocatorFenceValues[kMaxFramesInFlight] = {};
     ComPtr<ID3D12GraphicsCommandList> commandList;
+    // List that passes are recorded into: commandList, or the host's list during
+    // NvFlowD3D12FlushToCommandList (the host then submits it and calls NvFlowD3D12Submitted).
+    ID3D12GraphicsCommandList* activeList = nullptr;
+    NvFlowBool32 externalPending = NV_FLOW_FALSE;
     NvFlowUint frameIdx = 0u;
     ComPtr<ID3D12Fence> fence;
     HANDLE fenceEvent = nullptr;
@@ -246,6 +250,8 @@ struct Texture
     ComPtr<ID3D12Resource> resource;
     D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
     NvFlowBool32 external = NV_FLOW_FALSE;
+    // Host textures go back to the state the host expects at the end of every flush.
+    D3D12_RESOURCE_STATES restoreState = D3D12_RESOURCE_STATE_COMMON;
 };
 
 struct TextureTransient

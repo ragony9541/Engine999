@@ -18,6 +18,9 @@ namespace e999
         void Move(float forward, float right, float up, float distance);
         void Rotate(float deltaX, float deltaY);
         DirectX::XMFLOAT4X4 GetViewProjection(float aspectRatio) const;
+        // Factors of GetViewProjection (row vectors, left-handed, depth 0 near .. 1 far).
+        DirectX::XMFLOAT4X4 GetView() const;
+        DirectX::XMFLOAT4X4 GetProjection(float aspectRatio) const;
 
     private:
         DirectX::XMFLOAT3 m_Position{ 2.0f, 1.5f, -3.0f };

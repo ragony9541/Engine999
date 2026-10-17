@@ -176,7 +176,7 @@ void context_submitBarriers(Context* context)
 {
     if (!context->barriers.empty())
     {
-        context->deviceQueue->commandList->ResourceBarrier(UINT(context->barriers.size()), context->barriers.data());
+        context->deviceQueue->activeList->ResourceBarrier(UINT(context->barriers.size()), context->barriers.data());
         context->barriers.clear();
     }
 }
@@ -262,7 +262,7 @@ static void node_barriers(Context* context, ContextNode* node, std::vector<NodeU
 
 static void node_execute(Context* context, ContextNode* node)
 {
-    ID3D12GraphicsCommandList* list = context->deviceQueue->commandList.Get();
+    ID3D12GraphicsCommandList* list = context->deviceQueue->activeList;
     switch (node->type)
     {
     case eContextNodeType_compute:
@@ -349,12 +349,20 @@ void context_flushNodes(Context* context)
     const int nodeCount = int(context->nodeCount);
     DeviceQueue* queue = context->deviceQueue;
 
-    // Buffers decay to COMMON after every ExecuteCommandLists.
+    // Buffers decay to COMMON after every ExecuteCommandLists; host textures arrive in the
+    // state they were registered with.
     for (Buffer* buffer : context->pool_buffers)
     {
         if (buffer && buffer->memoryType == eNvFlowMemoryType_device)
         {
             buffer->state = D3D12_RESOURCE_STATE_COMMON;
+        }
+    }
+    for (Texture* texture : context->pool_textures)
+    {
+        if (texture && texture->external)
+        {
+            texture->state = texture->restoreState;
         }
     }
 
@@ -532,7 +540,7 @@ void context_flushNodes(Context* context)
 
     // execute nodes
     ID3D12DescriptorHeap* heaps[2] = { queue->viewHeap.Get(), queue->samplerHeap.Get() };
-    queue->commandList->SetDescriptorHeaps(2u, heaps);
+    queue->activeList->SetDescriptorHeaps(2u, heaps);
     profiler_beginCapture(context, context->profiler, NvFlowUint64(nodeCount));
     std::vector<NodeUse> uses;
     for (int nodeIdx = 0; nodeIdx < nodeCount; nodeIdx++)
@@ -542,6 +550,14 @@ void context_flushNodes(Context* context)
         node_execute(context, node);
         profiler_timestamp(context, context->profiler, node->label);
     }
+    for (Texture* texture : context->pool_textures)
+    {
+        if (texture && texture->external && texture->state != texture->restoreState)
+        {
+            context_requireState(context, texture->resource.Get(), texture->state, texture->restoreState);
+        }
+    }
+    context_submitBarriers(context);
     profiler_endCapture(context, context->profiler);
     profiler_processCaptures(context, context->profiler);
 
@@ -638,7 +654,7 @@ static void profilerCapture_timestamp(Context* context, ProfilerCapture* ptr, co
 {
     if (ptr->state == 1u && ptr->entries.size() < ptr->capacity)
     {
-        context->deviceQueue->commandList->EndQuery(ptr->queryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, UINT(ptr->entries.size()));
+        context->deviceQueue->activeList->EndQuery(ptr->queryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, UINT(ptr->entries.size()));
         ptr->entries.push_back({ label ? label : "Unknown", cpu_ticks(), 0u });
     }
 }
@@ -699,7 +715,7 @@ void profiler_endCapture(Context* context, Profiler* ptr)
     profilerCapture_timestamp(context, capture, "EndCapture");
     if (capture->state == 1u)
     {
-        context->deviceQueue->commandList->ResolveQueryData(capture->queryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0u, UINT(capture->entries.size()), capture->queryReadback.Get(), 0u);
+        context->deviceQueue->activeList->ResolveQueryData(capture->queryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0u, UINT(capture->entries.size()), capture->queryReadback.Get(), 0u);
         capture->readbackFenceValue = context->deviceQueue->nextFenceValue;
         capture->state = 2u;
     }

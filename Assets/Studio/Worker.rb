@@ -47,10 +47,10 @@ class StudioGraphicsGroup
   end
 end
 class StudioGraphics
-  KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure renderer width height bloom_strength exposure fog_density fog_start environment sun rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_skin_mean_free_path rt_skin_anisotropy rt_skin_steps rt_texture_filter rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_omm_level rt_ser rt_nrc rt_nrc_bounds rt_nrc_threshold rt_nrc_iterations rt_nrc_learning_rate rt_sharc rt_sharc_scale rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_focus_distance rt_lens_radius rt_motion_blur rt_shutter_fraction rt_advanced_glass rt_glass_dispersion rt_advanced_volume rt_volume_height_falloff rt_volume_noise rt_volume_anisotropy rt_volume_bounces rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise rt_bounces dlss_quality dlss_model frame_multiplier half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug ao_samples ssr_steps normal_strength preserve_aspect rt_accumulation rt_exposure rt_auto_exposure rt_auto_exposure_speed rt_color_grading rt_saturation rt_contrast rt_temperature rt_sky rt_time_of_day rt_sun_azimuth rt_latitude rt_sun_intensity rt_sky_haze rt_sun_size rt_hdr rt_hdr_paper_white rt_hdr_peak rt_mega_geometry_error]
-  BOOLEAN_KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_ser rt_nrc rt_sharc rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_motion_blur rt_advanced_glass rt_advanced_volume rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug preserve_aspect rt_accumulation rt_auto_exposure rt_color_grading rt_sky rt_hdr].freeze
-  RASTER=%i[ssao gtao ssr bloom taa fog dynamic_probe auto_exposure half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight ao_debug motion_debug cascade_debug ao_samples ssr_steps bloom_strength exposure fog_density fog_start environment sun normal_strength].to_h { |k| [k,k] }.freeze
-  RT=KEYS.select { |k| k.to_s.start_with?('rt_') }.to_h { |k| [k.to_s.delete_prefix('rt_').to_sym,k] }.merge(%i[bloom bloom_strength fog fog_density fog_start wind dlss_quality dlss_model frame_multiplier].to_h { |k| [k,k] }).merge(dlss: :dlss_quality, frame_generation: :frame_multiplier, texture_filtering: :rt_texture_filter, transformer_model: :dlss_model).freeze
+  KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure renderer width height bloom_strength exposure fog_density fog_start environment sun rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_skin_mean_free_path rt_skin_anisotropy rt_skin_steps rt_texture_filter rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_omm_level rt_ser rt_nrc rt_nrc_bounds rt_nrc_threshold rt_nrc_iterations rt_nrc_learning_rate rt_sharc rt_sharc_scale rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_focus_distance rt_lens_radius rt_motion_blur rt_shutter_fraction rt_advanced_glass rt_glass_dispersion rt_advanced_volume rt_volume_height_falloff rt_volume_noise rt_volume_anisotropy rt_volume_bounces rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise rt_bounces dlss_quality dlss_model frame_multiplier half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug ao_samples ssr_steps normal_strength preserve_aspect rt_accumulation rt_exposure rt_auto_exposure rt_auto_exposure_speed rt_color_grading rt_saturation rt_contrast rt_temperature rt_sky rt_time_of_day rt_sun_azimuth rt_latitude rt_sun_intensity rt_sky_haze rt_sun_size rt_hdr rt_hdr_paper_white rt_hdr_peak rt_mega_geometry_error fluid fluid_cell_size]
+  BOOLEAN_KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_ser rt_nrc rt_sharc rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_motion_blur rt_advanced_glass rt_advanced_volume rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug preserve_aspect rt_accumulation rt_auto_exposure rt_color_grading rt_sky rt_hdr fluid].freeze
+  RASTER=%i[ssao gtao ssr bloom taa fog dynamic_probe auto_exposure half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight ao_debug motion_debug cascade_debug ao_samples ssr_steps bloom_strength exposure fog_density fog_start environment sun normal_strength fluid fluid_cell_size].to_h { |k| [k,k] }.freeze
+  RT=KEYS.select { |k| k.to_s.start_with?('rt_') }.to_h { |k| [k.to_s.delete_prefix('rt_').to_sym,k] }.merge(%i[bloom bloom_strength fog fog_density fog_start wind fluid fluid_cell_size dlss_quality dlss_model frame_multiplier].to_h { |k| [k,k] }).merge(dlss: :dlss_quality, frame_generation: :frame_multiplier, texture_filtering: :rt_texture_filter, transformer_model: :dlss_model).freeze
   def initialize; @changes={}; @profiles={raster:{},rt:{}}; @renderer=:raster; @profile_dirty=false; end
   KEYS.each { |key| define_method("#{key}=") { |value| validate_bool(key,value); @changes[key]=value; if key==:renderer; @renderer=value; @profile_dirty=true; end } }
   def use_rt=(value); raise 'use_rt must be true or false' unless value==true || value==false; self.renderer=value ? :rt : :raster; end
@@ -186,8 +186,27 @@ class StudioNav
     end
   end
 end
+# Fluids (NVIDIA Flow smoke and fire, D3D12): named sphere emitters in metres; shown while
+# graphics.raster.fluid / graphics.rt.fluid is true. Up to 32 emitters.
+#   fluid.emitter('torch', position: [0,1,0], radius: 0.15, velocity: [0,2,0], temperature: 0.5, fuel: 0.8, smoke: 0, rate: 2)
+#   fluid.emitter('torch', ..., enabled: false)   fluid.remove('torch')   fluid.clear (drops all smoke and fire)
+class StudioFluid
+  def initialize(commands);@commands=commands;@emitters={};end
+  def emitters;@emitters.keys;end
+  def emitter(name,position:,radius:0.15,velocity:[0,2,0],temperature:0.5,fuel:0.8,smoke:0,rate:2,enabled:true)
+    name=fluid_name(name);[position,velocity].each { |v| raise 'Fluid position/velocity must be [x, y, z]' unless v.is_a?(Array)&&v.size==3&&v.all? { |c| c.is_a?(Numeric)&&c.finite?&&c.abs<=1_000_000 } }
+    raise 'Fluid velocity components must be within 1000 m/s' unless velocity.all? { |c| c.abs<=1000 }
+    raise 'Fluid emitter radius 0.01..10, temperature/fuel/smoke 0..10, rate 0..100' unless [[radius,0.01,10],[temperature,0,10],[fuel,0,10],[smoke,0,10],[rate,0,100]].all? { |v,lo,hi| v.is_a?(Numeric)&&v.finite?&&v.between?(lo,hi) }
+    raise 'enabled must be true or false' unless enabled==true||enabled==false
+    raise 'At most 32 fluid emitters' if !@emitters.key?(name)&&@emitters.size>=32
+    @emitters[name]=true;@commands<<['FLUID_EMITTER',name,*position,*velocity,radius,temperature,fuel,smoke,rate,enabled ? 1 : 0];self
+  end
+  def remove(name);name=fluid_name(name);@emitters.delete(name);@commands<<['FLUID_REMOVE',name];self;end
+  def clear;@commands<<['FLUID_CLEAR'];self;end
+  def fluid_name(name);text=name.to_s;raise 'Fluid emitter name must be 1..64 characters without spaces or tabs' unless text.size.between?(1,64)&&!text.match?(/[\t\r\n ]/);text;end
+end
 class StudioPhysics
-  attr_reader :commands,:nav
+  attr_reader :commands,:nav,:fluid
   def capsule(id,radius:0.35,height:1.8,step:0.3,slope:50)
     @entities.fetch(id);raise "Invalid capsule settings" unless [radius,height,step,slope].all? { |v| v.is_a?(Numeric)&&v.finite? }&&radius.between?(0.05,10)&&height.between?(radius*2,30)&&step.between?(0,1)&&slope.between?(1,80)
     @commands<<["COLLIDER",id,radius,height,step,slope]
@@ -196,7 +215,7 @@ class StudioPhysics
   def dynamic?(id);@bodies[id]==:dynamic;end
   def grounded?(id);@grounded.fetch(id,false);end
   def grounds(fields);@grounded={};fields.each_slice(2) { |id,value| @grounded[Integer(id)]=value=="1" };end
-  def initialize(entities);@bodies={};@casts={};@next_cast=0;@grounded={}; @entities=entities; @commands=[];@nav=StudioNav.new(entities,@commands); end
+  def initialize(entities);@bodies={};@casts={};@next_cast=0;@grounded={}; @entities=entities; @commands=[];@nav=StudioNav.new(entities,@commands);@fluid=StudioFluid.new(@commands); end
   def cast(origin,direction,distance:100,radius:0,ignore:0)
     vector(origin);vector(direction);raise 'Invalid cast range / radius' unless [distance,radius].all? { |v| v.is_a?(Numeric)&&v.finite? }&&distance.between?(0.001,10000)&&radius.between?(0,2);raise 'Physics cast limit is 128 pending queries' if @casts.size>=128
     hit=StudioPhysicsHit.new;length=Math.sqrt(direction.sum { |v| v*v });if length<1e-6;hit.resolve(0,distance,origin,[0,0,0]);return hit;end
@@ -447,6 +466,7 @@ class StudioBehaviour
   attr_reader :entity, :graphics, :physics, :input, :camera, :scene, :debug, :state, :audio, :ui, :animation, :skeletal, :gameplay, :net, :sequencer
   def initialize(entity,graphics=nil,physics=nil,input=nil,camera=nil,scene=nil,debug=nil,state=nil,audio=nil,ui=nil,animation=nil,skeletal=nil,gameplay=nil,net=nil,sequencer=nil); @net=net;@sequencer=sequencer;@gameplay=gameplay;@entity=entity; @graphics=graphics; @physics=physics;@input=input;@camera=camera;@scene=scene;@debug=debug;@state=state;@audio=audio;@ui=ui;@animation=animation;@skeletal=skeletal; end
   def nav;physics&.nav;end
+  def fluid;physics&.fluid;end
   def character(speed: 4,jump: 5,radius:0.35,height:1.8,step:0.3,slope:50);physics.body(entity.id,type: :dynamic,mass:80,friction:0,restitution:0) if entity;physics.capsule(entity.id,radius:radius,height:height,step:step,slope:slope) if entity;raise 'Character script needs an entity' unless entity;StudioCharacter.new(entity.id,physics,input,speed: speed,jump: jump);end
   def configure_graphics; end
   def start; end

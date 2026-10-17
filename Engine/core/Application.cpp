@@ -4,6 +4,7 @@
 #include "Engine/renderer/D3D12/D3D12Dlss.h"
 #include <numeric>
 #include "Engine/physics/PhysicsWorld.h"
+#include "Engine/fluid/FluidSimulation.h"
 #include "Engine/gameplay/GameUiRenderer.h"
 #include "Engine/authoring/AuthoredScene.h"
 #include "Engine/authoring/Hierarchy.h"
@@ -215,6 +216,8 @@ namespace e999
         std::unique_ptr<D3D12Pipeline> pipeline;
         mark("display resources");
         std::unique_ptr<D3D12RtRenderer> rtRenderer;
+        // NVIDIA Flow smoke/fire for script emitters (Run only); created on the first emitter.
+        std::unique_ptr<FluidSimulation> fluid;bool fluidFailed=false;
         bool rtMode=false,previewRtFailed=false,runRtFailed=false;std::uint64_t previewFailedControl=0,previewFailedScene=0;
         // Drain before scene/pipeline resources are destroyed, including on exceptions.
         struct GpuDrain
@@ -456,6 +459,24 @@ namespace e999
             scene.ObjectAt(redId).transform.rotation.y = angle;
             scene.ObjectAt(greenId).transform.rotation.y = -angle * 0.7f;
             scene.ObjectAt(blueId).transform.rotation.y = angle * 1.3f;
+            {
+                // Fluids: Run only, while the active profile enables them; emitters come from scripts.
+                const bool wantFluid=host.authoring&&!host.previewOnly&&control.fluid&&!fluidFailed&&(fluid||!host.authoring->fluidEmitters.empty());
+                if(!wantFluid&&fluid){commandContext.WaitForGpu();if(pipeline)pipeline->SetFluidPass({});if(rtRenderer)rtRenderer->SetFluidPass({});fluid.reset();}
+                if(wantFluid&&!fluid){
+                    try{std::string reason;if(!FluidSimulation::Available(&reason))throw std::runtime_error(reason);fluid=std::make_unique<FluidSimulation>(device.GetDevice(),commandContext.Queue());}
+                    catch(const std::exception& error){fluidFailed=true;status.message=std::string("NVIDIA Flow fluids unavailable and disabled: ")+error.what();}
+                }
+                if(fluid){
+                    fluid->SetEmitters(host.authoring->fluidEmitters);fluid->SetCellSize(std::clamp(control.fluidCellSize,FluidSimulation::MinCellSize,FluidSimulation::MaxCellSize));
+                    if(host.authoring->fluidReset){fluid->Reset();host.authoring->fluidReset=false;}
+                    const float aspect=static_cast<float>(renderWidth)/static_cast<float>(renderHeight);
+                    fluid->SetFrame(camera.GetView(),camera.GetProjection(aspect),deltaTime);
+                    FluidPass pass=[simulation=fluid.get()](ID3D12GraphicsCommandList* list,const FluidPassTarget& target){simulation->Record(list,target);};
+                    if(pipeline)pipeline->SetFluidPass(rtMode?FluidPass{}:pass);if(rtRenderer)rtRenderer->SetFluidPass(rtMode?pass:FluidPass{});
+                }
+                status.fluidEmitters=fluid?fluid->EmitterCount():0;status.fluidBlocks=fluid?fluid->ActiveBlocks():0;
+            }
             const Scene& activeScene=host.authoring?authored:featureMode?features:galleryMode?gallery:scene;
             if (featureMode) features.LightAt(0).position.x=-3+std::sin(angle)*2;
             probeTimer+=deltaTime;
@@ -476,6 +497,7 @@ namespace e999
                 display.Rtv(),
                 clearColor, *pipeline, activeScene, viewProjection, camera.GetPosition(), true,&display,swapChain.GetCurrentBackBuffer()
             );
+            if(fluid)fluid->Submitted();
             if(device.Dlss()&&rtMode)device.Dlss()->Present(false);swapChain.Present();if(device.Dlss()&&rtMode)device.Dlss()->Present(true);
             if(!rtMode){status.rtNtcTextures=0;status.rtNtcFrames=0;status.rtHairReconstructionActive=false;status.rtHairResolveDispatches=0;status.rtNativeHairSegments=0;status.rtOmmActive=false;status.rtOpacityMicromaps=0;status.rtSerDispatches=0;status.rtNrcFrames=0;status.rtGiMotionSpatialDispatches=0;status.rtSharcActive=false;status.rtSharcDispatches=status.rtSharcResets=0;status.rtNrdDispatches=status.rtPtDispatches=status.rtRegirDispatches=0;status.rtMegaClusters=0;status.dlssInputWidth=status.dlssInputHeight=status.dlssActiveQuality=0;}if(rtMode&&rtRenderer){status.rtNtcTextures=rtRenderer->NtcTextures();status.rtNtcFrames=rtRenderer->NtcFrames();status.rtHairReconstructionActive=rtRenderer->HairReconstructionActive();status.rtHairResolveDispatches=status.rtHairReconstructionActive?rtRenderer->HairResolveDispatches():0;status.rtNativeHairSegments=rtRenderer->NativeHairSegments();status.rtOmmActive=rtRenderer->OmmEnabled()&&rtRenderer->GetDispatchCount()>0;status.rtOpacityMicromaps=rtRenderer->OpacityMicromaps();status.rtSerDispatches=rtRenderer->SerDispatches();status.rtNrcFrames=rtRenderer->NrcFrames();status.rtGiMotionSpatialDispatches=rtRenderer->GiMotionSpatialDispatchCount();status.rtSharcActive=rtRenderer->SharcEnabled()&&control.rtGi&&control.rtBounces>1;status.rtSharcDispatches=rtRenderer->SharcDispatchCount();status.rtSharcResets=rtRenderer->SharcResetCount();status.rtNrdDispatches=rtRenderer->NrdDispatchCount();status.rtPtDispatches=rtRenderer->ReStirPtDispatchCount();status.rtRegirDispatches=rtRenderer->ReGirDispatchCount();status.rtMegaClusters=rtRenderer->MegaGeometryClusters();status.dlssInputWidth=rtRenderer->InputWidth();status.dlssInputHeight=rtRenderer->InputHeight();status.dlssActiveQuality=rtRenderer->DlssQuality();}if(device.Dlss()){auto* dlss=device.Dlss();status.dlssSupported=dlss->SuperResolutionSupported();status.frameGenerationSupported=dlss->GenerationSupported();status.dlssMaxMultiplier=dlss->MaxMultiplier();status.dlssActiveMultiplier=dlss->ActiveMultiplier();status.dlssPresentedFrames=dlss->PresentedFrames();status.dlssMessage=dlss->Message();}
             if(host.authoring&&!host.previewOnly){control.audioListener={eye.x,eye.y,eye.z};control.audioRight={facing.z/horizontal,0,-facing.x/horizontal};audio.Update(host.authoring->assetRoot,control.audioCommands,control.audioListener,control.audioRight,control.paused,&control.audioFinished,&control.audioMeters);status.audioVoices=audio.Voices();status.gameUiNodes=gameUi.Count();}

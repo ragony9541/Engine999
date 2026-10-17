@@ -2,6 +2,7 @@
 #include <array>
 #include "Engine/assets/Skeleton.h"
 #include "Engine/world/Particles.h"
+#include "Engine/world/Fluids.h"
 #include <vector>
 #include <string>
 #include <cstdint>
@@ -47,6 +48,8 @@ struct AuthoringSession {
  // Particles: scripts declare systems and emit/clear; physics publishes clouds for rendering.
  std::map<std::string,ParticleSystemSettings> particleSystems;std::vector<ParticleEmit> particleEmits;std::vector<std::string> particleClears;
  std::map<std::string,std::shared_ptr<ParticleCloud>> particles;
+ // Fluids (NVIDIA Flow): emitters by name from fluid.emitter; fluid.clear sets fluidReset.
+ std::map<std::string,FluidEmitterSettings> fluidEmitters;bool fluidReset=false;
  std::uint64_t structure=1,revision=1,selected=0;
  std::uint64_t assets=1,nextId=1;
  bool playing=false,gallery=false,defaultLights=true;

@@ -32,6 +32,8 @@ struct EngineControls {
  bool fog=true, halfFog=true, sunScattering=false, localScattering=false;
  bool dynamicProbe=false, hdri=true, autoExposure=false, filmic=true;
  bool decals=true, transparency=true, lod=true, culling=true;
+ // NVIDIA Flow fluids (graphics.raster.fluid / graphics.rt.fluid): composite on/off and cell size in metres.
+ bool fluid=true;float fluidCellSize=.01f;
  bool wind=true, transmission=true, normalMaps=true, localShadows=true, pointLight=true, flashlight=true;
  bool gpuProfiling=false, aoDebug=false, motionDebug=false, cascadeDebug=false;
  unsigned aoSamples=16, ssrSteps=48;
@@ -59,7 +61,7 @@ struct EngineStatus {
  RendererMode renderer=RendererMode::Raster;
  std::uint64_t frames=0, appliedRevision=0;
  double simulationSeconds=0;
- unsigned audioVoices=0,gameUiNodes=0;bool physicsGpu=false;unsigned physicsActors=0;
+ unsigned audioVoices=0,gameUiNodes=0;bool physicsGpu=false;unsigned physicsActors=0;unsigned fluidEmitters=0,fluidBlocks=0;
  bool rasterBloomEnabled=true,rasterAoEnabled=false,rasterAutoExposure=false;
  float rasterBloomStrength=0;
  unsigned width=0,height=0,renderWidth=0,renderHeight=0;
