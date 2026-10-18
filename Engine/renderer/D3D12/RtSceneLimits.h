@@ -46,6 +46,9 @@
 #define RT_NTC_WEIGHT_SLOT 16384
 #define RT_NTC_CONSTANT_SLOT 32768
 #define RT_NTC_HEAP_START (RT_SRV_COUNT + RT_UAV_COUNT + 1)
+// NVIDIA Flow fluid volume (root parameter 28: t0 volume, t1 bounds/fire light, space8).
+#define RT_FLUID_HEAP_START (RT_NTC_HEAP_START + 3 * RT_NTC_TEXTURES)
+#define RT_HEAP_COUNT (RT_FLUID_HEAP_START + 2)
 
 // ReGIR grid: 16^3 camera-centred cells. RTXDI's default of 512 lights per cell
 // decorrelates neighbouring pixels; 8 made every pixel of a 4 m cell share the

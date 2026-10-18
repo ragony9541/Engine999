@@ -29,6 +29,15 @@ foreach(e999_flow_project nvflow/NvFlow nvflowext/NvFlowExt)
         VERBATIM)
     list(APPEND e999_flow_stamps "${e999_stamp}")
 endforeach()
+# Engine999's own Flow passes (RT fluid volume), compiled the same way.
+file(GLOB e999_fluid_shader_inputs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Engine/fluid/shaders/*")
+add_custom_command(OUTPUT "${E999_FLOW_GENERATED}/e999fluid.stamp"
+    COMMAND FlowShaderGen "${E999_DXCOMPILER}" "${E999_FLOW_ROOT}" "${CMAKE_CURRENT_SOURCE_DIR}/Engine/fluid/E999Fluid.nfproj" "${E999_FLOW_GENERATED}/e999fluid"
+    COMMAND ${CMAKE_COMMAND} -E touch "${E999_FLOW_GENERATED}/e999fluid.stamp"
+    DEPENDS FlowShaderGen "${CMAKE_CURRENT_SOURCE_DIR}/Engine/fluid/E999Fluid.nfproj" ${e999_fluid_shader_inputs} ${e999_flow_shader_inputs}
+    COMMENT "FlowShaderGen e999fluid"
+    VERBATIM)
+list(APPEND e999_flow_stamps "${E999_FLOW_GENERATED}/e999fluid.stamp")
 add_custom_target(FlowShaders DEPENDS ${e999_flow_stamps})
 
 # nvflow.dll (simulation core) and nvflowext.dll (emitters, rendering ops, device backend), as
@@ -62,7 +71,9 @@ set_source_files_properties(${e999_flow_d3d12} PROPERTIES COMPILE_OPTIONS "/W3")
 # Engine side: FluidSimulation loads the DLLs at run time (NvFlowLoader), so EngineRuntime only
 # needs the headers; the DLLs are built before anything that links EngineRuntime.
 target_sources(EngineRuntime PRIVATE Engine/fluid/FluidSimulation.h Engine/fluid/FluidSimulation.cpp)
-target_include_directories(EngineRuntime SYSTEM PRIVATE "${E999_FLOW_ROOT}/include/nvflow" "${E999_FLOW_ROOT}/include/nvflowext")
+target_include_directories(EngineRuntime SYSTEM PRIVATE "${E999_FLOW_ROOT}/include/nvflow" "${E999_FLOW_ROOT}/include/nvflowext"
+    "${E999_FLOW_ROOT}/include/nvflow/shaders" "${E999_FLOW_ROOT}/shared" "${E999_FLOW_GENERATED}/e999fluid" "${CMAKE_CURRENT_SOURCE_DIR}/Engine/fluid")
+add_dependencies(EngineRuntime FlowShaders)
 add_dependencies(EngineRuntime nvflow nvflowext)
 set(E999_FLOW_INCLUDE_DIRS "${E999_FLOW_ROOT}/include/nvflow" "${E999_FLOW_ROOT}/include/nvflowext" "${E999_FLOW_ROOT}/shared" "${CMAKE_CURRENT_SOURCE_DIR}/Engine/fluid/flow")
 

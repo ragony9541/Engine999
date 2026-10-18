@@ -205,7 +205,9 @@ add_library(EngineRuntime STATIC
 )
 
 add_executable(Engine Engine/core/Engine.cpp)
-target_link_libraries(EngineRuntime PUBLIC xaudio2 user32 gdi32 d3d12 dxgi d3dcompiler windowscodecs ole32 dbghelp)
+target_link_libraries(EngineRuntime PUBLIC xaudio2 user32 gdi32 d3d12 dxgi d3dcompiler windowscodecs ole32 dbghelp dxguid)
+# Experimental RTX Neural Shading model loader (RTXNS FP16 Disney network) for the RT renderer.
+target_sources(EngineRuntime PRIVATE Engine/assets/NeuralBrdfAsset.h Engine/assets/NeuralBrdfAsset.cpp)
 target_link_libraries(EngineRuntime PRIVATE DirectXTex d3d11)
 # Attribute-aware cluster hierarchy baking and deterministic screen-error cuts (RT cluster LOD, C-8).
 set(E999_MESHOPT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/meshoptimizer-1.1/source/meshoptimizer-1.1")
@@ -343,7 +345,7 @@ if(E999_DXC)
     # SDK shader headers live in version/commit-named out/deps folders; a new
     # SDK changes the include paths, so Ninja's command tracking rebuilds.
     file(GLOB_RECURSE E999_DXR_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/*.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/*.hlsli")
-    list(APPEND E999_DXR_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Engine/renderer/D3D12/RtSceneLimits.h")
+    list(APPEND E999_DXR_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Engine/renderer/D3D12/RtSceneLimits.h" "${CMAKE_CURRENT_SOURCE_DIR}/Engine/fluid/shaders/FluidFire.hlsli")
     set_property(GLOBAL APPEND PROPERTY JOB_POOLS dxr=12)
     # Arguments are the DXC command line; -Fo names the file placed in bin/Shaders.
     function(e999_dxr_shader)
@@ -382,6 +384,31 @@ if(E999_DXC)
     e999_dxr_shader(-I "${E999_NTC_HEADERS}" -I "${E999_RTXDI_INCLUDE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/NRD-4.17.3/Shaders" -D E999_NTC_SHADER=1 -nologo -T cs_6_5 -E Main -O3 "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/PureRt.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/PureRtNtc.cso")
     # Clear coat / sheen base path (C-4); its PSO is created when a prepared scene has such materials.
     e999_dxr_shader(-I "${E999_NTC_HEADERS}" -I "${E999_RTXDI_INCLUDE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/NRD-4.17.3/Shaders" -D E999_LOBES_SHADER=1 -nologo -T cs_6_5 -E Main -O3 "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/PureRt.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/PureRtLobes.cso")
+    # Experimental RTX Neural Shading variant (RtNeural.hlsli): preview DXC 1.10 / SM 6.10 linear
+    # algebra, run on the Agility 1.721.3-preview runtime copied to bin/D3D12Preview. Built only when
+    # Tools/FetchNeuralToolchain.ps1 and Tools/FetchRTXNS.ps1 provided the pinned toolchain and model.
+    set(E999_NEURAL_DXC "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/DXC-1.10.2605.24/sdk/bin/x64/dxc.exe")
+    set(E999_AGILITY_PREVIEW "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/Agility-1.721.3-preview/sdk/build/native/bin/x64")
+    set(E999_NEURAL_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/RTXNS-1.5.0/assets/data/disney.ns.bin")
+    if(EXISTS "${E999_NEURAL_DXC}" AND EXISTS "${E999_AGILITY_PREVIEW}/D3D12Core.dll" AND EXISTS "${E999_NEURAL_MODEL}")
+        set(e999_neural_output "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Shaders/PureRtNeural.cso")
+        add_custom_command(OUTPUT "${e999_neural_output}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Shaders"
+            COMMAND "${E999_NEURAL_DXC}" -I "${E999_NTC_HEADERS}" -I "${E999_RTXDI_INCLUDE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/NRD-4.17.3/Shaders"
+                -I "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/DXC-1.10.2605.24/sdk/inc/hlsl" -D E999_NEURAL_SHADER=1 -nologo -T cs_6_10 -E Main -O3 -enable-16bit-types
+                "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/PureRt.hlsl" -Fo "${e999_neural_output}"
+            DEPENDS ${E999_DXR_SOURCES}
+            COMMENT "DXC (preview) PureRtNeural.cso"
+            JOB_POOL dxr
+            VERBATIM)
+        set_property(GLOBAL APPEND PROPERTY E999_DXR_OUTPUTS "${e999_neural_output}")
+        add_custom_target(NeuralShadingRuntime ALL
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/D3D12Preview" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Assets/Neural"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${E999_AGILITY_PREVIEW}/D3D12Core.dll" "${E999_AGILITY_PREVIEW}/d3d12SDKLayers.dll" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/D3D12Preview"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${E999_NEURAL_MODEL}" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Assets/Neural/disney.ns.bin"
+            VERBATIM)
+        add_dependencies(DxrShaders NeuralShadingRuntime)
+    endif()
     add_dependencies(Engine DxrShaders)
 else()
     message(WARNING "DXC unavailable: DXR shader is not built; raster remains available")
@@ -1401,9 +1428,16 @@ target_link_libraries(RtDecalTests PRIVATE EngineRuntime d3dcompiler)
 add_dependencies(RtDecalTests DxrShaders)
 add_test(NAME RtDecalTests COMMAND RtDecalTests)
 set_tests_properties(RtDecalTests PROPERTIES TIMEOUT 3600 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+if(TARGET NeuralShadingRuntime)
+    add_executable(RtNeuralShadingTests Tests/RtNeuralShadingTests.cpp)
+    target_link_libraries(RtNeuralShadingTests PRIVATE EngineRuntime d3dcompiler)
+    add_dependencies(RtNeuralShadingTests DxrShaders CubeShader)
+    add_test(NAME RtNeuralShadingTests COMMAND RtNeuralShadingTests)
+    set_tests_properties(RtNeuralShadingTests PROPERTIES TIMEOUT 900 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+endif()
 add_executable(RasterMaterialMapsTests Tests/RasterMaterialMapsTests.cpp)
 target_link_libraries(RasterMaterialMapsTests PRIVATE EngineRuntime d3dcompiler)
-add_dependencies(RasterMaterialMapsTests CubeShader)
+add_dependencies(RasterMaterialMapsTests CubeShader DxrShaders)
 add_test(NAME RasterMaterialMapsTests COMMAND RasterMaterialMapsTests)
 set_tests_properties(RasterMaterialMapsTests PROPERTIES TIMEOUT 600 LABELS gpu RUN_SERIAL TRUE)
 add_executable(RtMaterialLobesTests Tests/RtMaterialLobesTests.cpp)

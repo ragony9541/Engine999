@@ -39,6 +39,15 @@ public:
     ID3D12Resource* RadianceImage()const{return m_Radiance.Get();} // Diagnostic readback; caller must drain.
     // Volumetric fluids composite into the post input each frame while set (forces the tone pass).
     void SetFluidPass(FluidPass pass){m_FluidPass=std::move(pass);}
+    // Path-traced fluids: the prepass runs at the start of every Record (simulation + volume resample
+    // on this list); the volume (R16G16 3D, smoke/temperature) and its bounds/fire-light texture are
+    // read by camera, shadow and lighting rays. Null volume disables it.
+    void SetFluidPrepass(std::function<void(ID3D12GraphicsCommandList*)> prepass){m_FluidPrepass=std::move(prepass);}
+    void SetFluidVolume(ID3D12Resource* volume,ID3D12Resource* bounds,float cellMetres,float emission=1);
+    // Experimental RTX Neural Shading (learned Disney BRDF for local lights; preview runtime device only).
+    void SetNeuralShading(D3D12CommandContext& context,bool enabled);
+    bool NeuralShadingEnabled()const{return bool(m_NeuralState);}
+    std::uint64_t NeuralDispatchCount()const{return m_NeuralDispatches;}
     ID3D12Resource* MotionImage()const{return m_Motion.Get();} // Diagnostic readback; caller must drain.
     ID3D12Resource* ResolvedImage()const{return m_Upscaled.Get();} // Diagnostic readback; caller must drain.
     ID3D12Resource* OutputImage()const{return m_Output.Get();} // RGBA8 tone-mapped output (UAV state); caller must drain.
@@ -168,7 +177,9 @@ private:
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,6> m_BloomLevels;bool m_Bloom=false;float m_BloomStrength=.09f;
     bool m_Fog=false;float m_FogDensity=.0008f,m_FogStart=6.f;
     Microsoft::WRL::ComPtr<ID3D12Resource> m_Radiance,m_Depth,m_Motion,m_Upscaled,m_NormalId,m_Filtered;
-    FluidPass m_FluidPass;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> m_NeuralState;Microsoft::WRL::ComPtr<ID3D12Resource> m_NeuralWeights;std::uint64_t m_NeuralDispatches=0;
+    FluidPass m_FluidPass;std::function<void(ID3D12GraphicsCommandList*)> m_FluidPrepass;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_FluidVolume,m_FluidBounds;float m_FluidCellSize=.01f,m_FluidEmission=1;bool m_FluidDescriptors=false;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> m_HairResolveState;
     bool m_HairReconstruction=false;UINT64 m_HairResolveDispatches=0;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,4> m_RrGuides;bool m_RrRead=false,m_Reconstruction=false;

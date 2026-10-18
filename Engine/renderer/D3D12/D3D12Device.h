@@ -13,6 +13,7 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 #include <memory>
+#include <string>
 
 namespace e999
 {
@@ -21,6 +22,12 @@ namespace e999
     {
     public:
         explicit D3D12Device(bool enableDlss=false);~D3D12Device();
+        // Experimental RTX Neural Shading: the device comes from the bundled DirectX Agility 1.721.3-preview
+        // runtime (bin/D3D12Preview) with experimental shader models (Windows Developer Mode required).
+        // DLSS is not used on such a device. Falls back to the normal runtime; NeuralMessage says why.
+        D3D12Device(bool enableDlss,bool neuralPreview,bool debugLayer=false);
+        bool NeuralPreview()const{return m_NeuralPreview;}
+        const std::string& NeuralMessage()const{return m_NeuralMessage;}
         D3D12Dlss* Dlss()const{return m_Dlss.get();}
         D3D12_RAYTRACING_TIER GetRaytracingTier() const { return m_RaytracingTier; }
         bool SupportsRaytracing() const { return m_RaytracingTier != D3D12_RAYTRACING_TIER_NOT_SUPPORTED; }
@@ -44,7 +51,8 @@ namespace e999
         }
 
     private:
-        std::unique_ptr<D3D12Dlss> m_Dlss;
+        std::unique_ptr<D3D12Dlss> m_Dlss;bool m_NeuralPreview=false;std::string m_NeuralMessage;
+        bool CreatePreviewDevice(bool debugLayer);void FinishDevice(const DXGI_ADAPTER_DESC1& description);
         D3D12_RAYTRACING_TIER m_RaytracingTier = D3D12_RAYTRACING_TIER_NOT_SUPPORTED;
         Microsoft::WRL::ComPtr<IDXGIFactory6> m_Factory;
         Microsoft::WRL::ComPtr<IDXGIAdapter1> m_Adapter;

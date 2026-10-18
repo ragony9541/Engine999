@@ -1,4 +1,5 @@
 #include "D3D12RtRenderer.h"
+#include "Engine/assets/NeuralBrdfAsset.h"
 #include "RtSceneLimits.h"
 #include "Engine/core/Parallel.h"
 #include "D3D12Dlss.h"
@@ -57,8 +58,8 @@ struct LightGpu { XMFLOAT4 positionRange,colorIntensity,directionInner,options; 
 // strength, fade, texture slots, and the box's world U/V axes for normal mapping. 128 bytes.
 struct DecalGpu { XMFLOAT4 rows[3]; XMFLOAT4 color,material; XMUINT4 textures; XMFLOAT4 axisU,axisV; };
 static_assert(sizeof(DecalGpu)==128);
-struct FrameGpu { XMFLOAT4X4 inverse; XMFLOAT4 eye,parameters; XMFLOAT4 counts;XMFLOAT4X4 current,previous;XMFLOAT4 jitter,previousEye,pathOptions,lightingOptions,diOptions; XMFLOAT4 giOptions,postOptions,fogOptions,cameraForward,nrdOptions,regirOptions,ptOptions,lensOptions,motionOptions,volumeOptions,glassOptions,sharcOptions,skinOptions,exposureOptions,gradeOptions,sunDirection,sunIrradiance,skyOptions,hdrOptions; };
-static_assert(sizeof(ObjectGpu)==368 && sizeof(LightGpu)==64 && sizeof(FrameGpu)==624);
+struct FrameGpu { XMFLOAT4X4 inverse; XMFLOAT4 eye,parameters; XMFLOAT4 counts;XMFLOAT4X4 current,previous;XMFLOAT4 jitter,previousEye,pathOptions,lightingOptions,diOptions; XMFLOAT4 giOptions,postOptions,fogOptions,cameraForward,nrdOptions,regirOptions,ptOptions,lensOptions,motionOptions,volumeOptions,glassOptions,sharcOptions,skinOptions,exposureOptions,gradeOptions,sunDirection,sunIrradiance,skyOptions,hdrOptions,fluidOptions; };
+static_assert(sizeof(ObjectGpu)==368 && sizeof(LightGpu)==64 && sizeof(FrameGpu)==640);
 }
 D3D12RtRenderer::D3D12RtRenderer(const D3D12Device& device,bool omm,UINT ommLevel):m_Device(device.GetDevice()),m_Dlss(device.Dlss()),m_Omm(omm),m_OmmLevel(ommLevel) {
     if(ommLevel>8)throw std::invalid_argument("OMM subdivision level must be 0..8");
@@ -68,9 +69,9 @@ D3D12RtRenderer::D3D12RtRenderer(const D3D12Device& device,bool omm,UINT ommLeve
         throw std::runtime_error("Standalone RT requires DXR1.1 and SM6.5.");
     wchar_t executable[32768]{}; if(!GetModuleFileNameW(nullptr,executable,32768)) throw std::runtime_error("RT executable path unavailable.");
     ComPtr<ID3DBlob> shader; Check(D3DReadFileToBlob((std::filesystem::path(executable).parent_path()/L"Shaders"/L"PureRt.cso").c_str(),&shader),"Standalone RT shader unavailable.");
-    D3D12_DESCRIPTOR_RANGE ranges[3]{};
+    D3D12_DESCRIPTOR_RANGE ranges[4]{};
     ranges[0]={D3D12_DESCRIPTOR_RANGE_TYPE_SRV,RT_SRV_COUNT,2,0,0}; ranges[1]={D3D12_DESCRIPTOR_RANGE_TYPE_UAV,RT_UAV_COUNT,0,0,0};
-    D3D12_ROOT_PARAMETER parameters[28]{};
+    D3D12_ROOT_PARAMETER parameters[30]{};
     parameters[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV; parameters[0].Descriptor.ShaderRegister=0;
     parameters[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV; parameters[1].Descriptor.ShaderRegister=1;
     for(UINT i=2;i<4;++i) { parameters[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; parameters[i].DescriptorTable={1,&ranges[i-2]}; }
@@ -93,7 +94,11 @@ D3D12RtRenderer::D3D12RtRenderer(const D3D12Device& device,bool omm,UINT ommLeve
     parameters[26].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;parameters[26].Descriptor.RegisterSpace=5;
     // 27: projected decals (cbuffer Decals : b0, space7).
     parameters[27].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;parameters[27].Descriptor.RegisterSpace=7;
-    D3D12_ROOT_SIGNATURE_DESC root{28,parameters,1,&sampler,D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    // 28: NVIDIA Flow fluid volume (Texture3D t0 + bounds/fire light Texture2D t1, space8).
+    ranges[3]={D3D12_DESCRIPTOR_RANGE_TYPE_SRV,2,0,8,0};parameters[28].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;parameters[28].DescriptorTable={1,&ranges[3]};
+    // 29: experimental RTX Neural Shading weights (ByteAddressBuffer t0, space9), PureRtNeural only.
+    parameters[29].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;parameters[29].Descriptor.RegisterSpace=9;
+    D3D12_ROOT_SIGNATURE_DESC root{30,parameters,1,&sampler,D3D12_ROOT_SIGNATURE_FLAG_NONE};
     ComPtr<ID3DBlob> serialized,errors; Check(D3D12SerializeRootSignature(&root,D3D_ROOT_SIGNATURE_VERSION_1,&serialized,&errors),"RT root serialization failed.");
     Check(m_Device->CreateRootSignature(0,serialized->GetBufferPointer(),serialized->GetBufferSize(),IID_PPV_ARGS(&m_Root)),"RT root creation failed.");
     m_RootBlob=serialized;
@@ -109,9 +114,9 @@ D3D12RtRenderer::D3D12RtRenderer(const D3D12Device& device,bool omm,UINT ommLeve
     {D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;desc.Width=16;desc.Height=desc.DepthOrArraySize=desc.MipLevels=desc.SampleDesc.Count=1;desc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
      Check(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,nullptr,IID_PPV_ARGS(&m_ExposureBuffer)),"Auto exposure state allocation failed");}
     ComPtr<ID3DBlob> giSpatial;Check(D3DReadFileToBlob((std::filesystem::path(executable).parent_path()/L"Shaders/PureRtGiSpatial.cso").c_str(),&giSpatial),"GI spatial shader missing");state.CS={giSpatial->GetBufferPointer(),giSpatial->GetBufferSize()};Check(m_Device->CreateComputePipelineState(&state,IID_PPV_ARGS(&m_GiSpatialState)),"GI spatial PSO failed");
-    D3D12_DESCRIPTOR_HEAP_DESC heap{}; heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; heap.NumDescriptors=(RT_NTC_HEAP_START+3*RT_NTC_TEXTURES); heap.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    D3D12_DESCRIPTOR_HEAP_DESC heap{}; heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; heap.NumDescriptors=RT_HEAP_COUNT; heap.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     Check(m_Device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&m_Heap)),"RT descriptor allocation failed.");
-    m_Stride=m_Device->GetDescriptorHandleIncrementSize(heap.Type);
+    m_Stride=m_Device->GetDescriptorHandleIncrementSize(heap.Type);SetFluidVolume(nullptr,nullptr,.01f);
     auto extension=m_Heap->GetCPUDescriptorHandleForHeapStart();extension.ptr+=(RT_SRV_COUNT+RT_UAV_COUNT)*SIZE_T(m_Stride);
     D3D12_UNORDERED_ACCESS_VIEW_DESC extensionView{};extensionView.ViewDimension=D3D12_UAV_DIMENSION_BUFFER;extensionView.Buffer.NumElements=1;extensionView.Buffer.StructureByteStride=256;m_Device->CreateUnorderedAccessView(nullptr,nullptr,&extensionView,extension);
     D3D12_QUERY_HEAP_DESC queries{}; queries.Count=4; queries.Type=D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
@@ -204,7 +209,7 @@ std::array<XMFLOAT4,4> D3D12RtRenderer::ProbeHistorySurface(D3D12CommandContext&
     D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;desc.Width=64;desc.Height=1;desc.DepthOrArraySize=desc.MipLevels=1;desc.SampleDesc.Count=1;desc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     ComPtr<ID3D12Resource> output;Check(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,nullptr,IID_PPV_ARGS(&output)),"History probe allocation failed");auto readback=Upload(m_Device.Get(),64,true);
     context.ExecuteCompute([&](ID3D12GraphicsCommandList* list){ID3D12DescriptorHeap* heaps[]={m_Heap.Get()};list->SetDescriptorHeaps(1,heaps);list->SetComputeRootSignature(m_Root.Get());list->SetPipelineState(state.Get());
-        list->SetComputeRootShaderResourceView(0,m_Acceleration.GetAddress());list->SetComputeRootShaderResourceView(10,m_Acceleration.PreviousAddress());list->SetComputeRootShaderResourceView(1,m_Objects[m_LastRecordedSlot]->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(9,m_MeshStrides->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(24,m_LightBuffers[m_LastRecordedSlot]->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(25,m_PreviousLightBuffers[m_LastRecordedSlot]->GetGPUVirtualAddress());list->SetComputeRootDescriptorTable(2,m_Heap->GetGPUDescriptorHandleForHeapStart());list->SetComputeRootConstantBufferView(4,m_Frames[m_LastRecordedSlot]->GetGPUVirtualAddress());list->SetComputeRootUnorderedAccessView(15,output->GetGPUVirtualAddress());const UINT slot=m_LastRecordedSlot;auto ntc=m_Heap->GetGPUDescriptorHandleForHeapStart();ntc.ptr+=RT_NTC_HEAP_START*UINT64(m_Stride);list->SetComputeRootDescriptorTable(23,ntc);auto uavs=m_Heap->GetGPUDescriptorHandleForHeapStart();uavs.ptr+=RT_SRV_COUNT*UINT64(m_Stride);list->SetComputeRootDescriptorTable(3,uavs);list->SetComputeRootUnorderedAccessView(26,m_ExposureBuffer->GetGPUVirtualAddress());list->SetComputeRootConstantBufferView(27,m_DecalBuffers[slot]->GetGPUVirtualAddress());list->Dispatch(1,1,1);
+        list->SetComputeRootShaderResourceView(0,m_Acceleration.GetAddress());list->SetComputeRootShaderResourceView(10,m_Acceleration.PreviousAddress());list->SetComputeRootShaderResourceView(1,m_Objects[m_LastRecordedSlot]->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(9,m_MeshStrides->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(24,m_LightBuffers[m_LastRecordedSlot]->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(25,m_PreviousLightBuffers[m_LastRecordedSlot]->GetGPUVirtualAddress());list->SetComputeRootDescriptorTable(2,m_Heap->GetGPUDescriptorHandleForHeapStart());list->SetComputeRootConstantBufferView(4,m_Frames[m_LastRecordedSlot]->GetGPUVirtualAddress());list->SetComputeRootUnorderedAccessView(15,output->GetGPUVirtualAddress());const UINT slot=m_LastRecordedSlot;auto ntc=m_Heap->GetGPUDescriptorHandleForHeapStart();ntc.ptr+=RT_NTC_HEAP_START*UINT64(m_Stride);list->SetComputeRootDescriptorTable(23,ntc);auto fluid=m_Heap->GetGPUDescriptorHandleForHeapStart();fluid.ptr+=RT_FLUID_HEAP_START*UINT64(m_Stride);list->SetComputeRootDescriptorTable(28,fluid);if(m_NeuralWeights)list->SetComputeRootShaderResourceView(29,m_NeuralWeights->GetGPUVirtualAddress());auto uavs=m_Heap->GetGPUDescriptorHandleForHeapStart();uavs.ptr+=RT_SRV_COUNT*UINT64(m_Stride);list->SetComputeRootDescriptorTable(3,uavs);list->SetComputeRootUnorderedAccessView(26,m_ExposureBuffer->GetGPUVirtualAddress());list->SetComputeRootConstantBufferView(27,m_DecalBuffers[slot]->GetGPUVirtualAddress());list->Dispatch(1,1,1);
         D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;b.Transition={output.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE};list->ResourceBarrier(1,&b);list->CopyBufferRegion(readback.Get(),0,output.Get(),0,64);
     });
     std::array<XMFLOAT4,4> result;void* data=nullptr;D3D12_RANGE read{0,64};Check(readback->Map(0,&read,&data),"History probe readback failed");std::memcpy(result.data(),data,64);D3D12_RANGE none{0,0};readback->Unmap(0,&none);return result;
@@ -254,10 +259,12 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
          UINT sheen=0;for(int c=0;c<3;++c)sheen|=UINT(std::lround(std::clamp((&material.sheenColor.x)[c],0.f,1.f)*255))<<(8*c);float bits;std::memcpy(&bits,&sheen,4);gpu.layerTiling={std::clamp(material.clearcoat,0.f,1.f),std::clamp(material.clearcoatRoughness,0.f,1.f),std::clamp(material.sheenRoughness,0.f,1.f),bits};}
         gpu.materialOptions={material.alphaMasked?1.f:0.f,material.alphaCutoff,material.normalStrength,float(m_Acceleration.Indices(meshIndex).count/3)};
         // Terrain objects bind their layers below; the baked macro map is for raster only.
-        std::array<std::shared_ptr<const Texture>,6> maps{};if(!material.terrain)maps={material.albedoTexture,material.normalTexture,material.roughnessTexture,material.metallicTexture,material.emissiveTexture,material.occlusionTexture};
+        // C-9: the height map (parallax occlusion mapping) is the seventh table slot.
+        const bool parallax=!material.terrain&&material.heightTexture&&material.heightScale>0;
+        std::array<std::shared_ptr<const Texture>,7> maps{};if(!material.terrain)maps={material.albedoTexture,material.normalTexture,material.roughnessTexture,material.metallicTexture,material.emissiveTexture,material.occlusionTexture,parallax?material.heightTexture:nullptr};
         // Shared textures get one table slot (and one NTC companion) no matter how many objects use them.
-        UINT slots[6]{RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE};
-        for(UINT map=0;map<6;++map)if(maps[map]){
+        UINT slots[7]{RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE};
+        for(UINT map=0;map<7;++map)if(maps[map]){
             auto [entry,added]=textureSlots.emplace(maps[map].get(),UINT(textureSlots.size()));slots[map]=entry->second;
             if(!added)continue;
             if(entry->second>=RT_SKY_TEXTURE)throw std::runtime_error("RT scene exceeds "+std::to_string(RT_MAX_TEXTURES)+" unique material textures.");
@@ -269,7 +276,7 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
                 ntcWeights.Buffer.NumElements=UINT(compressed->Weights()->GetDesc().Width/4);m_Device->CreateShaderResourceView(compressed->Weights(),&ntcWeights,descriptor(RT_NTC_HEAP_START+RT_NTC_TEXTURES+slot));m_Device->CreateShaderResourceView(compressed->Constants(),&ntcConstants,descriptor(RT_NTC_HEAP_START+2*RT_NTC_TEXTURES+slot));++m_NtcTextures;
             }
         }
-        gpu.textures={slots[0],slots[1],slots[2],slots[3]};UINT occlusionBits;const float occlusionStrength=std::clamp(material.occlusionStrength,0.f,1.f);std::memcpy(&occlusionBits,&occlusionStrength,4);gpu.textures2={slots[4],slots[5],occlusionBits,0};
+        gpu.textures={slots[0],slots[1],slots[2],slots[3]};UINT occlusionBits;const float occlusionStrength=std::clamp(material.occlusionStrength,0.f,1.f);std::memcpy(&occlusionBits,&occlusionStrength,4);gpu.textures2={slots[4],slots[5],occlusionBits,slots[6]};{UINT heightBits;const float heightScale=std::clamp(material.heightScale,0.f,.2f);std::memcpy(&heightBits,&heightScale,4);gpu.terrainNormals={heightBits,0,0,0};}if(parallax)gpu.uvMesh.w=float(UINT(gpu.uvMesh.w)|65536u);
         if(material.terrain){
             const auto tableSlot=[&](const std::shared_ptr<const Texture>& map)->UINT{if(!map)return RT_NO_TEXTURE;auto [entry,added]=textureSlots.emplace(map.get(),UINT(textureSlots.size()));if(added){if(entry->second>=RT_SKY_TEXTURE)throw std::runtime_error("RT scene exceeds "+std::to_string(RT_MAX_TEXTURES)+" unique material textures.");map->EnableComputeRead(context);texture.Format=map->GetViewFormat();texture.Texture2D.MipLevels=map->GetMipCount();m_Device->CreateShaderResourceView(map->GetResource(),&texture,descriptor(2*RT_MAX_MESHES+entry->second));}return entry->second;};
             // textures: splat, albedo 0..2; textures2: albedo 3, aspect bits, roughness unorm8 x4, layer count | normal mask<<4 | splat<<8.
@@ -395,6 +402,8 @@ void D3D12RtRenderer::SetAtmosphere(const AtmosphereSettings& settings){
 void D3D12RtRenderer::SetExposureEV(float ev) { if(!std::isfinite(ev)) throw std::invalid_argument("RT exposure must be finite."); m_ExposureEV=std::clamp(ev,-5.f,5.f); }
 void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* back,const Scene& scene,const XMFLOAT4X4& vp,const XMFLOAT3& eye,UINT slot) {
     if(&scene!=m_Source || !m_Output) throw std::runtime_error("RT scene/size has not been prepared.");
+    // Fluid simulation and its volume resample run first, on this list (Flow binds its own heaps).
+    if(m_FluidPrepass)m_FluidPrepass(list);
     m_LastRecordedSlot=slot;list->EndQuery(m_Queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,slot*2);
     // Cluster LOD cuts use the render height and the projection's vertical scale.
     {const float p11=std::sqrt(vp._12*vp._12+vp._22*vp._22+vp._32*vp._32);m_Acceleration.SetView(eye,.5f*float(m_InputHeight?m_InputHeight:m_Height)*p11);}
@@ -408,7 +417,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     for(size_t i=begin;i<end;++i){
         const auto& source=scene.GetObjects()[i];const auto matrix=source.transform.GetMatrix();auto& object=objects[i];
         const auto& material=source.material;const XMFLOAT4 optical{std::max(material.thickness,.0001f),material.scatter,material.wetness,material.anisotropy};
-        const float flags=float((UINT(object.uvMesh.w)&(15|4096|8192|16384|32768))|ntcFlags|(material.characterType<<4)|(m_Acceleration.NativeCurveMesh(UINT(object.uvMesh.z))?512:0));
+        const float flags=float((UINT(object.uvMesh.w)&(15|4096|8192|16384|32768|65536))|ntcFlags|(material.characterType<<4)|(m_Acceleration.NativeCurveMesh(UINT(object.uvMesh.z))?512:0));
         const XMFLOAT4 properties{material.roughness,material.metallic,material.indexOfRefraction,material.transmission};
         const bool materialChanged=std::memcmp(&object.optical,&optical,sizeof(XMFLOAT4))||object.uvMesh.w!=flags||std::memcmp(&object.color,&material.baseColor,sizeof(XMFLOAT4))||std::memcmp(&object.properties,&properties,sizeof(XMFLOAT4));
         const bool moved=std::memcmp(&matrix,&m_PreviousTransforms[i],sizeof(matrix))!=0;
@@ -454,6 +463,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     frame.lensOptions={m_FocusDistance,m_Dof?m_LensRadius:0.f,0,0};frame.motionOptions={m_MotionBlur?m_ShutterFraction:0.f,64,0,0};
     frame.fogOptions={m_Fog?m_FogDensity:0.f,m_FogStart,.9f,m_AdvancedVolume?m_VolumeAnisotropy:0.f};frame.glassOptions={m_AdvancedGlass?1.f:0.f,m_AdvancedGlass?m_GlassDispersion:0.f,0,0};frame.volumeOptions={m_AdvancedVolume?float(m_VolumeBounces):0.f,m_VolumeHeightFalloff,m_VolumeNoise,.15f};if(nrd&&m_Samples)frame.nrdOptions.z=float(m_Samples)/float(m_Samples+1);
     frame.postOptions={m_Bloom?m_BloomStrength:0.f,1.f,.5f,m_AutoExposure?1.f:0.f};
+    frame.fluidOptions={m_FluidVolume?1.f:0.f,m_FluidCellSize,m_FluidEmission,.6f};
     {const auto now=std::chrono::steady_clock::now();const float dt=m_LastExposureTime.time_since_epoch().count()?std::clamp(std::chrono::duration<float>(now-m_LastExposureTime).count(),0.f,.25f):0.f;m_LastExposureTime=now;
      frame.exposureOptions={m_AutoExposureSpeed,dt,m_ExposureEV,m_ExposureReset?1.f:0.f};if(m_AutoExposure)m_ExposureReset=false;}
     frame.gradeOptions={m_Saturation,m_Contrast,m_Temperature,m_ColorGrading?1.f:0.f};
@@ -492,7 +502,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
         list->SetComputeRootShaderResourceView(10,m_Acceleration.PreviousAddress());list->SetComputeRootShaderResourceView(0,m_Acceleration.GetAddress());list->SetComputeRootShaderResourceView(1,m_Objects[slot]->GetGPUVirtualAddress());
         auto start=m_Heap->GetGPUDescriptorHandleForHeapStart();list->SetComputeRootDescriptorTable(2,start);start.ptr+=RT_SRV_COUNT*UINT64(m_Stride);list->SetComputeRootDescriptorTable(3,start);list->SetComputeRootUnorderedAccessView(26,m_ExposureBuffer->GetGPUVirtualAddress());list->SetComputeRootConstantBufferView(27,m_DecalBuffers[slot]->GetGPUVirtualAddress());
         list->SetComputeRootShaderResourceView(9,m_MeshStrides->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(24,m_LightBuffers[slot]->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(25,m_PreviousLightBuffers[slot]->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(5,m_EmissiveObjects->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(6,m_DiNeighbors->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(7,m_EmissiveTriangles->GetGPUVirtualAddress());list->SetComputeRootConstantBufferView(4,m_Frames[slot]->GetGPUVirtualAddress());
-        auto ntc=m_Heap->GetGPUDescriptorHandleForHeapStart();ntc.ptr+=RT_NTC_HEAP_START*UINT64(m_Stride);list->SetComputeRootDescriptorTable(23,ntc);
+        auto ntc=m_Heap->GetGPUDescriptorHandleForHeapStart();ntc.ptr+=RT_NTC_HEAP_START*UINT64(m_Stride);list->SetComputeRootDescriptorTable(23,ntc);auto fluid=m_Heap->GetGPUDescriptorHandleForHeapStart();fluid.ptr+=RT_FLUID_HEAP_START*UINT64(m_Stride);list->SetComputeRootDescriptorTable(28,fluid);if(m_NeuralWeights)list->SetComputeRootShaderResourceView(29,m_NeuralWeights->GetGPUVirtualAddress());
         if(neural)m_Nrc->Bind(list,slot);if(sharc)for(UINT i=0;i<5;++i)list->SetComputeRootUnorderedAccessView(11+i,m_SharcBuffers[i]->GetGPUVirtualAddress());
     };
     // ClearUAV does not support structured buffers. Copy a persistent zero
@@ -522,7 +532,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
         list->SetPipelineState(m_SharcStates[2].Get());list->Dispatch((SharcCapacity+63)/64,1,1);++m_SharcDispatches;
         list->ResourceBarrier(1,&barrier);
     }
-    const bool ntcPath=m_NtcEnabled&&m_NtcState&&!neural&&!sharc&&!m_Ser;const bool lobesPath=!ntcPath&&m_SceneLobes&&m_LobesState&&!neural&&!sharc&&!m_Ser;ID3D12PipelineState* basePath=ntcPath?m_NtcState.Get():lobesPath?m_LobesState.Get():m_State.Get();
+    const bool ntcPath=m_NtcEnabled&&m_NtcState&&!neural&&!sharc&&!m_Ser;const bool lobesPath=!ntcPath&&m_SceneLobes&&m_LobesState&&!neural&&!sharc&&!m_Ser;const bool neuralBrdf=m_NeuralState&&!neural&&!sharc&&!m_Ser;ID3D12PipelineState* basePath=neuralBrdf?m_NeuralState.Get():ntcPath?m_NtcState.Get():lobesPath?m_LobesState.Get():m_State.Get();if(neuralBrdf)++m_NeuralDispatches;
     list->SetPipelineState(neural?m_NrcStates[1].Get():sharc?m_SharcStates[3].Get():basePath);
     if(m_ReGir){list->SetPipelineState(m_ReGirState.Get());list->Dispatch((RT_REGIR_SLOTS+63)/64,1,1);D3D12_RESOURCE_BARRIER sync{};sync.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;list->ResourceBarrier(1,&sync);++m_ReGirDispatches;}
     if(m_Ser){bindTracing(m_Ser->Root());auto extension=m_Heap->GetGPUDescriptorHandleForHeapStart();extension.ptr+=(RT_SRV_COUNT+RT_UAV_COUNT)*UINT64(m_Stride);m_Ser->Record(list,neural?1:sharc?2:0,extension,m_InputWidth,m_InputHeight);bindTracing(m_Root.Get());}
@@ -581,3 +591,44 @@ namespace e999 { void D3D12RtRenderer::AdvanceWind(float seconds){if(!std::isfin
 
 
 
+
+// NVIDIA Flow volume for the path tracer (see FluidSimulation::RecordVolume). Null resources write
+// null descriptors and disable the volume. Call with the GPU idle when the resources change.
+namespace e999 {
+void D3D12RtRenderer::SetFluidVolume(ID3D12Resource* volume,ID3D12Resource* bounds,float cellMetres,float emission){
+ m_FluidCellSize=cellMetres;m_FluidEmission=emission;
+ if(volume==m_FluidVolume.Get()&&bounds==m_FluidBounds.Get()&&m_FluidDescriptors)return;
+ m_FluidVolume=volume&&bounds?volume:nullptr;m_FluidBounds=volume&&bounds?bounds:nullptr;m_FluidDescriptors=true;
+ auto handle=m_Heap->GetCPUDescriptorHandleForHeapStart();handle.ptr+=RT_FLUID_HEAP_START*SIZE_T(m_Stride);
+ D3D12_SHADER_RESOURCE_VIEW_DESC view{};view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+ view.Format=DXGI_FORMAT_R16G16_FLOAT;view.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE3D;view.Texture3D.MipLevels=1;
+ m_Device->CreateShaderResourceView(m_FluidVolume.Get(),&view,handle);handle.ptr+=m_Stride;
+ view.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;view.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;view.Texture2D={0,1,0,0.f};
+ m_Device->CreateShaderResourceView(m_FluidBounds.Get(),&view,handle);
+ m_Samples=0;
+}
+
+// Experimental RTX Neural Shading: the learned Disney BRDF (RTXNS 1.5.0) replaces the analytic
+// BRDF of local-light direct lighting. Needs a device on the Agility 1.721.3-preview runtime
+// (D3D12Device neural preview); otherwise the SM 6.10 PSO cannot be created and this throws.
+void D3D12RtRenderer::SetNeuralShading(D3D12CommandContext& context,bool enabled){
+ if(enabled==bool(m_NeuralState))return;
+ context.WaitForGpu();m_HasHistory=false;m_Samples=0;
+ if(!enabled){m_NeuralState.Reset();m_NeuralWeights.Reset();return;}
+ wchar_t executable[32768]{};if(!GetModuleFileNameW(nullptr,executable,32768))throw std::runtime_error("RT executable path unavailable.");
+ const auto folder=std::filesystem::path(executable).parent_path();
+ const auto model=NeuralBrdfAsset::Load(folder/L"Assets"/L"Neural"/L"disney.ns.bin");
+ const std::uint32_t weights[4]={0,1984,4096,6208},biases[4]={1920,4032,6144,6464};
+ for(int i=0;i<4;++i)if(model.layers[i].weightOffset!=weights[i]||model.layers[i].biasOffset!=biases[i])throw std::runtime_error("Neural BRDF parameter layout differs from RtNeural.hlsli.");
+ ComPtr<ID3DBlob> shader;Check(D3DReadFileToBlob((folder/L"Shaders"/L"PureRtNeural.cso").c_str(),&shader),"PureRtNeural.cso unavailable (preview DXC toolchain not built).");
+ D3D12_COMPUTE_PIPELINE_STATE_DESC state{};state.pRootSignature=m_Root.Get();state.CS={shader->GetBufferPointer(),shader->GetBufferSize()};
+ ComPtr<ID3D12PipelineState> pso;
+ if(FAILED(m_Device->CreateComputePipelineState(&state,IID_PPV_ARGS(&pso))))throw std::runtime_error("RTX Neural Shading needs the Agility 1.721.3-preview runtime with experimental shader models (Developer Mode).");
+ const UINT64 bytes=(model.parameters.size()+255)&~UINT64(255);
+ auto buffer=[&](D3D12_HEAP_TYPE type,D3D12_RESOURCE_STATES initial){D3D12_HEAP_PROPERTIES heap{};heap.Type=type;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;desc.Width=bytes;desc.Height=desc.DepthOrArraySize=desc.MipLevels=desc.SampleDesc.Count=1;desc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;ComPtr<ID3D12Resource> r;Check(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,initial,nullptr,IID_PPV_ARGS(&r)),"Neural weight buffer allocation failed.");return r;};
+ auto upload=buffer(D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);void* mapped=nullptr;D3D12_RANGE none{0,0};Check(upload->Map(0,&none,&mapped),"Neural weight upload map failed.");std::memcpy(mapped,model.parameters.data(),model.parameters.size());upload->Unmap(0,nullptr);
+ m_NeuralWeights=buffer(D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
+ context.UploadBuffer(m_NeuralWeights.Get(),upload.Get(),model.parameters.size(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+ m_NeuralState=pso;
+}
+}

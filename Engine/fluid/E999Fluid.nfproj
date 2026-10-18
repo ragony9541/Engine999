@@ -1,0 +1,7 @@
+includeDir("../../../include/nvflow/shaders");
+includeDir("../../../include/nvflow/nanovdb");
+includeDir("../../../include/nvflow");
+computeShader("shaders/FluidVolumeClearCS.hlsl");
+computeShader("shaders/FluidVolumeCS.hlsl");
+computeShader("shaders/FluidVolumeFinalizeCS.hlsl");
+computeShader("shaders/FluidVolumeInvalidateCS.hlsl");

@@ -39,6 +39,7 @@ def configure_graphics
   graphics.raster.decals = true # 데칼.
   graphics.raster.fluid = true # NVIDIA Flow 연기·불(스크립트 fluid.emitter). 방출기가 있을 때만 비용이 듭니다. 톤매핑 전 HDR에 합성, 장면 깊이로 가려짐.
   graphics.raster.fluid_cell_size = 0.01 # 0.002..0.1 m. 시뮬레이션 격자 크기. 작을수록 세밀하지만 느림. 바꾸면 기존 연기는 지워집니다.
+  graphics.raster.fluid_emission = 1.0 # 0..10. 불꽃 밝기 배율(합성 색 배율). 연기 색에도 곱해집니다.
   graphics.raster.transparency = true # 투명 패스.
   graphics.raster.transmission = true # 투과 재질.
   graphics.raster.wind = true # 바람 변형.
@@ -108,6 +109,7 @@ def configure_graphics
   graphics.rt.mega_geometry = false # NVIDIA 네이티브 CLAS/BLAS. GPU/드라이버 지원 필요.
   # 삼각형 4096개 이상인 정적 메시(알파 테스트·발광 제외)는 클러스터 LOD 계층을 만들고, 인스턴스마다 화면 오차로 고른 클러스터로 BLAS를 다시 만듭니다.
   graphics.rt.mega_geometry_error = 1.0 # 0..16 픽셀. LOD 화면 오차(클수록 먼 물체를 더 단순하게). 0이면 전체 해상도. 스트리밍·테셀레이션은 아직 없습니다.
+  graphics.rt.neural_shading = false # 실험: 학습된 BRDF(RTX Neural Shading). 개발자 모드·프리뷰 런타임 필요, 게임 시작 시 적용, DLSS 꺼짐.
   # Random-walk 피부: 닫힌 watertight opaque :skin 메시와 character=true, gi=true, restir_pt=false 필요.
   # scatter 0..1은 표면 diffuse와 체적 산란의 혼합 비중. 실제 메시 내부 자유 행로/HG/굴절/반사를 추적합니다.
   # 광원 연결은 직선 경계 근사. max steps에서 남은 경로 종료로 작은 잔여 bias가 생길 수 있습니다.
@@ -155,8 +157,9 @@ def configure_graphics
   graphics.rt.volume_noise = 0.4 # 밀도 변화 0..1.
   graphics.rt.volume_anisotropy = 0.3 # 산란 방향성 -0.9..0.9.
   graphics.rt.volume_bounces = 3 # 볼륨 산란 깊이 1..4.
-  graphics.rt.fluid = true # NVIDIA Flow 연기·불(fluid.emitter). 디노이즈·DLSS 뒤, 블룸·노출·톤매핑 전에 합성(광선 추적 GI·그림자에는 아직 참여하지 않음).
+  graphics.rt.fluid = true # NVIDIA Flow 연기·불(fluid.emitter). 경로 추적: 카메라 광선이 연기를 적분(불 발광, 연기 흡수·조명 산란), 모든 그림자 광선이 연기를 통과, 불이 주변 표면을 비춤.
   graphics.rt.fluid_cell_size = 0.01 # 0.002..0.1 m. Raster와 독립적인 값.
+  graphics.rt.fluid_emission = 1.0 # 0..10. 불꽃 발광과 불빛(주변 표면·연기를 비추는 빛) 배율. Flow 불 색은 HDR이라 가까운 표면이 매우 밝아질 수 있습니다.
   graphics.rt.bloom = true
   graphics.rt.bloom_strength = 0.09 # 0..2. Raster와 독립적인 값.
   graphics.rt.exposure = 1.5 # RT 수동 노출 -10..10 EV. 실내/갤러리 기준값. 밝은 야외 씬은 0 부근으로 낮추세요.
@@ -201,7 +204,9 @@ end
 # NTC는 원본과 같은 크기·단일 채널 그룹의 .ntc 동반 파일로 실제 GenericInt8 RT 재질을 조회합니다. 통합 검증 중이며 일반 실행은 성공 조회 진단 집계를 생략합니다.
 # NTC RT 재질 연결은 GPU/자산/배포 검증 중입니다. 별도 Neural Shading lobe 기능은 아직 완료되지 않았습니다. Docs/NTC.md 참고.
 # NTC 추론을 모든 RT 셰이더에 넣으면 드라이버 셰이더 준비가 수 시간 걸렸습니다. 이제 NTC는 별도 기본 경로 셰이더에만 컴파일됩니다.
-# Neural Shading은 Agility721/개발자 모드의 실제 GPU 벡터 연산과 모델 로더를 준비 중입니다. 재질 통합 전이므로 활성화 옵션은 제공하지 않습니다. Docs/NeuralShading.md 참고.
+# RTX Neural Shading(실험, RT 전용): graphics.rt.neural_shading = true면 RTXNS 1.5.0의 학습된 Disney BRDF(FP16 MLP, 협동 벡터)가 로컬 조명 직접광의 BRDF를 대신합니다.
+# 조건: Windows 개발자 모드, 포함된 DirectX Agility 1.721.3-preview 런타임(bin/D3D12Preview), 게임 실행 시작 시 적용(에디터 Run은 기존 장치를 유지하므로 GameLauncher/Engine.exe에서만).
+# 이 장치에서는 DLSS를 쓰지 않습니다. 조건이 안 맞으면 기존 BRDF로 실행하고 상태 줄에 이유를 표시합니다. Docs/NeuralShading.md 참고.
 # 텍스처 BC7 압축(스크립트 옵션 없음, Raster/RT 공통): 에디터가 불러온 PNG/JPG/BMP를 백그라운드에서 <원본>.<srgb|linear>.bc7.dds로
 # 굽습니다(GPU 인코더, 텍셀당 4→1바이트, 원본과 같은 밉). 원본보다 오래된 파일은 무시하고 원본을 씁니다. 가로·세로가 4의 배수가 아니면
 # 압축하지 않습니다. 게임 내보내기는 대기 중인 굽기를 기다린 뒤 최신 파일만 포함합니다. 환경 변수 E999_TEXTURE_COOK=0으로 끕니다.
@@ -224,7 +229,7 @@ end
 # (반지름 0.01..10 m, 속도 1000 m/s 이하, 온도·연료·연기 0..10, rate 0..100, 최대 32개), fluid.remove('torch'), fluid.clear. 연료가 타며 불과 연기를 만들고 열이 +Y로 띄웁니다.
 # Run에서만 시뮬레이션합니다(Pause 중에는 멈춘 채 표시). graphics.raster.fluid / graphics.rt.fluid = false면 시뮬레이션을 해제하고 그리지 않습니다(다시 켜면 빈 상태에서 시작). Docs/FlowD3D12.md 참고.
 # 높이(시차) 맵(Raster, 그래픽 옵션 없음): 에디터 인스펙터의 Height map(R 채널, 흰색=높음)과 Height scale(UV 단위 깊이 0..0.2, 기본 0.04).
-# Raster는 시차 차폐 매핑(8..32단계)으로 셰이딩 UV만 옮깁니다(깊이·윤곽·그림자는 그대로). RT는 높이 맵을 쓰지 않습니다.
+# Raster와 RT 모두 시차 차폐 매핑(8..32단계)으로 셰이딩 UV만 옮깁니다(깊이·윤곽·그림자는 그대로). RT는 카메라·반사·GI 광선이 맞은 모든 지점에 적용하고 접선은 삼각형 UV로 구합니다.
 # 정점 탄젠트(Raster/RT 공통, 그래픽 옵션 없음): GLB를 가져올 때 TANGENT가 없으면 MikkTSpace로 만들어 E999 v7에 저장합니다. 노멀 맵은
 # 정적 메시에서 이 탄젠트를 쓰고(굽기 프로그램과 같은 기준), 스킨·모프·바람·옛 v6 이하 파일은 기존처럼 UV 미분으로 계산합니다. 옛 모델은 다시 가져오면 적용됩니다.
 # 머티리얼 그래프(Raster/RT 공통, 그래픽 옵션 없음): Assets > New material graph...로 .e999matgraph 노드 그래프를 만들고 인스펙터 Material graph로

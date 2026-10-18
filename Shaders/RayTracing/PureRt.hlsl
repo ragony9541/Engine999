@@ -65,6 +65,7 @@ cbuffer Frame : register(b0) {
     float4 sunIrradiance; // ground irradiance after the atmosphere, sun above horizon
     float4 skyOptions; // physical sky enabled, LUT width, LUT height, projected decal count
     float4 hdrOptions; // scRGB HDR output, paper white / 80 nits, peak / paper white
+    float4 fluidOptions; // NVIDIA Flow volume: enabled, Flow cell size (m), emission scale, smoke albedo
 };
 // Projected decals (C-7). rows: world -> unit box; color.a opacity; material: roughness,
 // metallic, normal strength, fade; textures: albedo / normal table slots; axisU/V for normals.
@@ -302,6 +303,9 @@ uint LightLoopIndex(uint k,float3 p,inout uint seed,out float weight){
     weight=selectedTarget>0?sum*float(count)/(float(RT_LIGHT_CANDIDATES)*selectedTarget*float(RT_LIGHT_SAMPLES)):0;
     return selected;
 }
+#if E999_NEURAL_SHADER
+#include "RtNeural.hlsli"
+#endif
 float3 Direct(float3 p,float3 n,float3 v,float3 color,float roughness,float metallic,inout uint seed,out float3 diffuseLight) {
     diffuseLight=0;float3 result=0; float3 f0=lerp(.04.xxx,color,metallic);
     for(uint k=0;k<LightLoopCount();++k) {
@@ -317,7 +321,12 @@ float3 Direct(float3 p,float3 n,float3 v,float3 color,float roughness,float meta
         float distribution=a2/(3.14159265*denominator*denominator);
         float geometry=SmithG1(ndl,a2)*SmithG1(ndv,a2);
         float3 fresnel=f0+(1-f0)*pow(1-vdh,5);
-        float3 diffuse=(1-fresnel)*(1-metallic)*color/3.14159265,specular=distribution*geometry*fresnel/max(4*ndl*ndv,.001);float ignoredPdf=0;[branch]if(HasLobes())LayerLobes(n,v,direction,specular,diffuse,ignoredPdf);const float3 brdf=diffuse+specular;
+        float3 diffuse=(1-fresnel)*(1-metallic)*color/3.14159265,specular=distribution*geometry*fresnel/max(4*ndl*ndv,.001);float ignoredPdf=0;[branch]if(HasLobes())LayerLobes(n,v,direction,specular,diffuse,ignoredPdf);
+#if E999_NEURAL_SHADER
+        const float3 brdf=NeuralBrdf(n,v,direction,color,roughness,metallic);
+#else
+        const float3 brdf=diffuse+specular;
+#endif
         float3 visibility=1;
         if(l.options.z>.5) {
             float3 tangent=normalize(cross(direction,abs(direction.y)<.95 ? float3(0,1,0):float3(1,0,0)));
@@ -370,7 +379,9 @@ float3 HairEvaluate(ObjectData o,float3 n,float3 t,float3 v,float3 l,float3 colo
 float3 CharacterTangent(float3 n,float3 p0,float3 p1,float3 p2,float2 uv0,float2 uv1,float2 uv2);
 #include "RtxdiBridge.hlsli"
 #include "RtNativeHair.hlsli"
+#include "RtParallax.hlsli"
 #include "RtSurfaceTrace.hlsli"
+#include "RtFluid.hlsli"
 #include "RtGlassShadow.hlsli"
 #include "RtCharacter.hlsli"
 #include "SkinRandomWalk.hlsli"
@@ -382,11 +393,14 @@ float SceneExposure(){return postOptions.w>.5?exposureState[0].x:counts.y;}
 float3 ClampExposed(float3 radiance,float limit){float exposed=dot(radiance,float3(.2126,.7152,.0722))*SceneExposure();return exposed>limit?radiance*(limit/exposed):radiance;}
 float FogPhase(float cosine){float g=fogOptions.w;return (1-g*g)/(12.5663706*pow(max(1+g*g-2*g*cosine,1e-6),1.5));}
 #include "RtVolume.hlsli"
+#include "RtFluidLighting.hlsli"
 float3 CameraFogWithTransmission(float3 color,RayDesc cameraRay,float depth,inout uint seed,out float surfaceTransmission){
     surfaceTransmission=1;
-    if(volumeOptions.x>0)return HeterogeneousFog(color,cameraRay,depth,seed,surfaceTransmission);
-    float distance=max(depth-fogOptions.y,0),sigma=fogOptions.x;if(sigma<=0||distance<=0)return color;
-    float transmission=exp(-sigma*distance),mass=1-transmission;surfaceTransmission=transmission;
+    // NVIDIA Flow smoke/fire in front of the surface, then the fog.
+    float fluidTransmission;color=FluidCamera(color,cameraRay,depth,seed,fluidTransmission);
+    if(volumeOptions.x>0){color=HeterogeneousFog(color,cameraRay,depth,seed,surfaceTransmission);surfaceTransmission*=fluidTransmission;return color;}
+    float distance=max(depth-fogOptions.y,0),sigma=fogOptions.x;surfaceTransmission=fluidTransmission;if(sigma<=0||distance<=0)return color;
+    float transmission=exp(-sigma*distance),mass=1-transmission;surfaceTransmission=transmission*fluidTransmission;
     // Exponential free-flight importance sampling analytically integrates extinction.
     float sampleDistance=fogOptions.y-log(max(1-Random(seed)*mass,1e-7))/sigma;
     float3 position=cameraRay.Origin+cameraRay.Direction*sampleDistance,scattering=0;
@@ -489,8 +503,13 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
         }
         if(bounce==0){firstNormal=n;firstId=id+1;firstDistance=q.CommittedRayT();previousPosition=oldPosition;}
         coneWidth+=q.CommittedRayT()*coneAngle;
-        float footprint=coneWidth*max(length(uv1-uv0)/max(length(p1-p0),1e-6),length(uv2-uv0)/max(length(p2-p0),1e-6));uint flags=(uint)o.uvMesh.w;
+        float footprint=coneWidth*max(length(uv1-uv0)/max(length(p1-p0),1e-6),length(uv2-uv0)/max(length(p2-p0),1e-6));
+
+
+
+uint flags=(uint)o.uvMesh.w;
         float3 color=o.color.rgb;float roughness=max(o.properties.x,.045),metallic=o.properties.y;
+        uv=RtParallaxUv(o,flags,uv,uv0,uv1,uv2,p0,p1,p2,n,-ray.Direction,footprint);
         float4 materialSamples[4];SampleMaterialMaps(id,flags,uv,footprint,seed,materialSamples);
         [branch]if((flags&32768)!=0)TerrainSurface(o,uv,footprint,flags,materialSamples);
         if((flags&1)!=0){color*=materialSamples[0].rgb;}
@@ -598,6 +617,7 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
         if(bounce==0&&diOptions.x>.5&&character==0){RAB_Surface surface=RAB_EmptySurface();surface.position=p;surface.depth=length(p-eye.xyz);surface.normal=n;surface.roughness=roughness;surface.color=color;surface.metallic=metallic;surface.view=-ray.Direction;surface.objectId=id+1;direct=DirectRtxdi(pixel,surface,previousPosition,directDiffuse);restirPrimaryUsed=true;}
         else {direct=Direct(p,n,-ray.Direction,color,roughness,metallic,seed,directDiffuse);if(pathOptions.x>.5)direct+=DirectEmissive(p,n,-ray.Direction,color,roughness,metallic,seed,bounce+1<(uint)pathOptions.y,emissiveDiffuse);directDiffuse+=emissiveDiffuse;}
         direct+=DirectSky(p,n,-ray.Direction,color,roughness,metallic,seed,bounce+1<(uint)pathOptions.y,skyDiffuse,pathOptions.x>.5);directDiffuse+=skyDiffuse;
+        {float3 fireDiffuse;direct+=FluidFireDirect(p,n,-ray.Direction,color,roughness,metallic,seed,fireDiffuse);directDiffuse+=fireDiffuse;}
         bool skinWalk=skinOptions.x>.5&&character==1&&front&&o.materialOptions.x<.5&&pathOptions.x>.5;
         float skinAmount=skinWalk?saturate(o.optical.y):0;
         if(skinWalk){direct-=skinAmount*directDiffuse;directDiffuse*=1-skinAmount;}

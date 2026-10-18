@@ -69,7 +69,7 @@ int main(int argc,char** argv){try{
   for(unsigned f=0;f<frames;++f){fluid.SetFrame(view,projection,1.f/60);render(scene);fluid.Submitted();}
   auto image=Read(device,context,target.Get());if(!dump.empty())Bmp(dump/(std::string(name)+".bmp"),image);return image;};
  const float clear[4]={.02f,.02f,.03f,1};
- struct Result{double plume,occluded,cleared;};
+ struct Result{double plume,occluded,cleared;};double lastFloorGain=1;
  auto measure=[&](const char* label,const std::function<void(const Scene&)>& render){
   const auto base=run((std::string(label)+"-none").c_str(),render,open,none);
   const auto plume=run((std::string(label)+"-plume").c_str(),render,open,torch);
@@ -78,7 +78,10 @@ int main(int argc,char** argv){try{
   // run() resets first: this case starts right after the wall plume, so it checks that Reset drops it.
   const auto after=run((std::string(label)+"-cleared").c_str(),render,open,none);
   Result r{Changed(base,plume),Changed(wallBase,wallPlume),Changed(base,after)};
-  std::cout<<label<<": plume changes "<<r.plume*100<<"% of pixels, behind the wall "<<r.occluded*100<<"%, after clear "<<r.cleared*100<<"%; active blocks "<<fluid.ActiveBlocks()<<'\n';
+  // Floor brightness away from the plume (bottom fifth, outer columns): the fire lights it in RT.
+  auto floor=[&](const std::vector<float>& image){double sum=0;size_t n=0;for(UINT y=Size*4/5;y<Size;++y)for(UINT x=0;x<Size;++x){if(x>Size*7/20&&x<Size*13/20)continue;for(int c=0;c<3;++c)sum+=image[(size_t(y)*Size+x)*3+c];++n;}return sum/double(n*3);};
+  lastFloorGain=floor(plume)/std::max(floor(base),1e-6);
+  std::cout<<label<<": plume changes "<<r.plume*100<<"% of pixels, behind the wall "<<r.occluded*100<<"%, after clear "<<r.cleared*100<<"%, floor brightness x"<<lastFloorGain<<"; active blocks "<<fluid.ActiveBlocks()<<'\n';
   Need(r.plume>.01,std::string(label)+": the fluid plume is not visible");
   Need(r.occluded<r.plume*.05,std::string(label)+": scene depth does not occlude the fluid");
   Need(r.cleared<r.plume*.1,std::string(label)+": fluid.clear left smoke behind"); // RT: path-tracing noise only
@@ -86,11 +89,27 @@ int main(int argc,char** argv){try{
 
  // Raster
  {D3D12Pipeline pipeline(device,Size,Size);pipeline.SetTaaEnabled(false);pipeline.SetBloomEnabled(false);pipeline.SetFogEnabled(false);pipeline.SetFluidPass(pass);
-  measure("raster",[&](const Scene& s){context.RenderScene(target.Get(),rtv,clear,pipeline,s,vp,camera.GetPosition());});}
+  auto rasterRender=[&](const Scene& s){context.RenderScene(target.Get(),rtv,clear,pipeline,s,vp,camera.GetPosition());};
+  measure("raster",rasterRender);
+  // Collision: an (unrendered) 1.2 x 0.05 x 1.2 m plate at 0.8 m stops the plume. Count changed
+  // pixels in the rows above the plate with and without it.
+  const auto base=run("raster-collide-none",rasterRender,open,none),free=run("raster-collide-free",rasterRender,open,torch);
+  FluidCollider plate;plate.id=1;DirectX::XMStoreFloat4x4(&plate.world,DirectX::XMMatrixScaling(1.2f,.05f,1.2f)*DirectX::XMMatrixTranslation(0,.8f,0));
+  fluid.SetColliders({plate});const auto blocked=run("raster-collide-plate",rasterRender,open,torch);fluid.SetColliders({});
+  DirectX::XMFLOAT4 top;DirectX::XMStoreFloat4(&top,DirectX::XMVector4Transform(DirectX::XMVectorSet(0,.85f,0,1),DirectX::XMLoadFloat4x4(&vp)));
+  const UINT plateRow=UINT(std::clamp((.5f-.5f*top.y/top.w)*Size,0.f,float(Size)));
+  auto above=[&](const std::vector<float>& image){size_t n=0;for(UINT y=0;y<plateRow;++y)for(UINT x=0;x<Size;++x){bool d=false;for(int c=0;c<3;++c)d|=std::fabs(image[(size_t(y)*Size+x)*3+c]-base[(size_t(y)*Size+x)*3+c])>4.f/255;n+=d;}return n;};
+  const size_t freeAbove=above(free),blockedAbove=above(blocked);
+  std::cout<<"collision: plume pixels above the plate "<<freeAbove<<" without, "<<blockedAbove<<" with the plate collider\n";
+  Need(freeAbove>200,"collision: the free plume does not reach above the plate height");
+  Need(blockedAbove<freeAbove/3,"collision: the plate collider does not stop the plume");}
  // RT
  if(device.GetRaytracingTier()>=D3D12_RAYTRACING_TIER_1_1){
-  D3D12RtRenderer renderer(device);renderer.Resize(Size,Size);renderer.SetAccumulationEnabled(false);renderer.SetPathOptions(false,1,false);renderer.SetFluidPass(pass);const Scene* prepared=nullptr;
+  D3D12RtRenderer renderer(device);renderer.Resize(Size,Size);renderer.SetAccumulationEnabled(false);renderer.SetPathOptions(false,1,false);const Scene* prepared=nullptr;
+  // RT path-traces the resampled Flow volume (as the Application does), no screen composite.
+  renderer.SetFluidPrepass([&](ID3D12GraphicsCommandList* list){fluid.RecordVolume(list);});renderer.SetFluidVolume(fluid.VolumeTexture(),fluid.VolumeBounds(),fluid.CellSize());
   measure("rt",[&](const Scene& s){if(prepared!=&s){renderer.Prepare(device,context,s);prepared=&s;}context.RenderRt(target.Get(),renderer,s,vp,camera.GetPosition(),false);});
+  Need(lastFloorGain>1.02,"rt: the fire does not light the floor");
  }else std::cout<<"RT skipped: DXR 1.1 unavailable\n";
 
  context.WaitForGpu();

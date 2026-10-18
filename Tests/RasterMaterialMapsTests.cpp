@@ -3,6 +3,7 @@
 // black AO map darkens the image-based ambient light of a white face. C-9: a height map moves the
 // shading UV along the view ray (parallax occlusion mapping) by about heightScale x tan(view angle).
 #include "Engine/renderer/D3D12/D3D12Pipeline.h"
+#include "Engine/renderer/D3D12/D3D12RtRenderer.h"
 #include "Engine/renderer/D3D12/D3D12CommandContext.h"
 #include "Engine/renderer/resources/CubeMesh.h"
 #include "Engine/renderer/resources/Texture.h"
@@ -59,6 +60,15 @@ int main(){try{
     const double flat=boundary(nullptr,0),high=boundary(white,.2f),deep=boundary(black,.2f),off=boundary(black,0);
     std::cout<<"raster parallax boundary column: no map "<<flat<<", white "<<high<<", black "<<deep<<", scale 0 "<<off<<'\n';
     Need(flat>0&&std::abs(high-flat)<1.5&&std::abs(off-flat)<1.5,"Height map changed the image without relief");Need(deep>0&&std::abs(deep-flat)>8,"Height map did not shift the shading UV");
+    // RT (C-9 in the path tracer): the same relief moves the boundary the same way.
+    if(device.GetRaytracingTier()>=D3D12_RAYTRACING_TIER_1_1){D3D12RtRenderer renderer(device);renderer.Resize(size,size);renderer.SetAccumulationEnabled(true);renderer.SetPathOptions(false,1,false);
+     auto rtBoundary=[&](std::shared_ptr<Texture> height,float scale){Scene scene;SceneObject o;o.mesh=cube;o.material.albedoTexture=Halves(device,context,{230,20,20},{20,230,20},TextureColorSpace::SRGB);o.material.heightTexture=height;o.material.heightScale=scale;o.material.roughness=.9f;scene.Add(o);Light light;light.position={-.6f,.3f,-1.4f};light.range=10;light.intensity=6;light.castsShadow=false;scene.AddLight(light);
+      Camera side;side.LookAt({-.75f,0,-1.25f},{0,0,0});renderer.Prepare(device,context,scene);renderer.SetAccumulationEnabled(false);renderer.SetAccumulationEnabled(true);for(int frame=0;frame<16;++frame)context.RenderRt(target.Get(),renderer,scene,side.GetViewProjection(1),side.GetPosition(),false);auto pixels=Pixels(device,context,target.Get());
+      auto kind=[&](UINT x){auto* p=&pixels[(size_t(64)*size+x)*4];return p[0]>p[1]+20?1:p[1]>p[0]+20?2:0;};
+      double edge=-1;for(UINT x=0;x+4<size;++x)if(kind(x)==1)for(UINT d=1;d<=4;++d){int b=kind(x+d);if(b==2){edge=x+d*.5;break;}if(b==1)break;}if(edge<0){std::cerr<<"RT row 64:";for(UINT x=0;x<size;x+=8){auto* p=&pixels[(size_t(64)*size+x)*4];std::cerr<<' '<<int(p[0])<<'/'<<int(p[1])<<'/'<<int(p[2]);}std::cerr<<'\n';}return edge;};
+     const double rtFlat=rtBoundary(nullptr,0),rtHigh=rtBoundary(white,.2f),rtDeep=rtBoundary(black,.2f),rtOff=rtBoundary(black,0);
+     std::cout<<"RT parallax boundary column: no map "<<rtFlat<<", white "<<rtHigh<<", black "<<rtDeep<<", scale 0 "<<rtOff<<'\n';
+     Need(rtFlat>0&&std::abs(rtHigh-rtFlat)<1.5&&std::abs(rtOff-rtFlat)<1.5,"RT height map changed the image without relief");Need(rtDeep>0&&std::abs(rtDeep-rtFlat)>8,"RT height map did not shift the shading UV");}
     context.WaitForGpu();for(UINT64 i=0;i<messages->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T bytes=0;messages->GetMessage(i,nullptr,&bytes);std::vector<unsigned char> storage(bytes);auto* message=reinterpret_cast<D3D12_MESSAGE*>(storage.data());Check(messages->GetMessage(i,message,&bytes));if(message->Severity<=D3D12_MESSAGE_SEVERITY_ERROR)throw std::runtime_error(message->pDescription);}
-    std::cout<<"Raster emission / occlusion / height maps passed.\n";return 0;
+    std::cout<<"Raster emission / occlusion / height maps and RT height maps passed.\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

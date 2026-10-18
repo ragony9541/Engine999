@@ -27,6 +27,7 @@ RAB_RayPayload RAB_TraceSurfaceFrame(RayDesc ray,uint mask,bool previous){
         float footprint=coneWidth*max(length(uv1-uv0)/max(length(p1-p0),1e-6),length(uv2-uv0)/max(length(p2-p0),1e-6));uint flags=(uint)o.uvMesh.w;
         float3 color=o.color.rgb;float roughness=max(o.properties.x,.045),metallic=o.properties.y;
         uint seed=asuint(ray.Origin.x)^asuint(ray.Origin.y)*747796405u^asuint(ray.Direction.z)*2891336453u^(uint(parameters.z)-(previous?1:0))*277803737u;
+        uv=RtParallaxUv(o,flags,uv,uv0,uv1,uv2,p0,p1,p2,n,-ray.Direction,footprint);
         float4 materialSamples[4];SampleMaterialMaps(id,flags,uv,footprint,seed,materialSamples);
         [branch]if((flags&32768)!=0)TerrainSurface(o,uv,footprint,flags,materialSamples);
         if((flags&1)!=0){color*=materialSamples[0].rgb;}

@@ -1,6 +1,6 @@
 // The scalar STF path does not require 16-bit operations. Its unused CTF helper
 // declarations still name these types; use full-width aliases in SM6.5 builds.
-#if !E999_RESTIR_PT_SHADER && !E999_SHARC_SHADER && !E999_NRC_SHADER && !E999_SER_SHADER
+#if !E999_RESTIR_PT_SHADER && !E999_SHARC_SHADER && !E999_NRC_SHADER && !E999_SER_SHADER && !defined(__HLSL_ENABLE_16_BIT)
 typedef uint uint16_t;
 typedef uint2 uint16_t2;
 typedef uint4 uint16_t4;
