@@ -14,7 +14,8 @@ struct AtmosphereSettings {
  float sunIntensity=1; // 0..100
  float haze=1;         // Mie aerosol density multiplier 0..10
  float sunSize=.53f;   // apparent sun diameter in degrees 0.1..5 (soft shadows)
- bool operator==(const AtmosphereSettings& o)const{return enabled==o.enabled&&timeOfDay==o.timeOfDay&&azimuth==o.azimuth&&latitude==o.latitude&&sunIntensity==o.sunIntensity&&haze==o.haze&&sunSize==o.sunSize;}
+ float clouds=0;       // procedural cloud deck coverage 0..1 (0 = clear sky); drawn into the sky, no cloud shadows
+ bool operator==(const AtmosphereSettings& o)const{return enabled==o.enabled&&timeOfDay==o.timeOfDay&&azimuth==o.azimuth&&latitude==o.latitude&&sunIntensity==o.sunIntensity&&haze==o.haze&&sunSize==o.sunSize&&clouds==o.clouds;}
  bool operator!=(const AtmosphereSettings& o)const{return !(*this==o);}
 };
 struct AtmosphereState {

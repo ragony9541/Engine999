@@ -3,6 +3,9 @@
 // Apply fills arrivals, failures name the file and Clear drops stale work.
 #include "Engine/assets/E999File.h"
 #include "Engine/assets/ModelLoader.h"
+#include "Engine/authoring/AuthoredScene.h"
+#include "Engine/renderer/resources/Mesh.h"
+#include <thread>
 #include "Engine/renderer/D3D12/D3D12CommandContext.h"
 #include "Engine/renderer/D3D12/D3D12RtRenderer.h"
 #include "Engine/renderer/resources/CubeMesh.h"
@@ -71,6 +74,18 @@ int main(){try{
     try{modelStreamer.Flush(device,context);}catch(const std::runtime_error& e){failed=std::string(e.what()).find("missing.png")!=std::string::npos;}Need(failed,"Missing streamed texture did not report its path");
     for(unsigned i=0;i<count;++i)modelStreamer.Request({folder/("t"+std::to_string(i)+".png"),TextureColorSpace::Linear,0});modelStreamer.Clear();modelStreamer.Flush(device,context);
     Need(modelStreamer.Resident()==0&&modelStreamer.Pending()==0,"Clear kept stale textures");
+    // 5) A model added after the first scene build is read on a worker: the scene keeps rendering
+    //    without it (no hitch), then the next Update after the read adds its meshes.
+    {std::filesystem::create_directories(folder/"Assets");E999File::Save(folder/"Assets/model.E999",asset);for(unsigned i=0;i<3;++i)std::filesystem::copy_file(folder/("fresh"+std::to_string(i)+".png"),folder/"Assets"/("fresh"+std::to_string(i)+".png"));
+     auto cube=std::make_shared<Mesh>(device,context,std::vector<MeshVertex>(CubeMesh::Vertices.begin(),CubeMesh::Vertices.end()),std::vector<std::uint16_t>(CubeMesh::Indices.begin(),CubeMesh::Indices.end()));
+     AuthoringSession session;session.assetRoot=folder;AuthoringObject box;box.id=1;session.objects.push_back(box);AuthoredScene authored;
+     authored.Update(device,context,session,cube,cube);Need(authored.Get().GetObjects().size()==1,"First authored build failed");
+     AuthoringObject model;model.id=2;model.primitive=2;model.model="Assets/model.E999";session.objects.push_back(model);++session.structure;++session.revision;
+     const auto begin=std::chrono::steady_clock::now();authored.Update(device,context,session,cube,cube);const double addMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
+     Need(authored.Get().GetObjects().size()==1&&authored.PendingModels()==1,"New model was loaded synchronously");
+     for(int i=0;i<2000&&authored.PendingModels();++i){std::this_thread::sleep_for(std::chrono::milliseconds(5));authored.Update(device,context,session,cube,cube);}
+     authored.Update(device,context,session,cube,cube);Need(authored.PendingModels()==0&&authored.Get().GetObjects().size()==3,"Asynchronously read model did not join the scene");
+     std::cout<<"async model: add frame "<<addMs<<" ms, joined with "<<authored.Get().GetObjects().size()<<" objects\n";}
     context.WaitForGpu();for(UINT64 i=0;i<messages->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T size=0;messages->GetMessage(i,nullptr,&size);std::vector<unsigned char> storage(size);auto* message=reinterpret_cast<D3D12_MESSAGE*>(storage.data());messages->GetMessage(i,message,&size);if(message->Severity<=D3D12_MESSAGE_SEVERITY_ERROR)throw std::runtime_error(message->pDescription);}
     std::cout<<"Texture streaming request/pump budget, model slots, alpha sync path, failure path and clear passed.\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

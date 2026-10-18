@@ -288,7 +288,19 @@ end
   - 형식은 UTF-8 `키 = 문장` 줄이고 `#`은 주석, `\n`은 줄바꿈이다.
   - `ui.tr('키', 이름: 값)`은 `{이름}`을 바꿔 넣는다. 키가 없으면 키를 그대로 돌려준다.
 - **프레임 생성(DLSS-G)**: UI가 있으면 UI를 합성하기 전 이미지를 HUD-less 색으로, UI 레이어를 UI 색·알파로 넘긴다. 그래서 UI는 보간하지 않는다.
-- **아직 없는 것**: 입력 칸(텍스트 입력), 스크롤 목록, 레이아웃 자동 배치, HDR 출력용 UI 밝기 조절(HDR10 단계에서 처리).
+- **입력 칸 (2026-10-19)**: `ui.text_input('name', rect:, placeholder: '이름', max: 16)`은 칸을 그리고 현재 글자를 돌려준다.
+  - 클릭하면 포커스를 얻는다. 입력은 엔진 창의 `WM_CHAR`이므로 IME로 확정한 한글도 들어간다(조합 중인 글자는 확정 뒤 표시).
+  - Backspace는 한 글자를 지우고, Enter는 제출한다(그 update 동안 `ui.submitted?('name')`). Escape나 다른 곳 클릭은 포커스를 놓는다.
+  - 포커스가 있는 동안 `ui.typing?`이 참이고, 스크립트의 키보드 입력(`input.down?`/`pressed?`, 기본 캐릭터 WASD·점프)은 눌리지 않은 것으로 읽힌다. 마우스는 그대로다.
+  - `ui.input_value(id)`, `ui.set_input(id, text)`, `ui.focus(id)` / `ui.focus(nil)`.
+- **스크롤 목록**: `ui.scroll_list('inv', items, rect:, item_height: 36, spacing: 4)`는 들어가는 줄만 버튼 `inv-<번호>`로 그리고 스크롤 막대를 붙인다.
+  - 목록 위에서 마우스 휠을 굴리거나 `ui.scroll('inv', 줄 수)`(게임패드 등)로 움직인다. `ui.selected('inv')`는 이번 update에 누른 항목 번호(없으면 nil)다.
+  - 보이는 줄만 노드로 만들므로 항목 수가 많아도 128개 제한에 걸리지 않는다(보이는 줄 + 2개).
+- **자동 배치**: `ui.stack(x:, y:, width:, height: 40, spacing: 8, direction: :vertical) { |s| s.label(...); s.button(...); s.space(10) }`는 `rect:` 없이 차례로 놓는다(각 자식 `height:`/`width:` 지정 가능, `:horizontal`도 있음). `ui.grid(x:, y:, width:, columns: 3)`는 같은 크기 칸을 줄마다 채운다. `place`로 다음 rect만 받을 수도 있다.
+- **게임패드 탐색**: `ui.gamepad_navigation = true`면 패드 0의 D-pad가 보이는 버튼·입력 칸 사이에서 강조를 그 방향의 가장 가까운 노드로 옮기고, A가 누른다(입력 칸은 포커스, B로 놓음). 강조된 노드는 밝게 그린다. `ui.highlighted`가 현재 ID다. 마우스 클릭도 그대로 동작한다.
+- `input.wheel`(휠 단계), `input.cursor`(1280×720 UI 좌표, 창 밖이면 nil), `input.text`(이번 update에 친 글자)도 스크립트에서 읽을 수 있다.
+- **검증**: GameUiRubyTests(포커스·한글·Backspace·최대 길이·Enter·키보드 차단·휠·끝 고정·선택·stack/grid), GameUiTests(input 클릭 판정, 캔버스 좌표).
+- **아직 없는 것**: IME 조합 중 글자 표시, 입력 칸 안 커서 이동·선택, 게임패드용 화면 키보드, HDR 출력용 UI 밝기 조절(HDR10 단계에서 처리).
 
 ## 게임패드
 
@@ -330,7 +342,7 @@ UI는 1280×720 기준 좌표 `[x,y,width,height]`로 정의하고 실제 창에
 
 `ui.label`, `ui.button`, `ui.panel`, `ui.progress` (값 0..1), `ui.text(id,text)`, `ui.visible(id,true/false)`, `ui.remove(id)`, `ui.clear`, `ui.clicked?(id)`를 지원한다. ID는 1~48개의 영문·숫자·밑줄·하이픈, 최대 128개 노드다. 생성 순서대로 뒤에서 앞으로 겹치며 텍스트는 최대 2048자다. 클릭은 다음 Ruby update에 전달하고 한 update 동안 유효하다. 게임 UI 변경은 편집 장면에 저장하지 않는다.
 
-2026-10-16부터 GPU로 그리며 글자색·크기·정렬·글꼴, 이미지, 현지화가 추가됐다(아래 "게임 UI와 현지화"). 복잡한 레이아웃·스크롤, 텍스트 입력, 게임패드 포커스 탐색, UI 시각 편집기는 아직 없다. Qt editor UI와 게임 UI는 별개다.
+2026-10-16부터 GPU로 그리며 글자색·크기·정렬·글꼴, 이미지, 현지화가 추가됐다(아래 "게임 UI와 현지화"). 2026-10-19에 입력 칸·스크롤 목록·자동 배치(stack/grid)가 추가됐다. 게임패드 탐색도 있다. UI 시각 편집기는 아직 없다. Qt editor UI와 게임 UI는 별개다.
 
 ## 키프레임 애니메이션
 

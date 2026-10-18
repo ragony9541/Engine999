@@ -156,6 +156,8 @@ namespace e999
                 Input::SetKeyDown(VK_MBUTTON,false);Input::ResetMouseDelta();if(GetCapture()==handle)ReleaseCapture();return 0;
             case WM_MOUSEWHEEL:
                 if(window->wheel){window->wheel(float(GET_WHEEL_DELTA_WPARAM(wParam))/WHEEL_DELTA);return 0;}break;
+            case WM_CHAR: // UTF-16 code units, including IME-committed Hangul; game UI text input
+                if(window->character){window->character(wchar_t(wParam));return 0;}break;
             case WM_RBUTTONDOWN:
                 SetFocus(handle);
                 SetCapture(handle);

@@ -23,7 +23,7 @@ namespace e999
         Window& operator=(const Window&) = delete;
 
         void PollEvents();
-        std::function<void(int,int)> pick;std::function<void(float)> wheel;
+        std::function<void(int,int)> pick;std::function<void(float)> wheel;std::function<void(wchar_t)> character;
         std::function<bool(const MSG&)> filter;
         std::function<bool(const MSG&)> pointer;
 

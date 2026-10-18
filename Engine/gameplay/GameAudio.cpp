@@ -3,6 +3,8 @@
 #include "OggVorbis.h"
 #include <Windows.h>
 #include <xaudio2.h>
+#include <xaudio2fx.h>
+#include <chrono>
 #include <fstream>
 #include <algorithm>
 #include <cmath>
@@ -59,19 +61,43 @@ std::filesystem::path Asset(const std::filesystem::path& root,const std::string&
 }
 struct GameAudio::Impl {
  struct Apartment {HRESULT result=CoInitializeEx(nullptr,COINIT_MULTITHREADED);~Apartment(){if(SUCCEEDED(result))CoUninitialize();}} apartment;
- IXAudio2* engine=nullptr;IXAudio2MasteringVoice* master=nullptr;unsigned channels=0;
- struct Voice {IXAudio2SourceVoice* voice=nullptr;Wave wave;AudioCommand command;~Voice(){if(voice)voice->DestroyVoice();}};
+ IXAudio2* engine=nullptr;IXAudio2MasteringVoice* master=nullptr;unsigned channels=0,sampleRate=48000;
+ // Room reverb (XAudio2 I3DL2 reverb) on a stereo submix every voice also sends to; volume = wet mix.
+ IXAudio2SubmixVoice* reverb=nullptr;bool occlusion=true;std::chrono::steady_clock::time_point last=std::chrono::steady_clock::now();
+ struct Voice {IXAudio2SourceVoice* voice=nullptr;Wave wave;AudioCommand command;float occluded=0;~Voice(){if(voice)voice->DestroyVoice();}};
  std::map<std::uint64_t,std::unique_ptr<Voice>> voices;
- Impl(){Need(SUCCEEDED(XAudio2Create(&engine,0)),"XAudio2 initialization failed.");auto result=engine->CreateMasteringVoice(&master);if(FAILED(result)){engine->Release();engine=nullptr;throw std::runtime_error("Cannot open audio output device. HRESULT: "+std::to_string(unsigned(result)));}XAUDIO2_VOICE_DETAILS details;master->GetVoiceDetails(&details);channels=details.InputChannels;}
- ~Impl(){voices.clear();if(master)master->DestroyVoice();if(engine)engine->Release();}
- void Play(const std::filesystem::path& root,const AudioCommand& command){Need(voices.size()<64||voices.count(command.id),"Audio voice limit is 64.");auto next=std::make_unique<Voice>();next->command=command;next->wave=ReadAudio(Asset(root,command.path));Need(!command.spatial||next->wave.format.nChannels==1,"Spatial audio must be mono.");Need(SUCCEEDED(engine->CreateSourceVoice(&next->voice,&next->wave.format,0,4.0f)),"Audio voice creation failed.");XAUDIO2_BUFFER buffer{};buffer.AudioBytes=unsigned(next->wave.bytes.size());buffer.pAudioData=next->wave.bytes.data();buffer.Flags=XAUDIO2_END_OF_STREAM;buffer.LoopCount=command.loop?XAUDIO2_LOOP_INFINITE:0;Need(SUCCEEDED(next->voice->SubmitSourceBuffer(&buffer)),"Audio buffer submission failed.");voices[command.id]=std::move(next);}
+ Impl(){Need(SUCCEEDED(XAudio2Create(&engine,0)),"XAudio2 initialization failed.");auto result=engine->CreateMasteringVoice(&master);if(FAILED(result)){engine->Release();engine=nullptr;throw std::runtime_error("Cannot open audio output device. HRESULT: "+std::to_string(unsigned(result)));}XAUDIO2_VOICE_DETAILS details;master->GetVoiceDetails(&details);channels=details.InputChannels;sampleRate=details.InputSampleRate;
+  IUnknown* effect=nullptr;if(SUCCEEDED(XAudio2CreateReverb(&effect,0))){XAUDIO2_EFFECT_DESCRIPTOR descriptor{effect,TRUE,2};XAUDIO2_EFFECT_CHAIN chain{1,&descriptor};if(FAILED(engine->CreateSubmixVoice(&reverb,2,sampleRate,0,0,nullptr,&chain)))reverb=nullptr;effect->Release();if(reverb)reverb->SetVolume(0);}}
+ ~Impl(){voices.clear();if(reverb)reverb->DestroyVoice();if(master)master->DestroyVoice();if(engine)engine->Release();}
+ void Play(const std::filesystem::path& root,const AudioCommand& command){Need(voices.size()<64||voices.count(command.id),"Audio voice limit is 64.");auto next=std::make_unique<Voice>();next->command=command;next->wave=ReadAudio(Asset(root,command.path));Need(!command.spatial||next->wave.format.nChannels==1,"Spatial audio must be mono.");
+  XAUDIO2_SEND_DESCRIPTOR sends[2]={{0,master},{0,reverb}};XAUDIO2_VOICE_SENDS list{reverb?2u:1u,sends};
+  Need(SUCCEEDED(engine->CreateSourceVoice(&next->voice,&next->wave.format,XAUDIO2_VOICE_USEFILTER,4.0f,nullptr,&list)),"Audio voice creation failed.");XAUDIO2_BUFFER buffer{};buffer.AudioBytes=unsigned(next->wave.bytes.size());buffer.pAudioData=next->wave.bytes.data();buffer.Flags=XAUDIO2_END_OF_STREAM;buffer.LoopCount=command.loop?XAUDIO2_LOOP_INFINITE:0;Need(SUCCEEDED(next->voice->SubmitSourceBuffer(&buffer)),"Audio buffer submission failed.");voices[command.id]=std::move(next);}
+ void Reverb(const std::string& preset,float mix){
+  if(!reverb)return;if(preset=="off"||mix<=0){Need(SUCCEEDED(reverb->SetVolume(0)),"Cannot set reverb.");return;}
+  XAUDIO2FX_REVERB_I3DL2_PARAMETERS room=XAUDIO2FX_I3DL2_PRESET_ROOM;
+  if(preset=="hall")room=XAUDIO2FX_I3DL2_PRESET_CONCERTHALL;else if(preset=="cave")room=XAUDIO2FX_I3DL2_PRESET_CAVE;else if(preset=="forest")room=XAUDIO2FX_I3DL2_PRESET_FOREST;else if(preset=="underwater")room=XAUDIO2FX_I3DL2_PRESET_UNDERWATER;
+  room.WetDryMix=100;XAUDIO2FX_REVERB_PARAMETERS native{};ReverbConvertI3DL2ToNative(&room,&native);
+  Need(SUCCEEDED(reverb->SetEffectParameters(0,&native,sizeof(native)))&&SUCCEEDED(reverb->SetVolume(mix)),"Cannot set reverb.");}
 };
 GameAudio::GameAudio()=default;GameAudio::~GameAudio()=default;
 unsigned GameAudio::Voices()const{return m_Impl?unsigned(m_Impl->voices.size()):0;}
-void GameAudio::Update(const std::filesystem::path& root,std::vector<AudioCommand>& commands,const std::array<float,3>& listener,const std::array<float,3>& right,bool paused,std::vector<std::uint64_t>* finished,std::map<std::uint64_t,AudioMeter>* meters){
+float GameAudio::Occlusion(std::uint64_t id)const{if(!m_Impl)return -1;auto found=m_Impl->voices.find(id);return found==m_Impl->voices.end()?-1.f:found->second->occluded;}
+void GameAudio::Update(const std::filesystem::path& root,std::vector<AudioCommand>& commands,const std::array<float,3>& listener,const std::array<float,3>& right,bool paused,std::vector<std::uint64_t>* finished,std::map<std::uint64_t,AudioMeter>* meters,const std::function<bool(const std::array<float,3>&,const std::array<float,3>&)>& blocked){
  if(meters)meters->clear();if(!m_Impl&&commands.empty())return;if(!m_Impl)m_Impl=std::make_unique<Impl>();auto& audio=*m_Impl;
- for(auto& command:commands){if(command.kind=="play")audio.Play(root,command);else if(command.kind=="stop")audio.voices.erase(command.id);else if(command.kind=="stop_all")audio.voices.clear();else if(command.kind=="update"){auto found=audio.voices.find(command.id);if(found!=audio.voices.end()){auto& current=found->second->command;current.volume=command.volume;current.pitch=command.pitch;current.position=command.position;}}}commands.clear();
- for(auto it=audio.voices.begin();it!=audio.voices.end();){auto& v=*it->second;XAUDIO2_VOICE_STATE state{};v.voice->GetState(&state);if(!state.BuffersQueued){if(finished&&finished->size()<256)finished->push_back(it->first);it=audio.voices.erase(it);continue;}auto frame=state.SamplesPlayed;auto total=v.wave.bytes.size()/v.wave.format.nBlockAlign;if(v.command.loop)frame%=total;if(meters){auto window=std::max<DWORD>(1,v.wave.format.nSamplesPerSec/100);float amplitude=v.wave.envelope[std::min<size_t>(frame/window,v.wave.envelope.size()-1)];(*meters)[it->first]={paused?0.f:amplitude,double(frame)/v.wave.format.nSamplesPerSec};}float volume=v.command.volume;if(v.command.spatial){std::array<float,3> offset;float square=0,dot=0;for(int i=0;i<3;++i){offset[i]=v.command.position[i]-listener[i];square+=offset[i]*offset[i];dot+=offset[i]*right[i];}float distance=std::sqrt(square);volume/=1+square*.04f;float pan=distance>.001f?std::clamp(dot/distance,-1.f,1.f):0;std::vector<float> matrix(audio.channels,0);if(audio.channels==1)matrix[0]=1;else {matrix[0]=std::sqrt((1-pan)*.5f);matrix[1]=std::sqrt((1+pan)*.5f);}Need(SUCCEEDED(v.voice->SetOutputMatrix(audio.master,1,audio.channels,matrix.data())),"Cannot update spatial audio.");}Need(SUCCEEDED(v.voice->SetVolume(volume))&&SUCCEEDED(v.voice->SetFrequencyRatio(v.command.pitch)),"Cannot update audio voice.");Need(SUCCEEDED(paused?v.voice->Stop():v.voice->Start()),"Cannot pause/resume audio.");++it;}
+ const auto now=std::chrono::steady_clock::now();const float dt=std::clamp(std::chrono::duration<float>(now-audio.last).count(),0.f,.25f);audio.last=now;
+ for(auto& command:commands){if(command.kind=="play")audio.Play(root,command);else if(command.kind=="stop")audio.voices.erase(command.id);else if(command.kind=="stop_all")audio.voices.clear();else if(command.kind=="reverb")audio.Reverb(command.path,command.volume);else if(command.kind=="occlusion")audio.occlusion=command.volume>.5f;else if(command.kind=="update"){auto found=audio.voices.find(command.id);if(found!=audio.voices.end()){auto& current=found->second->command;current.volume=command.volume;current.pitch=command.pitch;current.position=command.position;}}}commands.clear();
+ // Horizontal listener forward from its right vector (Application passes right = (f.z, 0, -f.x)).
+ const std::array<float,3> forward{-right[2],0,right[0]};
+ for(auto it=audio.voices.begin();it!=audio.voices.end();){auto& v=*it->second;XAUDIO2_VOICE_STATE state{};v.voice->GetState(&state);if(!state.BuffersQueued){if(finished&&finished->size()<256)finished->push_back(it->first);it=audio.voices.erase(it);continue;}auto frame=state.SamplesPlayed;auto total=v.wave.bytes.size()/v.wave.format.nBlockAlign;if(v.command.loop)frame%=total;if(meters){auto window=std::max<DWORD>(1,v.wave.format.nSamplesPerSec/100);float amplitude=v.wave.envelope[std::min<size_t>(frame/window,v.wave.envelope.size()-1)];(*meters)[it->first]={paused?0.f:amplitude,double(frame)/v.wave.format.nSamplesPerSec};}
+  float volume=v.command.volume,cutoff=1;
+  if(v.command.spatial){std::array<float,3> offset;float square=0,dot=0,front=0;for(int i=0;i<3;++i){offset[i]=v.command.position[i]-listener[i];square+=offset[i]*offset[i];dot+=offset[i]*right[i];front+=offset[i]*forward[i];}float distance=std::sqrt(square);volume/=1+square*.04f;float pan=distance>.001f?std::clamp(dot/distance,-1.f,1.f):0;std::vector<float> matrix(audio.channels,0);if(audio.channels==1)matrix[0]=1;else {matrix[0]=std::sqrt((1-pan)*.5f);matrix[1]=std::sqrt((1+pan)*.5f);}Need(SUCCEEDED(v.voice->SetOutputMatrix(audio.master,1,audio.channels,matrix.data())),"Cannot update spatial audio.");
+   // Occlusion: sweep from the listener to 0.6 m short of the source (its own collider), smoothed over ~0.15 s.
+   float target=0;if(audio.occlusion&&blocked&&distance>.8f){std::array<float,3> stop;for(int i=0;i<3;++i)stop[i]=v.command.position[i]-offset[i]/distance*.6f;target=blocked(listener,stop)?1.f:0.f;}
+   v.occluded+=(target-v.occluded)*std::min(1.f,dt*7);volume*=1-.55f*v.occluded;
+   // Simple head shadow: sources behind the listener lose some treble.
+   const float behind=distance>.001f?std::clamp(-front/distance,0.f,1.f):0;cutoff=(1-.85f*v.occluded)*(1-.15f*behind);}
+  XAUDIO2_FILTER_PARAMETERS filter{LowPassFilter,[&]{/* cutoff 1 = open (fs/6, coefficient 1); lower values fall exponentially towards 300 Hz */const float top=float(v.wave.format.nSamplesPerSec)/6,hz=300*std::pow(top/300,std::clamp(cutoff,0.f,1.f));return std::min(1.f,2*std::sin(3.14159265f*hz/float(v.wave.format.nSamplesPerSec)));}(),1.f};
+  Need(SUCCEEDED(v.voice->SetFilterParameters(&filter))&&SUCCEEDED(v.voice->SetVolume(volume))&&SUCCEEDED(v.voice->SetFrequencyRatio(v.command.pitch)),"Cannot update audio voice.");Need(SUCCEEDED(paused?v.voice->Stop():v.voice->Start()),"Cannot pause/resume audio.");++it;}
 }
 AudioClipInfo ProbeAudioFile(const std::filesystem::path& file){
  struct Apartment{HRESULT result=CoInitializeEx(nullptr,COINIT_MULTITHREADED);~Apartment(){if(SUCCEEDED(result))CoUninitialize();}} apartment;

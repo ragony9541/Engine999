@@ -82,6 +82,8 @@ cbuffer Lighting : register(b2)
     float4 aoKernel[64];
     float4 decalCount;
     ProjectedDecal decals[16];
+    float4 sunLight; // direction towards the sun (raster sky / default)
+    float4 sunTint;  // sun colour (physical sky: sunset red, night 0)
 };
 
 float SampleLocalShadow(LocalLight light, float3 position, float3 normal, bool volume, bool softShadow)
@@ -834,7 +836,7 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     float3 strand=0;[branch]if(characterType==3){float3 dpdx=ddx(input.worldPosition),dpdy=ddy(input.worldPosition);float2 duvdx=ddx(input.uv),duvdy=ddy(input.uv);strand=dpdy*duvdx.x-dpdx*duvdy.x;strand-=n*dot(strand,n);if(dot(strand,strand)<1e-8)strand=cross(n,abs(n.y)<.95?float3(0,1,0):float3(1,0,0));strand=normalize(strand);}
     if(characterType==2){roughness=pow(saturate(lerp(pow(roughness,4),pow(.06,4),characterSettings.z)+filteredAlpha2),.25);metallic=0;}
     if(characterType==1)metallic=0;
-    float3 l = normalize(float3(-0.5f, 1, -0.75f));
+    float3 l = sunLight.xyz;
     float ndv = saturate(dot(n, v));
     float dielectric=characterType==2?.025:characterType==1?.028:.04;float3 f0 = lerp(float3(dielectric,dielectric,dielectric), color.rgb, metallic);
     float3 geometricNormal = normalize(input.normal) * (frontFace ? 1 : -1);
@@ -844,10 +846,10 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     [branch] if (!fastPass && cascadeOptions.z > 0)
     {
     direct = EvaluateCharacter(color.rgb, roughness, metallic, n, v, l,dielectric,characterType,characterType==1?characterSettings.y:0)
-        * 3.0 * cascadeOptions.z * ShadowVisibility(input.worldPosition);
-    if(characterType==3)direct+=HairHighlight(color.rgb,roughness,strand,n,v,l,characterSettings.w)*3.0*cascadeOptions.z*ShadowVisibility(input.worldPosition);
+        * 3.0 * cascadeOptions.z * sunTint.rgb * ShadowVisibility(input.worldPosition);
+    if(characterType==3)direct+=HairHighlight(color.rgb,roughness,strand,n,v,l,characterSettings.w)*3.0*cascadeOptions.z*sunTint.rgb*ShadowVisibility(input.worldPosition);
     if (subsurface.a > 0)
-        direct += ThinTransmission(color.rgb, metallic, geometricNormal, v, l) * 3.0 * cascadeOptions.z
+        direct += ThinTransmission(color.rgb, metallic, geometricNormal, v, l) * 3.0 * cascadeOptions.z * sunTint.rgb
             * ShadowVisibility(input.worldPosition + l * 0.015);
     }
     [loop]
@@ -1146,7 +1148,7 @@ float4 CalculateFog(int2 pixel, bool coefficients)
     {
         float4 forwardPoint = mul(float4(0,0,1,1),inverseViewProjection);
         float3 forward = normalize(forwardPoint.xyz/forwardPoint.w-skyCameraPosition.xyz);
-        float3 sunDirection = normalize(float3(-0.5,1,-0.75));
+        float3 sunDirection = sunLight.xyz;
         float cosine = dot(direction,sunDirection);
         float g = 0.35;
         float phase = (1-g*g)/(12.5663706*pow(max(1+g*g-2*g*cosine,0.001),1.5));
@@ -1172,7 +1174,7 @@ float4 CalculateFog(int2 pixel, bool coefficients)
             previousDistance = nextDistance;
             if (nextTransmission < 0.001) break;
         }
-        result += float3(1,0.96,0.88)*3.0*cascadeOptions.z*phase*scattering + localScattering;
+        result += float3(1,0.96,0.88)*sunTint.rgb*3.0*cascadeOptions.z*phase*scattering + localScattering;
     }
     // Full-resolution composition blends scattering + destination * T.
     // No scene-color copy or sampled read of the destination is necessary.

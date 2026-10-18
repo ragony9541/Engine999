@@ -3,6 +3,7 @@
 #include <cmath>
 #include "D3D12RaytracingScene.h"
 #include "Engine/renderer/scene/Atmosphere.h"
+#include "Engine/renderer/resources/HdrImage.h"
 #include "Engine/renderer/FluidPass.h"
 #include <DirectXMath.h>
 #include <array>
@@ -78,6 +79,12 @@ public:
     // Physical sky + sun (B-6). Disabled keeps the original gradient sky. Changing the time of
     // day recomputes the sky LUT on the CPU (about 1 ms) and restarts accumulation only.
     void SetAtmosphere(const AtmosphereSettings& settings);
+// Same, and resizes the sky texture when clouds (graphics.rt.clouds > 0) need the 1024x512 sky (waits for the GPU then).
+void SetAtmosphere(D3D12CommandContext& context,const AtmosphereSettings& settings);
+// Equirect HDRI sky (lighting + background) while the physical sky is off; nullptr = gradient.
+// Resampled into a 1024x512 sky LUT on the CPU; waits for the GPU when the texture changes size.
+void SetHdri(D3D12CommandContext& context,std::shared_ptr<const HdrImage> image,float intensity=1,float rotation=0);
+bool HdriActive()const{return m_Hdri&&!m_AtmosphereSettings.enabled;}
     // HDR output (C-5): the tone pass writes linear scRGB (1.0 = 80 nits) into an FP16 output
     // instead of sRGB 8-bit. paperWhite 80..500 nits (SDR white), peak 400..10000 nits.
     void SetHdr(bool enabled,float paperWhite,float peak);bool IsHdr()const{return m_Hdr;}
@@ -198,7 +205,7 @@ private:
     // use are copied (A-6). Static large scenes no longer re-upload every object each frame.
     std::array<void*,2> m_ObjectMapped{};std::array<std::vector<UINT>,2> m_ObjectDirty;std::array<std::vector<unsigned char>,2> m_ObjectDirtyFlag;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_Frames,m_Times;
-    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_SkyLut;Microsoft::WRL::ComPtr<ID3D12Resource> m_SkyTexture;D3D12_RESOURCE_STATES m_SkyTextureState=D3D12_RESOURCE_STATE_COMMON;UINT64 m_SkyTextureVersion=0;AtmosphereSettings m_AtmosphereSettings;AtmosphereState m_Atmosphere;UINT64 m_AtmosphereUpdates=0;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_SkyLut;Microsoft::WRL::ComPtr<ID3D12Resource> m_SkyTexture;D3D12_RESOURCE_STATES m_SkyTextureState=D3D12_RESOURCE_STATE_COMMON;UINT64 m_SkyTextureVersion=0;AtmosphereSettings m_AtmosphereSettings;AtmosphereState m_Atmosphere;UINT64 m_AtmosphereUpdates=0;std::shared_ptr<const HdrImage> m_Hdri;float m_HdriIntensity=1,m_HdriRotation=0;std::vector<DirectX::XMFLOAT4> m_HdriLut,m_SkyUpload;UINT m_SkyWidth=AtmosphereState::LutWidth,m_SkyHeight=AtmosphereState::LutHeight;void CreateSkyResources(UINT width,UINT height);std::vector<DirectX::XMFLOAT4> m_CloudLut;bool CloudyAtmosphere()const{return m_AtmosphereSettings.enabled&&m_AtmosphereSettings.clouds>0;}void EnsureSkySize(D3D12CommandContext* context);
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_DecalBuffers;std::unordered_map<const Texture*,UINT> m_DecalSlots;
     float m_MegaGeometryError=1;bool m_Hdr=false;float m_HdrPaperWhite=200,m_HdrPeak=1000;
     bool m_SceneLobes=false;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_LobesState;

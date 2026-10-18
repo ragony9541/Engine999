@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Engine_999_V3 VERSION 1.4.0.1 LANGUAGES CXX RC)
+project(Engine_999_V3 VERSION 1.5.0.0 LANGUAGES CXX RC)
 if(MSVC)
  # Keep Ninja's /showIncludes parser independent of the Windows display language.
  # Existing compiler caches may contain a corrupted localized prefix.
@@ -200,6 +200,7 @@ add_library(EngineRuntime STATIC
     Engine/renderer/scene/Camera.cpp
     Engine/renderer/scene/Atmosphere.h
     Engine/renderer/scene/Atmosphere.cpp
+    Engine/renderer/scene/SkyImage.cpp
     Engine/renderer/scene/Camera.h
     Engine/renderer/scene/Visibility.h
 )
@@ -1036,6 +1037,7 @@ if(BUILD_TESTING)
  set_tests_properties(NetworkTests PROPERTIES TIMEOUT 300 LABELS gameplay)
  if(E999_RUBY)
   add_test(NAME GameplayRubyTests COMMAND "${E999_RUBY}" "${CMAKE_CURRENT_SOURCE_DIR}/Tests/GameplayRubyTests.rb")
+  add_test(NAME GameUiRubyTests COMMAND "${E999_RUBY}" "${CMAKE_CURRENT_SOURCE_DIR}/Tests/GameUiRubyTests.rb")
  endif()
  add_test(NAME AdvancedSkeletonTests COMMAND SkeletonTests "${CMAKE_CURRENT_SOURCE_DIR}/Assets/GameplayAdvancedDemo/Mannequin.glb" --advanced)
  set_tests_properties(AdvancedSkeletonTests PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
@@ -1450,6 +1452,11 @@ target_link_libraries(RasterMaterialMapsTests PRIVATE EngineRuntime d3dcompiler)
 add_dependencies(RasterMaterialMapsTests CubeShader DxrShaders)
 add_test(NAME RasterMaterialMapsTests COMMAND RasterMaterialMapsTests)
 set_tests_properties(RasterMaterialMapsTests PROPERTIES TIMEOUT 600 LABELS gpu RUN_SERIAL TRUE)
+add_executable(SkyEnvironmentTests Tests/SkyEnvironmentTests.cpp)
+target_link_libraries(SkyEnvironmentTests PRIVATE EngineRuntime d3dcompiler)
+add_dependencies(SkyEnvironmentTests CubeShader DxrShaders)
+add_test(NAME SkyEnvironmentTests COMMAND SkyEnvironmentTests)
+set_tests_properties(SkyEnvironmentTests PROPERTIES TIMEOUT 600 LABELS gpu RUN_SERIAL TRUE)
 add_executable(RtMaterialLobesTests Tests/RtMaterialLobesTests.cpp)
 target_link_libraries(RtMaterialLobesTests PRIVATE EngineRuntime d3dcompiler)
 add_dependencies(RtMaterialLobesTests DxrShaders)

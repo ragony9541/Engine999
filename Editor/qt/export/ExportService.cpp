@@ -9,6 +9,7 @@
 #include <fstream>
 #include <sstream>
 #include <algorithm>
+#include <regex>
 #include <stdexcept>
 
 namespace e999 {
@@ -30,6 +31,25 @@ void Runtime(std::vector<package::Source>& files,const std::filesystem::path& ro
  for(auto name:{"msvcp140.dll","msvcp140_1.dll","msvcp140_2.dll","msvcp140_atomic_wait.dll","msvcp140_codecvt_ids.dll","vcruntime140.dll","vcruntime140_1.dll","vcruntime140_threads.dll","concrt140.dll"})Add(files,root/"Runtime/VC"/name,name);
  Tree(files,root/"Shaders","Shaders");Tree(files,root/"Runtime/ruby","Runtime/ruby");Tree(files,root/"Assets/Environments","Assets/Environments");Tree(files,root/"Assets/Textures","Assets/Textures");Add(files,root/"Assets/DemoCube.E999","Assets/DemoCube.E999");Add(files,root/"Assets/Studio/Worker.rb","Assets/Studio/Worker.rb");Add(files,root/"Assets/Studio/GameServices.rb","Assets/Studio/GameServices.rb");Add(files,root/"Assets/Studio/Gameplay.rb","Assets/Studio/Gameplay.rb");Add(files,root/"Assets/Editor/Licenses/PhysX.txt","Licenses/PhysX.txt");
 }
+// Leaves out NVIDIA runtimes a game's scripts never enable: NRC (CUDA/NVRTC, ~95 MB) and the
+// DLSS SR / RR / FG models (~110 MB). Conservative: any assignment of the option to something
+// other than a literal false/0 (including variables) keeps the runtime. A missing runtime only
+// disables that feature in the engine, as on GPUs without it.
+void TrimUnusedRuntimes(std::vector<package::Source>& files,const std::filesystem::path& scripts){
+ std::string text;
+ if(std::filesystem::exists(scripts))for(auto& entry:std::filesystem::recursive_directory_iterator(scripts))if(entry.is_regular_file()&&entry.path().extension()==L".rb"){std::ifstream input(entry.path(),std::ios::binary);std::ostringstream content;content<<input.rdbuf();text+=content.str();text+='\n';}
+ auto stripped=std::regex_replace(text,std::regex("#[^\\n]*"),""); // comments document every option
+ auto enabled=[&](const char* key){return std::regex_search(stripped,std::regex(std::string("[\"':.]?\\b")+key+"\\b[\"']?\\s*(=>|:|=)(?!=)\\s*(?!false\\b|0\\b|nil\\b)\\S"));};
+ const bool nrc=enabled("(rt_)?nrc");bool sr=false;
+ // Legacy flat API: graphics.dlss_quality / graphics.frame_multiplier (graphics.rt.* follow rt.dlss / rt.frame_generation).
+ auto flat=[&](const std::string& key,const std::string& off){return std::regex_search(stripped,std::regex("(graphics\\.|[\"'])"+key+"[\"']?\\s*(=>|=)(?!=)\\s*(?!"+off+")\\S|\\b"+key+":\\s+(?!"+off+")\\S"));};
+ sr=enabled("(rt_)?dlss")||flat("dlss_quality","0\\b|:off\\b|[\"']off[\"']|false\\b|nil\\b");
+ const bool rr=sr&&enabled("(rt_)?ray_reconstruction"),fg=enabled("(rt_)?frame_generation")||flat("frame_multiplier","[01]\\b|false\\b|nil\\b");
+ std::vector<std::string> drop;
+ if(!nrc)drop.insert(drop.end(),{"NRC_D3D12.dll","cudart64_12.dll","nvrtc-builtins64_128.dll","nvrtc64_120_0.dll","nrc.license.txt"});
+ if(!sr)drop.push_back("nvngx_dlss.dll");if(!rr)drop.push_back("nvngx_dlssd.dll");if(!fg)drop.push_back("nvngx_dlssg.dll");
+ files.erase(std::remove_if(files.begin(),files.end(),[&](const package::Source& file){return std::find(drop.begin(),drop.end(),file.name)!=drop.end();}),files.end());
+}
 ExportReport Report(const std::vector<package::Source>& files){ExportReport result;result.files=files.size();for(auto& file:files)result.bytes+=std::filesystem::file_size(file.file);return result;}
 void Sort(std::vector<package::Source>& files){std::sort(files.begin(),files.end(),[](auto& a,auto& b){return a.name<b.name;});}
 void ReleaseOnly(const std::filesystem::path& root){Need(std::filesystem::exists(root/"Runtime/release.ready"),"Game/editor distribution requires a Release runtime. Open the Release Editor or select its bin folder.");}
@@ -42,6 +62,7 @@ ExportReport ExportService::Game(const std::filesystem::path& runtime,const std:
  // Released games never ship the Agility preview runtime (development-only licence) or its
  // Neural Shading variant; rt.neural_shading falls back to the analytic BRDF on players' PCs.
  files.erase(std::remove_if(files.begin(),files.end(),[](const package::Source& file){return file.name=="Shaders/PureRtNeural.cso";}),files.end());
+ TrimUnusedRuntimes(files,document.root/"Scripts");
  Add(files,metadata.path,"Project/Game.e999project");Add(files,EnsureGameIdentity(document.root),"Project/Game.id");Tree(files,document.root/"Scripts","Project/Scripts");Tree(files,document.root/"Assets","Project/Assets",false,true);for(auto& entry:std::filesystem::directory_iterator(document.root))if(entry.is_regular_file()&&entry.path().extension()==L".e999project"){ProjectDocument scene;scene.Load(entry.path());scene.ValidateAssets();for(auto& node:scene.session.objects)if(!node.script.empty())Need(std::filesystem::is_regular_file(document.root/"Scripts"/node.script),"Scene script is missing.");auto name=entry.path().filename();if(name==L"Game.e999project"){Need(entry.path()==document.file,"Rename the other Game.e999project scene before export.");continue;}Add(files,entry.path(),"Project/"+package::Utf8(name));}Sort(files);auto report=Report(files);package::Build(runtime/"GameLauncher.exe",files,output,progress);return report;
 }
 ExportReport ExportService::EditorKit(const std::filesystem::path& runtime,const std::filesystem::path& output,const package::Progress& progress){

@@ -47,10 +47,10 @@ class StudioGraphicsGroup
   end
 end
 class StudioGraphics
-  KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure renderer width height bloom_strength exposure fog_density fog_start environment sun rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_skin_mean_free_path rt_skin_anisotropy rt_skin_steps rt_texture_filter rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_omm_level rt_ser rt_nrc rt_nrc_bounds rt_nrc_threshold rt_nrc_iterations rt_nrc_learning_rate rt_sharc rt_sharc_scale rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_focus_distance rt_lens_radius rt_motion_blur rt_shutter_fraction rt_advanced_glass rt_glass_dispersion rt_advanced_volume rt_volume_height_falloff rt_volume_noise rt_volume_anisotropy rt_volume_bounces rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise rt_bounces dlss_quality dlss_model frame_multiplier half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug ao_samples ssr_steps normal_strength preserve_aspect rt_accumulation rt_exposure rt_auto_exposure rt_auto_exposure_speed rt_color_grading rt_saturation rt_contrast rt_temperature rt_sky rt_time_of_day rt_sun_azimuth rt_latitude rt_sun_intensity rt_sky_haze rt_sun_size rt_hdr rt_hdr_paper_white rt_hdr_peak rt_mega_geometry_error fluid fluid_cell_size fluid_emission rt_neural_shading]
+  KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure renderer width height bloom_strength exposure fog_density fog_start environment sun rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_skin_mean_free_path rt_skin_anisotropy rt_skin_steps rt_texture_filter rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_omm_level rt_ser rt_nrc rt_nrc_bounds rt_nrc_threshold rt_nrc_iterations rt_nrc_learning_rate rt_sharc rt_sharc_scale rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_focus_distance rt_lens_radius rt_motion_blur rt_shutter_fraction rt_advanced_glass rt_glass_dispersion rt_advanced_volume rt_volume_height_falloff rt_volume_noise rt_volume_anisotropy rt_volume_bounces rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise rt_bounces dlss_quality dlss_model frame_multiplier half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug ao_samples ssr_steps normal_strength preserve_aspect rt_accumulation rt_exposure rt_auto_exposure rt_auto_exposure_speed rt_color_grading rt_saturation rt_contrast rt_temperature rt_sky rt_time_of_day rt_sun_azimuth rt_latitude rt_sun_intensity rt_sky_haze rt_sun_size rt_clouds rt_hdr rt_hdr_paper_white rt_hdr_peak rt_mega_geometry_error fluid fluid_cell_size fluid_emission rt_neural_shading hdri_map hdri_intensity hdri_rotation]
   BOOLEAN_KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_ser rt_nrc rt_sharc rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_motion_blur rt_advanced_glass rt_advanced_volume rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug preserve_aspect rt_accumulation rt_auto_exposure rt_color_grading rt_sky rt_hdr fluid rt_neural_shading].freeze
-  RASTER=%i[ssao gtao ssr bloom taa fog dynamic_probe auto_exposure half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight ao_debug motion_debug cascade_debug ao_samples ssr_steps bloom_strength exposure fog_density fog_start environment sun normal_strength fluid fluid_cell_size fluid_emission].to_h { |k| [k,k] }.freeze
-  RT=KEYS.select { |k| k.to_s.start_with?('rt_') }.to_h { |k| [k.to_s.delete_prefix('rt_').to_sym,k] }.merge(%i[bloom bloom_strength fog fog_density fog_start wind fluid fluid_cell_size fluid_emission dlss_quality dlss_model frame_multiplier].to_h { |k| [k,k] }).merge(dlss: :dlss_quality, frame_generation: :frame_multiplier, texture_filtering: :rt_texture_filter, transformer_model: :dlss_model).freeze
+  RASTER=%i[ssao gtao ssr bloom taa fog dynamic_probe auto_exposure half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight ao_debug motion_debug cascade_debug ao_samples ssr_steps bloom_strength exposure fog_density fog_start environment sun normal_strength fluid fluid_cell_size fluid_emission hdri_map hdri_intensity hdri_rotation].to_h { |k| [k,k] }.merge(sky: :rt_sky,time_of_day: :rt_time_of_day,sun_azimuth: :rt_sun_azimuth,latitude: :rt_latitude,sky_haze: :rt_sky_haze,clouds: :rt_clouds).freeze
+  RT=KEYS.select { |k| k.to_s.start_with?('rt_') }.to_h { |k| [k.to_s.delete_prefix('rt_').to_sym,k] }.merge(%i[bloom bloom_strength fog fog_density fog_start wind fluid fluid_cell_size fluid_emission dlss_quality dlss_model frame_multiplier hdri_map hdri_intensity hdri_rotation].to_h { |k| [k,k] }).merge(dlss: :dlss_quality, frame_generation: :frame_multiplier, texture_filtering: :rt_texture_filter, transformer_model: :dlss_model).freeze
   def initialize; @changes={}; @profiles={raster:{},rt:{}}; @renderer=:raster; @profile_dirty=false; end
   KEYS.each { |key| define_method("#{key}=") { |value| validate_bool(key,value); @changes[key]=value; if key==:renderer; @renderer=value; @profile_dirty=true; end } }
   def use_rt=(value); raise 'use_rt must be true or false' unless value==true || value==false; self.renderer=value ? :rt : :raster; end
@@ -59,6 +59,7 @@ class StudioGraphics
   def rt; @rt ||= StudioGraphicsGroup.new(self,:rt); end
   def validate_bool(key,value)
     raise "#{key} must be true or false" if BOOLEAN_KEYS.include?(key) && value!=true && value!=false
+    raise 'hdri_map must be "" or an Assets/....hdr / .exr path' if key==:hdri_map && !(value.is_a?(String) && (value.empty? || (value.start_with?('Assets/') && !value.include?('..') && !value.include?('\\') && !value.match?(/[\t\r\n]/) && value.downcase.end_with?('.hdr','.exr'))))
   end
   def profile(scope,key,value)
     map=scope==:raster ? RASTER : RT; validate_bool(map.fetch(key),value) unless %i[dlss frame_generation texture_filtering transformer_model].include?(key)
@@ -100,6 +101,8 @@ class PreviewGraphics
       return false if node[1][1]=='false'
       raise 'Use literal values in preview graphics settings'
     when :symbol_literal then node[1][1][1].to_sym
+    when :string_literal
+      parts=node[1][1..]||[];raise 'Use plain string literals in preview graphics settings' unless parts.all? { |part| part[0]==:@tstring_content };parts.map { |part| part[1] }.join
     when :array then (node[1]||[]).map { |v| value(v) }
     when :unary
       v=value(node[2]); return -v if node[1]==:-@; return +v if node[1]==:+@
@@ -265,9 +268,22 @@ class StudioInput
   def initialize; @down=Array.new(256,false);@pressed=Array.new(256,false);@mouse_delta=[0,0];end
   def assign(fields);@mouse_delta=fields.shift(2).map { |v| Float(v) };256.times { |i| @down[i]=fields.shift=='1';@pressed[i]=fields.shift=='1' };end
   def code(key); return key if key.is_a?(Integer)&&key.between?(0,255);return KEYS.fetch(key) if key.is_a?(Symbol)&&KEYS.key?(key);text=key.to_s.upcase;raise 'Unknown input key' unless text.size==1&&text.ord.between?(48,90);text.ord;end
-  def down?(key);@down[code(key)];end
-  def pressed?(key);@pressed[code(key)];end
+  # While a UI text field has focus (ui.typing?), keyboard keys read as up for scripts; mouse buttons stay.
+  attr_accessor :typing
+  def down?(key);c=code(key);return false if @typing&&!MOUSE.include?(c);@down[c];end
+  def pressed?(key);c=code(key);return false if @typing&&!MOUSE.include?(c);@pressed[c];end
+  def raw_pressed?(key);@pressed[code(key)];end
+  MOUSE=[1,2,4].freeze
   def axis(negative,positive);(down?(positive) ? 1.0 : 0.0)-(down?(negative) ? 1.0 : 0.0);end
+  # Typed text this tick (UTF-8, IME-committed Hangul included; "\b" backspace, "\r" enter),
+  # mouse wheel steps (+ away from the user) and the cursor on the 1280x720 UI canvas (nil outside).
+  def text;@text||='';end
+  def wheel;@wheel||=0.0;end
+  def cursor;@cursor;end
+  def text_assign(fields)
+    @wheel=Float(fields[0]);x,y=Float(fields[1]),Float(fields[2]);@cursor=x>=0&&y>=0 ? [x,y] : nil
+    @text=fields[3].nil?||fields[3]=='-' ? '' : [fields[3]].pack('H*').force_encoding('UTF-8').scrub('')
+  end
   # XInput pads 0..3: input.gamepad(0).down?(:a), .pressed?(:start), .left_stick => [x,y] (-1..1),
   # .left_trigger (0..1); input.rumble(0, low, high) with motor speeds 0..1 (0,0 stops).
   def commands;@commands||=[];end
@@ -512,6 +528,8 @@ while (line=STDIN.gets)
       entities.fetch(Integer(fields[0])).world_position=fields.drop(1).map { |v| Float(v) }
     when 'INPUT'
       input.assign(fields)
+    when 'TEXT'
+      input.text_assign(fields)
     when 'GAMEPAD'
       input.gamepad_assign(fields)
     when 'NET_STATE'
@@ -537,11 +555,11 @@ while (line=STDIN.gets)
     when 'CONTACT'
       a=Integer(fields[0]); b=Integer(fields[1]); config&.on_collision(a,b); behaviours[a]&.on_collision(b); behaviours[b]&.on_collision(a)
     when 'TICK'
-      dt=Float(fields[0]);gameplay&.update(dt); config&.update(dt); behaviours.each_value { |b| b.update(dt) };physics.nav.update(dt)
+      dt=Float(fields[0]);ui.input_tick(input,dt);gameplay&.update(dt); config&.update(dt); behaviours.each_value { |b| b.update(dt) };physics.nav.update(dt)
       sequencer.update(dt);animation.update(dt);skeletal.update(dt);camera.update(dt);camera.commands.each { |command| protocol.puts(command.join("\t")) };camera.commands.clear
       entities.each_value { |e| next unless e.changed?; protocol.puts(['ENTITY',e.id,*e.validate].join("\t")); e.mark_sent }
       unless logs.empty?; protocol.puts("LOG\t#{escape.call(logs.join)}"); end; logs.clear
-      graphics.drain.each { |key,value| protocol.puts(['GRAPHICS',key,value].join("\t")) }
+      graphics.drain.each { |key,value| protocol.puts(['GRAPHICS',key,value=='' ? '-' : value].join("\t")) }
       physics.commands.each { |command| protocol.puts(command.join("\t")) }; physics.commands.clear
       input.commands.each { |command| protocol.puts(command.join("\t")) }; input.commands.clear
       net.commands.each { |command| protocol.puts(command.join("\t")) }; net.commands.clear
@@ -552,7 +570,7 @@ while (line=STDIN.gets)
       if state&&(json=state.packet);protocol.puts("STATE_DATA\t#{json}");end
       protocol.puts('UI_BEGIN')
       if (fonts=ui.font_update);protocol.puts(['UI_FONTS',*fonts].join("\t"));end
-      ui.nodes.each_with_index { |(id,node),order| kind,text,rect,color,value,visible,style=node;style||={text_color:[0.96,0.96,0.97,1],size:0,align:0,font:'',image:''};protocol.puts(['UI',id,kind,order,*rect,*color,value,visible ? 1 : 0,*style[:text_color],style[:size],style[:align],style[:font].empty? ? '-' : style[:font],style[:image].empty? ? '-' : style[:image],escape.call(text)].join("\t")) }
+      ui.nodes.each_with_index { |(id,node),order| kind,text,rect,color,value,visible,style=node;style||={text_color:[0.96,0.96,0.97,1],size:0,align:0,font:'',image:''};protocol.puts(['UI',id,kind,order,*rect,*ui.shown_color(id,color),value,visible ? 1 : 0,*style[:text_color],style[:size],style[:align],style[:font].empty? ? '-' : style[:font],style[:image].empty? ? '-' : style[:image],escape.call(text)].join("\t")) }
       protocol.puts('UI_END');ui.end_frame
       protocol.puts('DONE');protocol.flush
     when 'EXIT' 

@@ -39,6 +39,15 @@ namespace e999
         }
     }
 
+    void D3D12Pipeline::SetSun(const DirectX::XMFLOAT3& direction, const DirectX::XMFLOAT3& color)
+    {
+        const float length = std::sqrt(direction.x*direction.x + direction.y*direction.y + direction.z*direction.z);
+        if (!std::isfinite(length) || length < 1e-6f || !std::isfinite(color.x) || !std::isfinite(color.y) || !std::isfinite(color.z) || color.x < 0 || color.y < 0 || color.z < 0)
+            throw std::invalid_argument("Invalid raster sun direction or colour.");
+        const DirectX::XMFLOAT3 unit{direction.x/length, direction.y/length, direction.z/length};
+        if (unit.x == m_SunDirection.x && unit.y == m_SunDirection.y && unit.z == m_SunDirection.z && color.x == m_SunColor.x && color.y == m_SunColor.y && color.z == m_SunColor.z) return;
+        m_SunDirection = unit; m_SunColor = color; ResetTaaHistory();
+    }
     void D3D12Pipeline::SetSceneLighting(float environment, float sun)
     {
         if (!std::isfinite(environment) || !std::isfinite(sun) || environment < 0 || sun < 0)
@@ -1046,7 +1055,7 @@ namespace e999
         const float splits[4] = {5.0f, 15.0f, 45.0f, 120.0f};
         XMFLOAT4X4 cascades[4];
         const auto inverseCamera = XMMatrixInverse(nullptr, XMLoadFloat4x4(&unjitteredViewProjection));
-        const auto lightView = XMMatrixLookToLH(XMVectorZero(), XMVectorSet(0.5f,-1,0.75f,0), XMVectorSet(0,1,0,0));
+        const auto lightView = XMMatrixLookToLH(XMVectorZero(), XMVectorSet(-m_SunDirection.x,-m_SunDirection.y,-m_SunDirection.z,0), std::abs(m_SunDirection.y)>0.99f ? XMVectorSet(0,0,1,0) : XMVectorSet(0,1,0,0));
         for (UINT cascade = 0; cascade < 4; ++cascade)
         {
             const float start = cascade == 0 ? 0.1f : splits[cascade-1] - (splits[cascade-1] - (cascade == 1 ? 0.1f : splits[cascade-2])) * 0.15f;
@@ -1171,8 +1180,8 @@ namespace e999
         };
         struct GpuLight { XMFLOAT4 positionRange, colorIntensity, directionInner, outerType; };
         struct GpuDecal { XMFLOAT4X4 worldToDecal; XMFLOAT4 color,settings; };
-        struct LightConstants { XMFLOAT4 count; GpuLight lights[Scene::MaxRasterLights]; XMFLOAT4X4 matrices[LocalShadowSlices]; XMFLOAT4X4 cascades[4]; XMFLOAT4 splits; XMFLOAT4 options; XMFLOAT4 fogColorDensity; XMFLOAT4 fogHeight; XMFLOAT4 fogDistance; XMFLOAT4X4 frameViewProjection; XMFLOAT4 probePosition, probeMinimum, probeMaximum; XMFLOAT4 aoKernelOptions; XMFLOAT4 aoKernel[64]; XMFLOAT4 decalCount; GpuDecal decals[Scene::MaxDecals]; } lightConstants{};
-        static_assert(sizeof(LightConstants) == 6640);
+        struct LightConstants { XMFLOAT4 count; GpuLight lights[Scene::MaxRasterLights]; XMFLOAT4X4 matrices[LocalShadowSlices]; XMFLOAT4X4 cascades[4]; XMFLOAT4 splits; XMFLOAT4 options; XMFLOAT4 fogColorDensity; XMFLOAT4 fogHeight; XMFLOAT4 fogDistance; XMFLOAT4X4 frameViewProjection; XMFLOAT4 probePosition, probeMinimum, probeMaximum; XMFLOAT4 aoKernelOptions; XMFLOAT4 aoKernel[64]; XMFLOAT4 decalCount; GpuDecal decals[Scene::MaxDecals]; XMFLOAT4 sunLight, sunTint; } lightConstants{};
+        static_assert(sizeof(LightConstants) == 6672);
         if (m_DecalsEnabled)
             for (const auto& decal:scene.GetDecals())
             {
@@ -1204,7 +1213,7 @@ namespace e999
         std::memcpy(lightConstants.aoKernel, aoKernel.data(), sizeof(lightConstants.aoKernel));
         std::memcpy(lightConstants.cascades, cascades, sizeof(cascades));
         lightConstants.splits = {splits[0], splits[1], splits[2], splits[3]};
-        lightConstants.options = {m_CascadeDebug ? 1.0f : 0.0f, m_EnvironmentIntensity, m_SunIntensity, m_Environment.IsLocalEnabled() ? 1.0f : 0.0f};
+        lightConstants.options = {m_CascadeDebug ? 1.0f : 0.0f, m_EnvironmentIntensity, m_SunIntensity, m_Environment.IsLocalEnabled() ? 1.0f : 0.0f};lightConstants.sunLight={m_SunDirection.x,m_SunDirection.y,m_SunDirection.z,0};lightConstants.sunTint={m_SunColor.x,m_SunColor.y,m_SunColor.z,1};
         lightConstants.probePosition={m_ProbePosition.x,m_ProbePosition.y,m_ProbePosition.z,0};
         lightConstants.aoKernelOptions = {m_PrecomputedSsaoKernel ? 1.0f : 0.0f,static_cast<float>(m_SsaoSamples),static_cast<float>(m_SsrSteps),m_GtaoEnabled ? 1.f : 0.f};
         if(m_GtaoEnabled)

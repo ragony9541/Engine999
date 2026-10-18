@@ -278,36 +278,8 @@ namespace e999
         {
             try
             {
-                std::vector<HdrImage> image;
-                image.push_back(HdrImage::Load(path));
-                while (image.back().width > 1 || image.back().height > 1)
-                {
-                    const auto& previous = image.back();
-                    HdrImage mip;
-                    mip.width = std::max(1,previous.width/2);
-                    mip.height = std::max(1,previous.height/2);
-                    mip.pixels.resize(static_cast<size_t>(mip.width)*mip.height*3);
-                    for (int y=0;y<mip.height;++y) for (int x=0;x<mip.width;++x)
-                        for (int c=0;c<3;++c)
-                        {
-                            float sum = 0;
-                            for (int dy=0;dy<2;++dy) for (int dx=0;dx<2;++dx)
-                            {
-                                const int sx=std::min(previous.width-1,x*2+dx), sy=std::min(previous.height-1,y*2+dy);
-                                sum += previous.pixels[(static_cast<size_t>(sy)*previous.width+sx)*3+c];
-                            }
-                            mip.pixels[(static_cast<size_t>(y)*mip.width+x)*3+c]=sum*0.25f;
-                        }
-                    image.push_back(std::move(mip));
-                }
-                Log::Info("Building HDRI reflection and diffuse lighting...");
-                radiance=FilteredFaces(256,9,false,&image);
-                irradiance=FilteredFaces(32,1,true,&image);
-                auto hdriRadiance = Upload(device,context,256,6,9,radiance);
-                auto hdriIrradiance = Upload(device,context,32,6,1,irradiance);
-                m_HdriRadiance = std::move(hdriRadiance);
-                m_HdriIrradiance = std::move(hdriIrradiance);
-                m_UseHdri = true;
+                m_Default = std::make_shared<HdrImage>(HdrImage::Load(path));
+                BuildHdri(device, *m_Default);
                 Log::Info("Studio.hdr loaded: HDR sky, GGX reflection and diffuse IBL ready.");
             }
             catch (const std::exception& error)
@@ -317,6 +289,47 @@ namespace e999
             }
         }
         else Log::Info("Studio.hdr not found; using procedural sky.");
+        Log::Info("Environment IBL ready.");
+    }
+
+    // GGX-filtered radiance (256, 9 mips) and diffuse irradiance cubes from an equirect panorama.
+    void EnvironmentMap::BuildHdri(const D3D12Device& device, const HdrImage& source)
+    {
+        D3D12CommandContext context(device);
+        std::vector<HdrImage> image{source};
+        while (image.back().width > 1 || image.back().height > 1)
+        {
+            const auto& previous = image.back();
+            HdrImage mip;
+            mip.width = std::max(1,previous.width/2);
+            mip.height = std::max(1,previous.height/2);
+            mip.pixels.resize(static_cast<size_t>(mip.width)*mip.height*3);
+            for (int y=0;y<mip.height;++y) for (int x=0;x<mip.width;++x)
+                for (int c=0;c<3;++c)
+                {
+                    float sum = 0;
+                    for (int dy=0;dy<2;++dy) for (int dx=0;dx<2;++dx)
+                    {
+                        const int sx=std::min(previous.width-1,x*2+dx), sy=std::min(previous.height-1,y*2+dy);
+                        sum += previous.pixels[(static_cast<size_t>(sy)*previous.width+sx)*3+c];
+                    }
+                    mip.pixels[(static_cast<size_t>(y)*mip.width+x)*3+c]=sum*0.25f;
+                }
+            image.push_back(std::move(mip));
+        }
+        Log::Info("Building HDRI reflection and diffuse lighting...");
+        const auto radiance=FilteredFaces(256,9,false,&image);
+        const auto irradiance=FilteredFaces(32,1,true,&image);
+        m_HdriRadiance = Upload(device,context,256,6,9,radiance);
+        m_HdriIrradiance = Upload(device,context,32,6,1,irradiance);
+        m_UseHdri = m_HdriWanted;
+    }
+
+    void EnvironmentMap::SetImage(const D3D12Device& device, const HdrImage* image)
+    {
+        if (image) BuildHdri(device, *image);
+        else if (m_Default) BuildHdri(device, *m_Default);
+        else { m_HdriRadiance.Reset(); m_HdriIrradiance.Reset(); m_UseHdri = false; }
         Log::Info("Environment IBL ready.");
     }
 

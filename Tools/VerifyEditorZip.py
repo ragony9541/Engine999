@@ -14,7 +14,7 @@ required = {
     "Editor.exe", "Engine.exe", "GameLauncher.exe", "GameExporter.exe", "HairConverter.exe", "EyeConverter.exe",
     "PhysXGpu.dll", "Qt6Widgets.dll", "platforms/qwindows.dll", "Runtime/ruby/bin/ruby.exe",
     "Assets/Studio/Worker.rb", "Assets/Editor/Theme.qss", "Docs/EditorUserGuide.md",
-    "Docs/RTCharacters.md", "Docs/RTTextureFiltering.md", "Docs/Release-1.4.0.1.md",
+    "Docs/RTCharacters.md", "Docs/RTTextureFiltering.md", "Docs/Release-1.4.0.1.md", "Docs/Release-1.5.0.0.md", "Docs/GpuCompatibility.md",
     "Shaders/PureRt.cso", "Shaders/PureRtGiSpatial.cso", "Shaders/PureRtPtInitial.cso",
     "Shaders/SHARC.license.txt", "Shaders/RTXCR-Material-Library-eb184f96.license.txt",
     "Shaders/RTXCR-Geometry-Library-d6886b9f.license.txt", "Shaders/RTXTF-Library-771b42b2.license.txt",
@@ -81,7 +81,7 @@ with ZipFile(args.archive) as archive:
         archive.extractall(destination)
 archive_hash = hashlib.sha256(args.archive.read_bytes()).hexdigest()
 args.archive.with_suffix(".manifest.json").write_text(
-    json.dumps({"version": "1.4.0.1", "all_requested_rt_features_complete": False,
+    json.dumps({"version": "1.5.0.0", "all_requested_rt_features_complete": False,
                 "archive_sha256": archive_hash, "files": manifest}, ensure_ascii=False, indent=2), encoding="utf-8")
 args.archive.with_suffix(".sha256.txt").write_text(archive_hash + "  " + args.archive.name + "\n", encoding="ascii")
 print(f"Verified {len(manifest)} entries: CRC, Release SHA256, runtime/licences, distribution contents.")

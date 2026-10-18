@@ -10,12 +10,14 @@
 #include "Engine/renderer/resources/TextureStreamer.h"
 #include "Engine/renderer/resources/ParticleMesh.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <stdexcept>
 namespace e999 {
 void AuthoredScene::AdvanceAnimations(AuthoringSession& session,double dt,PhysicsWorld* physics){
  using namespace DirectX;
- for(auto& entry:session.skeletal){bool supported=false;for(size_t i=0;i<m_Bindings.size();++i)if(m_Bindings[i].id==entry.first&&m_Scene.ObjectAt(i).skeleton)supported=true;auto& r=entry.second;if(!supported&&(!r.clip.empty()||!r.morphs.empty()||!r.ik.empty()||!r.rootMotion.empty()||r.ragdoll||!r.secondary.empty()))throw std::runtime_error("Character animation requires an imported skeletal model.");}
+ for(auto& entry:session.skeletal){if(m_PendingModelNodes.count(entry.first))continue; // model still loading
+  bool supported=false;for(size_t i=0;i<m_Bindings.size();++i)if(m_Bindings[i].id==entry.first&&m_Scene.ObjectAt(i).skeleton)supported=true;auto& r=entry.second;if(!supported&&(!r.clip.empty()||!r.morphs.empty()||!r.ik.empty()||!r.rootMotion.empty()||r.ragdoll||!r.secondary.empty()))throw std::runtime_error("Character animation requires an imported skeletal model.");}
  std::vector<SkeletonPose*> seen;
  for(size_t i=0;i<m_Bindings.size();++i){auto& object=m_Scene.ObjectAt(i);auto found=session.skeletal.find(m_Bindings[i].id);auto* request=found==session.skeletal.end()?nullptr:&found->second;
   if(request){auto& material=object.material;auto setting=request->materials.find(material.name);if(setting==request->materials.end())setting=request->materials.find("*");if(setting!=request->materials.end()){auto& value=setting->second;material.characterType=value.type;material.scatter=value.scatter;material.wetness=value.wetness;material.anisotropy=value.anisotropy;material.subsurfaceStrength=value.type==1?value.scatter:m_Bindings[i].material.subsurfaceStrength;if(value.type==1)material.subsurfaceColor={1,.45f,.3f};}}
@@ -41,16 +43,19 @@ void AuthoredScene::Decals(Scene& scene,const AuthoringSession& document,const D
 }
 bool AuthoredScene::Update(const D3D12Device& device,D3D12CommandContext& context,const AuthoringSession& document,std::shared_ptr<const Mesh> cube,std::shared_ptr<const Mesh> sphere){
  const bool arrived=m_Streamer&&m_Streamer->Pump(device,context,m_StreamBudget)&&ApplyStreamed();
+ ApplyModelReads(device,context,false);
  {std::string signature;for(auto& pair:document.particles)signature+=pair.first+'\t'+std::to_string(pair.second->settings.capacity)+'\t'+std::to_string(reinterpret_cast<std::uintptr_t>(pair.second.get()))+'\n';if(signature!=m_ParticleSignature){m_ParticleSignature=signature;m_Structure=0;}}
  if(m_Revision==document.revision&&m_Structure==document.structure&&m_Root==document.assetRoot)return arrived;
- if(m_Assets!=document.assets||m_Root!=document.assetRoot){context.WaitForGpu();m_Models.clear();m_DecalTextures.clear();m_Graphs.clear();if(m_Streamer)m_Streamer->Clear();m_Structure=0;m_Assets=document.assets;m_Root=document.assetRoot;}
+ if(m_Assets!=document.assets||m_Root!=document.assetRoot){context.WaitForGpu();m_Models.clear();m_DecalTextures.clear();m_Graphs.clear();if(m_Streamer)m_Streamer->Clear();m_ModelReads.clear();m_PendingModelNodes.clear();m_AsyncModels=false;m_Structure=0;m_Assets=document.assets;m_Root=document.assetRoot;}
  if(m_Structure==document.structure){hierarchy::WorldTable worlds(document.objects);for(size_t i=0;i<m_Bindings.size();++i){auto& binding=m_Bindings[i];auto* found=worlds.Node(binding.id);if(!found)throw std::runtime_error("Invalid scene revision.");auto& node=*found;Transform parent;parent.position={node.position[0],node.position[1],node.position[2]};parent.rotation={node.rotation[0],node.rotation[1],node.rotation[2]};parent.scale={node.scale[0],node.scale[1],node.scale[2]};auto local=binding.local.GetMatrix();DirectX::XMFLOAT4X4 world;DirectX::XMStoreFloat4x4(&world,worlds.World(node.id));auto& object=m_Scene.ObjectAt(i);DirectX::XMStoreFloat4x4(&object.transform.worldOverride,DirectX::XMLoadFloat4x4(&local)*DirectX::XMLoadFloat4x4(&world));object.transform.position={object.transform.worldOverride._41,object.transform.worldOverride._42,object.transform.worldOverride._43};if(node.primitive!=2||node.overrideMaterial){object.material.baseColor={node.color[0],node.color[1],node.color[2],1};object.material.roughness=node.roughness;object.material.metallic=node.metallic;}object.material.heightScale=node.heightScale;if(!node.materialGraph.empty()){auto baked=m_Graphs.find(document.assetRoot/std::filesystem::u8path(node.materialGraph));if(baked!=m_Graphs.end())ApplyGraph(object.material,baked->second);}}Lights(m_Scene,document);Decals(m_Scene,document,device,context);m_Revision=document.revision;m_Nodes=document.objects;return true;}
- context.WaitForGpu();Scene next;std::vector<Binding> bindings;
+ context.WaitForGpu();Scene next;std::vector<Binding> bindings;m_PendingModelNodes.clear();
  // Node texture overrides replace the slot's request; streamed slots stay empty until arrival.
  auto texture=[&](Material& material,unsigned slot,const std::string& reference){if(reference.empty())return;if(!ProjectDocument::AssetPath(reference))throw std::runtime_error("Invalid texture reference.");TextureRequest request{document.assetRoot/std::filesystem::u8path(reference),slot==0?TextureColorSpace::SRGB:TextureColorSpace::Linear,0};material.textureRequests[slot]=request;auto& target=material.TextureSlot(slot);if(!m_Streaming){target=Streamer().Load(device,context,request);return;}target=Streamer().Find(request);if(!target)Streamer().Request(request);};
  hierarchy::WorldTable worlds(document.objects);
  for(auto& node:document.objects){if(node.primitive>=3)continue;std::vector<SceneObject> parts;
-  if(node.primitive==2){if(!ProjectDocument::AssetPath(node.model))throw std::runtime_error("Invalid model reference.");auto path=document.assetRoot/std::filesystem::u8path(node.model);auto found=m_Models.find(path);if(found==m_Models.end())found=m_Models.emplace(path,ModelLoader::Load(device,context,path,m_Streaming?&Streamer():nullptr)).first;parts=found->second.GetObjects();if(!parts.empty()&&parts.front().skeleton){auto pose=std::make_shared<SkeletonPose>(parts.front().skeleton->asset);for(auto& part:parts)part.skeleton=pose;}}
+  if(node.primitive==2){if(!ProjectDocument::AssetPath(node.model))throw std::runtime_error("Invalid model reference.");auto path=document.assetRoot/std::filesystem::u8path(node.model);auto found=m_Models.find(path);
+    if(found==m_Models.end()&&m_AsyncModels){if(!m_ModelReads.count(path))m_ModelReads.emplace(path,std::async(std::launch::async,[path]{return ModelLoader::Read(path);}).share());m_PendingModelNodes.insert(node.id);continue;}
+    if(found==m_Models.end())found=m_Models.emplace(path,ModelLoader::Load(device,context,path,m_Streaming?&Streamer():nullptr)).first;parts=found->second.GetObjects();if(!parts.empty()&&parts.front().skeleton){auto pose=std::make_shared<SkeletonPose>(parts.front().skeleton->asset);for(auto& part:parts)part.skeleton=pose;}}
   else {SceneObject object;object.mesh=node.primitive==1?sphere:cube;parts.push_back(object);}
   Transform parent;parent.position={node.position[0],node.position[1],node.position[2]};parent.rotation={node.rotation[0],node.rotation[1],node.rotation[2]};parent.scale={node.scale[0],node.scale[1],node.scale[2]};DirectX::XMFLOAT4X4 parentMatrix;DirectX::XMStoreFloat4x4(&parentMatrix,worlds.World(node.id));
   for(auto& part:parts){if(next.GetObjects().size()>=Scene::MaxObjects)throw std::runtime_error("Scene render mesh limit is "+std::to_string(Scene::MaxObjects)+".");bindings.push_back({node.id,part.transform,part.material});
@@ -67,7 +72,17 @@ bool AuthoredScene::Update(const D3D12Device& device,D3D12CommandContext& contex
   SceneObject object;object.mesh=mesh;object.particles=cloud;object.receivesDecals=false;object.material.name="particles:"+pair.first;object.material.baseColor={s.color[0],s.color[1],s.color[2],1};object.material.roughness=s.roughness;object.material.metallic=s.metallic;
   object.material.emissiveColor={s.color[0]*s.emissive,s.color[1]*s.emissive,s.color[2]*s.emissive};object.material.doubleSided=true;next.Add(std::move(object));}
  Lights(next,document);Decals(next,document,device,context);
- m_Scene=std::move(next);m_Bindings=std::move(bindings);m_Structure=document.structure;m_Revision=document.revision;m_Nodes=document.objects;return true;
+ m_Scene=std::move(next);m_Bindings=std::move(bindings);m_Structure=document.structure;m_Revision=document.revision;m_Nodes=document.objects;m_AsyncModels=m_Streaming;return true;
+}
+bool AuthoredScene::ApplyModelReads(const D3D12Device& device,D3D12CommandContext& context,bool wait){
+ bool built=false;
+ for(auto read=m_ModelReads.begin();read!=m_ModelReads.end();){
+  if(!wait&&read->second.wait_for(std::chrono::seconds(0))!=std::future_status::ready){++read;continue;}
+  const auto path=read->first;const auto source=read->second;read=m_ModelReads.erase(read);
+  m_Models.emplace(path,ModelLoader::Build(device,context,path,source.get(),m_Streaming?&Streamer():nullptr));built=true;
+ }
+ if(built)m_Structure=0; // rebuild: the waiting nodes now have meshes
+ return built;
 }
 TextureStreamer& AuthoredScene::Streamer(){if(!m_Streamer)m_Streamer=std::make_shared<TextureStreamer>();return *m_Streamer;}
 // Fills arrived textures into the live scene, the bindings and the cached models (rebuilds copy them).
@@ -81,7 +96,7 @@ const AuthoredScene::BakedGraph& AuthoredScene::Graph(const D3D12Device& device,
 }
 // Graph roughness / metallic maps carry the full value; emission is the map x emissive_strength.
 void AuthoredScene::ApplyGraph(Material& material,const BakedGraph& baked){if(baked.textures[2])material.roughness=1;if(baked.textures[3])material.metallic=1;if(baked.textures[4])material.emissiveColor={baked.emissive,baked.emissive,baked.emissive};}
-bool AuthoredScene::FlushTextures(const D3D12Device& device,D3D12CommandContext& context){if(!m_Streamer)return false;m_Streamer->Flush(device,context);return ApplyStreamed();}
+bool AuthoredScene::FlushTextures(const D3D12Device& device,D3D12CommandContext& context){const bool models=ApplyModelReads(device,context,true);if(!m_Streamer)return models;m_Streamer->Flush(device,context);return ApplyStreamed()||models;}
 std::size_t AuthoredScene::PendingTextures()const{return m_Streamer?m_Streamer->Pending():0;}
 std::size_t AuthoredScene::ResidentTextures()const{return m_Streamer?m_Streamer->Resident():0;}
 std::uint64_t AuthoredScene::Pick(DirectX::FXMVECTOR origin,DirectX::FXMVECTOR direction)const{

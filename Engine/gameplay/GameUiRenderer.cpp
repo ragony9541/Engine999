@@ -64,10 +64,10 @@ struct GameUiRenderer::Impl{
   boxes.clear();ID3D11Resource* resources[]={wrapped.Get()};on12->AcquireWrappedResources(resources,1);d2d->SetTarget(target.Get());d2d->BeginDraw();d2d->Clear(D2D1::ColorF(0,0,0,0));d2d->SetTransform(D2D1::Matrix3x2F::Scale(scale,scale)*D2D1::Matrix3x2F::Translation(ox,oy));d2d->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
   ComPtr<ID2D1SolidColorBrush> brush;Check(d2d->CreateSolidColorBrush(D2D1::ColorF(0,0,0,0),&brush),"UI brush");
   for(auto& [id,node]:order){const auto& r=node->rect;const D2D1_RECT_F rect=D2D1::RectF(r[0],r[1],r[0]+r[2],r[1]+r[3]);
-   boxes.push_back({id,node->kind=="button",node->order,D2D1::RectF(ox+rect.left*scale,oy+rect.top*scale,ox+rect.right*scale,oy+rect.bottom*scale)});
+   boxes.push_back({id,node->kind=="button"||node->kind=="input",node->order,D2D1::RectF(ox+rect.left*scale,oy+rect.top*scale,ox+rect.right*scale,oy+rect.bottom*scale)});
    if(node->kind=="image"){if(!node->image.empty()){try{auto* bitmap=Image(node->image);d2d->DrawBitmap(bitmap,rect,node->color[3],D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);}catch(const std::exception&){brush->SetColor(D2D1::ColorF(1,0,1,1));d2d->FillRectangle(rect,brush.Get());}}continue;}
    if(node->kind=="progress"){brush->SetColor(D2D1::ColorF(24/255.f,24/255.f,28/255.f,node->color[3]));d2d->FillRectangle(rect,brush.Get());auto filled=rect;filled.right=rect.left+(rect.right-rect.left)*std::clamp(node->value,0.f,1.f);brush->SetColor(Color(node->color));d2d->FillRectangle(filled,brush.Get());}
-   else if(node->color[3]>0){brush->SetColor(Color(node->color));if(node->kind=="button")d2d->FillRoundedRectangle(D2D1::RoundedRect(rect,4,4),brush.Get());else d2d->FillRectangle(rect,brush.Get());}
+   else if(node->color[3]>0){brush->SetColor(Color(node->color));if(node->kind=="button"||node->kind=="input")d2d->FillRoundedRectangle(D2D1::RoundedRect(rect,4,4),brush.Get());else d2d->FillRectangle(rect,brush.Get());}
    if(!node->text.empty()&&node->textColor[3]>0){const float size=node->fontSize>0?node->fontSize:std::max(12.f,r[3]*.45f);const auto text=Wide(node->text);const bool wrap=text.find(L'\n')!=std::wstring::npos;
     auto* format=Format(node->font,size,node->align,wrap);brush->SetColor(Color(node->textColor));auto inner=rect;inner.left+=8;inner.right-=8;d2d->DrawText(text.c_str(),UINT32(text.size()),format,inner,brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP|D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);}
   }
@@ -120,6 +120,7 @@ void GameUiRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* back
 ID3D12Resource* GameUiRenderer::Hudless()const{return m_Impl->hudless.Get();}
 ID3D12Resource* GameUiRenderer::Layer()const{return m_Impl->layer.Get();}
 // Boxes are kept in draw order, so the last box under the point is the topmost one.
+std::array<float,2> GameUiRenderer::CanvasPoint(float x,float y,UINT width,UINT height){const float scale=std::min(width/CanvasWidth,height/CanvasHeight),ox=(width-CanvasWidth*scale)*.5f,oy=(height-CanvasHeight*scale)*.5f;return {(x-ox)/scale,(y-oy)/scale};}
 GameUiRenderer::Hit GameUiRenderer::HitTest(float x,float y)const{Hit hit;if(!m_Impl->visible)return hit;const Impl::Box* top=nullptr;for(auto& box:m_Impl->boxes)if(x>=box.rect.left&&x<box.rect.right&&y>=box.rect.top&&y<box.rect.bottom)top=&box;if(top){hit.consumed=true;if(top->button)hit.button=top->id;}return hit;}
 void GameUiRenderer::SetPaperWhiteScale(float scale){if(!(scale>0))throw std::invalid_argument("UI paper white scale must be positive.");m_Impl->paperScale=scale;}
 unsigned GameUiRenderer::Count()const{return unsigned(m_Impl->drawn.size());}

@@ -56,14 +56,28 @@ namespace e999
     Scene ModelLoader::Load(const D3D12Device& device, D3D12CommandContext& context,
         const std::filesystem::path& path, TextureStreamer* streamer)
     {
-        const auto asset = E999File::Load(path);
-        auto skeleton=asset.bones.empty()?std::shared_ptr<SkeletonPose>{}:std::make_shared<SkeletonPose>(std::make_shared<ModelAsset>(asset));
-        const auto directory = std::filesystem::absolute(path).parent_path();
-        HairCurveData nativeCurves;const auto curveSource=HairCurveSidecar(path);
+        return Build(device, context, path, Read(path), streamer);
+    }
+
+    ModelSource ModelLoader::Read(const std::filesystem::path& path)
+    {
+        ModelSource source{ E999File::Load(path), {} };
+        const auto& asset = source.asset;
+        const auto curveSource=HairCurveSidecar(path);
         if(std::filesystem::is_regular_file(curveSource)){
             if(asset.meshes.size()!=1||asset.materials.size()!=1||asset.materials[0].characterType!=3||!asset.bones.empty()||!asset.meshes[0].morphs.empty())throw std::runtime_error("Curve companion requires a single unskinned hair mesh.");
-            nativeCurves=ReadHairCurveData(curveSource);
+            source.curves=ReadHairCurveData(curveSource);
         }
+        return source;
+    }
+
+    Scene ModelLoader::Build(const D3D12Device& device, D3D12CommandContext& context,
+        const std::filesystem::path& path, const ModelSource& model, TextureStreamer* streamer)
+    {
+        const auto& asset = model.asset;
+        auto skeleton=asset.bones.empty()?std::shared_ptr<SkeletonPose>{}:std::make_shared<SkeletonPose>(std::make_shared<ModelAsset>(asset));
+        const auto directory = std::filesystem::absolute(path).parent_path();
+        const auto& nativeCurves = model.curves;
         std::vector<std::shared_ptr<const Mesh>> meshes;
         for (const auto& source : asset.meshes)
         {

@@ -4,6 +4,7 @@
 #include <vector>
 #include <string>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <cstdint>
 namespace e999 {
@@ -18,7 +19,10 @@ struct GameUiNode {
 struct AudioCommand {std::string kind,path;std::uint64_t id=0;float volume=1,pitch=1;bool loop=false,spatial=false;std::array<float,3> position{};};
 struct AudioMeter {float amplitude=0;double seconds=0;};
 class GameAudio {
-public:GameAudio();~GameAudio();void Update(const std::filesystem::path&,std::vector<AudioCommand>&,const std::array<float,3>& listener,const std::array<float,3>& right,bool paused,std::vector<std::uint64_t>* finished=nullptr,std::map<std::uint64_t,AudioMeter>* meters=nullptr);unsigned Voices()const;
+public:GameAudio();~GameAudio();// blocked(listener, point): true when level geometry lies between them (audio occlusion; optional).
+ void Update(const std::filesystem::path&,std::vector<AudioCommand>&,const std::array<float,3>& listener,const std::array<float,3>& right,bool paused,std::vector<std::uint64_t>* finished=nullptr,std::map<std::uint64_t,AudioMeter>* meters=nullptr,const std::function<bool(const std::array<float,3>&,const std::array<float,3>&)>& blocked={});
+ // Current smoothed occlusion 0..1 of a voice (tests / debugging), -1 if unknown.
+ float Occlusion(std::uint64_t id)const;unsigned Voices()const;
 private:struct Impl;std::unique_ptr<Impl> m_Impl;
 };
 // Stable project identity is bundled with the game, never the extraction path.

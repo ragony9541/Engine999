@@ -1,7 +1,10 @@
 #pragma once
 #include "AuthoringSession.h"
 #include "Engine/world/Scene.h"
+#include "Engine/assets/ModelLoader.h"
+#include <future>
 #include <map>
+#include <set>
 namespace e999 {
 class PhysicsWorld;class D3D12Device;class D3D12CommandContext;class Texture;class TextureStreamer;
 class AuthoredScene {
@@ -17,6 +20,7 @@ public:
  // Waits for every queued texture and applies it (loading screens, tests). True if any arrived.
  bool FlushTextures(const D3D12Device&,D3D12CommandContext&);
  std::size_t PendingTextures()const;
+ std::size_t PendingModels()const{return m_ModelReads.size();}
  std::size_t ResidentTextures()const;
  const Scene& Get()const{return m_Scene;}
  std::uint64_t Pick(DirectX::FXMVECTOR origin,DirectX::FXMVECTOR direction)const;
@@ -37,6 +41,10 @@ private:
  struct Binding {std::uint64_t id;Transform local;Material material;};
  std::vector<AuthoringObject> m_Nodes;Scene m_Scene;std::vector<Binding> m_Bindings;
  std::map<std::filesystem::path,Scene> m_Models;
+ // After the first build, models new to the scene (spawned or placed) are read and decoded on a
+ // worker thread; their nodes render once the GPU meshes are built on the render thread.
+ std::map<std::filesystem::path,std::shared_future<ModelSource>> m_ModelReads;std::set<std::uint64_t> m_PendingModelNodes;bool m_AsyncModels=false;
+ bool ApplyModelReads(const D3D12Device&,D3D12CommandContext&,bool wait);
  std::shared_ptr<TextureStreamer> m_Streamer;bool m_Streaming=true;double m_StreamBudget=4;
  // Particle clouds published by physics become RT objects; a changed set rebuilds the scene.
  std::map<unsigned,std::shared_ptr<const Mesh>> m_ParticleMeshes;std::string m_ParticleSignature;

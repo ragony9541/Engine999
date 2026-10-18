@@ -1,4 +1,5 @@
 #include "D3D12RtRenderer.h"
+#include "Engine/renderer/scene/SkyImage.h"
 #include "Engine/assets/NeuralBrdfAsset.h"
 #include "RtSceneLimits.h"
 #include "Engine/core/Parallel.h"
@@ -400,7 +401,34 @@ void D3D12RtRenderer::SetHdr(bool enabled,float paperWhite,float peak){
 void D3D12RtRenderer::SetAtmosphere(const AtmosphereSettings& settings){
     ValidateAtmosphere(settings);if(settings==m_AtmosphereSettings)return;
     const bool toggled=settings.enabled!=m_AtmosphereSettings.enabled;m_AtmosphereSettings=settings;m_Atmosphere=ComputeAtmosphere(settings);++m_AtmosphereUpdates;
+    EnsureSkySize(nullptr);m_CloudLut=CloudyAtmosphere()?CloudySkyLut(m_Atmosphere,settings.clouds,m_SkyWidth,m_SkyHeight):std::vector<XMFLOAT4>{};
     m_Samples=0;if(toggled){m_HasHistory=false;m_Serial=0;}}
+void D3D12RtRenderer::SetAtmosphere(D3D12CommandContext& context,const AtmosphereSettings& settings){
+    ValidateAtmosphere(settings);if(settings==m_AtmosphereSettings)return;
+    const auto previous=m_AtmosphereSettings;m_AtmosphereSettings=settings;EnsureSkySize(&context);m_AtmosphereSettings=previous;SetAtmosphere(settings);}
+// HDRI or clouds use a 1024x512 sky texture; the plain atmosphere LUT is 128x64.
+void D3D12RtRenderer::EnsureSkySize(D3D12CommandContext* context){
+    const bool large=HdriActive()||CloudyAtmosphere();const UINT width=large?1024u:AtmosphereState::LutWidth,height=large?512u:AtmosphereState::LutHeight;
+    if(width==m_SkyWidth&&height==m_SkyHeight)return;
+    if(!context&&!large)return; // keep the large texture; the LUT is resized on upload
+    if(!context)throw std::logic_error("RT sky clouds/HDRI change the sky texture size: use SetAtmosphere(context, settings) / SetHdri.");
+    context->WaitForGpu();CreateSkyResources(width,height);}
+void D3D12RtRenderer::CreateSkyResources(UINT width,UINT height){
+    D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;desc.Width=width;desc.Height=height;desc.DepthOrArraySize=desc.MipLevels=1;desc.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;desc.SampleDesc.Count=1;
+    ComPtr<ID3D12Resource> texture;Check(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&texture)),"RT sky texture allocation failed");
+    std::array<ComPtr<ID3D12Resource>,2> uploads;for(auto& upload:uploads)upload=Upload(m_Device.Get(),size_t(width)*height*sizeof(XMFLOAT4));
+    m_SkyTexture=texture;m_SkyLut=uploads;m_SkyTextureState=D3D12_RESOURCE_STATE_COMMON;m_SkyWidth=width;m_SkyHeight=height;m_SkyTextureVersion=0;
+    D3D12_SHADER_RESOURCE_VIEW_DESC view{};view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;view.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;view.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;view.Texture2D.MipLevels=1;
+    auto handle=m_Heap->GetCPUDescriptorHandleForHeapStart();handle.ptr+=SIZE_T(2*RT_MAX_MESHES+RT_SKY_TEXTURE)*m_Stride;m_Device->CreateShaderResourceView(m_SkyTexture.Get(),&view,handle);
+}
+void D3D12RtRenderer::SetHdri(D3D12CommandContext& context,std::shared_ptr<const HdrImage> image,float intensity,float rotation){
+    if(!std::isfinite(intensity)||intensity<0||intensity>10||!std::isfinite(rotation)||rotation<0||rotation>360)throw std::invalid_argument("RT HDRI intensity must be 0..10 and rotation 0..360.");
+    if(image==m_Hdri&&intensity==m_HdriIntensity&&rotation==m_HdriRotation)return;
+    std::vector<XMFLOAT4> lut;if(image)lut=HdriSkyLut(*image,1024,512,intensity,rotation);
+    context.WaitForGpu();m_Hdri=std::move(image);m_HdriIntensity=intensity;m_HdriRotation=rotation;m_HdriLut=std::move(lut);EnsureSkySize(&context);
+    if(CloudyAtmosphere())m_CloudLut=CloudySkyLut(m_Atmosphere,m_AtmosphereSettings.clouds,m_SkyWidth,m_SkyHeight);
+    ++m_AtmosphereUpdates;m_Samples=0;m_HasHistory=false;m_Serial=0;
+}
 void D3D12RtRenderer::SetExposureEV(float ev) { if(!std::isfinite(ev)) throw std::invalid_argument("RT exposure must be finite."); m_ExposureEV=std::clamp(ev,-5.f,5.f); }
 void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* back,const Scene& scene,const XMFLOAT4X4& vp,const XMFLOAT3& eye,UINT slot) {
     if(&scene!=m_Source || !m_Output) throw std::runtime_error("RT scene/size has not been prepared.");
@@ -470,8 +498,8 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
      frame.exposureOptions={m_AutoExposureSpeed,dt,m_ExposureEV,m_ExposureReset?1.f:0.f};if(m_AutoExposure)m_ExposureReset=false;}
     frame.gradeOptions={m_Saturation,m_Contrast,m_Temperature,m_ColorGrading?1.f:0.f};
     frame.hdrOptions={m_Hdr?1.f:0.f,m_HdrPaperWhite/80,m_HdrPeak/m_HdrPaperWhite,0};
-    {const bool sky=m_AtmosphereSettings.enabled;const auto& a=m_Atmosphere;const bool sun=sky&&(a.sunIrradiance.x+a.sunIrradiance.y+a.sunIrradiance.z)>0;
-     frame.sunDirection={a.sunDirection.x,a.sunDirection.y,a.sunDirection.z,a.sunCosine};frame.sunIrradiance={a.sunIrradiance.x,a.sunIrradiance.y,a.sunIrradiance.z,sun?1.f:0.f};frame.skyOptions={sky?1.f:0.f,float(AtmosphereState::LutWidth),float(AtmosphereState::LutHeight),0};
+    {const bool hdri=HdriActive(),sky=m_AtmosphereSettings.enabled||hdri;const auto& a=m_Atmosphere;const bool sun=m_AtmosphereSettings.enabled&&(a.sunIrradiance.x+a.sunIrradiance.y+a.sunIrradiance.z)>0;
+     frame.sunDirection={a.sunDirection.x,a.sunDirection.y,a.sunDirection.z,a.sunCosine};frame.sunIrradiance={a.sunIrradiance.x,a.sunIrradiance.y,a.sunIrradiance.z,sun?1.f:0.f};frame.skyOptions={sky?1.f:0.f,float(m_SkyWidth),float(m_SkyHeight),0};
      // Projected decals (skyOptions.w = count). Decals whose maps were not prepared draw untextured.
      {std::array<DecalGpu,RT_MAX_DECALS> decals{};UINT count=0;const auto slotOf=[&](const std::shared_ptr<const Texture>& map){auto found=map?m_DecalSlots.find(map.get()):m_DecalSlots.end();return found==m_DecalSlots.end()?RT_NO_TEXTURE:found->second;};
       for(auto& source:scene.GetProjectedDecals()){if(count>=RT_MAX_DECALS)break;const auto world=XMLoadFloat4x4(&source.world);XMVECTOR determinant;const auto inverse=XMMatrixInverse(&determinant,world);if(std::abs(XMVectorGetX(determinant))<1e-12f)continue;
@@ -480,9 +508,9 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
        XMStoreFloat4(&d.axisU,XMVector3Normalize(world.r[0]));XMStoreFloat4(&d.axisV,XMVector3Normalize(world.r[2]));}
       frame.skyOptions.w=float(count);void* mapped=nullptr;D3D12_RANGE nothing{0,0};Check(m_DecalBuffers[slot]->Map(0,&nothing,&mapped),"RT decal map failed.");std::memcpy(mapped,decals.data(),sizeof(DecalGpu)*std::max(count,1u));m_DecalBuffers[slot]->Unmap(0,nullptr);}
      // The LUT texture (material table slot RT_SKY_TEXTURE) is refreshed from this slot's upload copy when the sky changes.
-     if(m_SkyTextureVersion!=m_AtmosphereUpdates+1){void* lut=nullptr;D3D12_RANGE nothing{0,0};Check(m_SkyLut[slot]->Map(0,&nothing,&lut),"RT sky LUT map failed.");std::memcpy(lut,a.lut.data(),a.lut.size()*sizeof(XMFLOAT4));m_SkyLut[slot]->Unmap(0,nullptr);
+     if(m_SkyTextureVersion!=m_AtmosphereUpdates+1){void* lut=nullptr;D3D12_RANGE nothing{0,0};Check(m_SkyLut[slot]->Map(0,&nothing,&lut),"RT sky LUT map failed.");const std::vector<XMFLOAT4>* data=&a.lut;if(hdri)data=&m_HdriLut;else if(CloudyAtmosphere())data=&m_CloudLut;else if(m_SkyWidth!=AtmosphereState::LutWidth||m_SkyHeight!=AtmosphereState::LutHeight){m_SkyUpload=ResizeSkyLut(a.lut,AtmosphereState::LutWidth,AtmosphereState::LutHeight,m_SkyWidth,m_SkyHeight);data=&m_SkyUpload;}std::memcpy(lut,data->data(),size_t(m_SkyWidth)*m_SkyHeight*sizeof(XMFLOAT4));m_SkyLut[slot]->Unmap(0,nullptr);
       D3D12_RESOURCE_BARRIER toCopy{};toCopy.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;toCopy.Transition={m_SkyTexture.Get(),0,m_SkyTextureState,D3D12_RESOURCE_STATE_COPY_DEST};if(m_SkyTextureState!=D3D12_RESOURCE_STATE_COPY_DEST)list->ResourceBarrier(1,&toCopy);
-      D3D12_TEXTURE_COPY_LOCATION destination{};destination.pResource=m_SkyTexture.Get();destination.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;D3D12_TEXTURE_COPY_LOCATION source{};source.pResource=m_SkyLut[slot].Get();source.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;source.PlacedFootprint.Footprint={DXGI_FORMAT_R32G32B32A32_FLOAT,AtmosphereState::LutWidth,AtmosphereState::LutHeight,1,AtmosphereState::LutWidth*16};
+      D3D12_TEXTURE_COPY_LOCATION destination{};destination.pResource=m_SkyTexture.Get();destination.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;D3D12_TEXTURE_COPY_LOCATION source{};source.pResource=m_SkyLut[slot].Get();source.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;source.PlacedFootprint.Footprint={DXGI_FORMAT_R32G32B32A32_FLOAT,m_SkyWidth,m_SkyHeight,1,m_SkyWidth*16};
       list->CopyTextureRegion(&destination,0,0,0,&source,nullptr);D3D12_RESOURCE_BARRIER toRead=toCopy;toRead.Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_DEST;toRead.Transition.StateAfter=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;list->ResourceBarrier(1,&toRead);m_SkyTextureState=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;m_SkyTextureVersion=m_AtmosphereUpdates+1;}}
     frame.giOptions={m_ReStirGi&&!m_ReStirPt&&m_DiffuseGi&&m_Bounces>1?1.f:0.f,objectsChanged?1.f:0.f,m_GiMotionSpatial&&(objectsChanged||!m_GiPtTemporal)?1.f:0.f,m_GiPtTemporal?1.f:0.f};
     if(frame.giOptions.x<.5)frame.giOptions.z=0;

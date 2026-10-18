@@ -78,6 +78,17 @@ class StudioAudio
   def finished(id);@voices.delete(id);@meters.delete(id);end
   def stop(id);@voices.delete(id);@commands<<['AUDIO','stop',id,'-',1,1,0,0,0,0,0];end
   def stop_all;@voices.clear;@commands<<['AUDIO','stop_all',0,'-',1,1,0,0,0,0,0];end
+  # Room reverb on every sound: audio.reverb(:hall, mix: 0.35). Presets :off :room :hall :cave
+  # :forest :underwater (I3DL2), mix 0..1 (wet level).
+  REVERBS=%i[off room hall cave forest underwater].freeze
+  def reverb(preset,mix:0.3)
+    raise "Reverb preset must be #{REVERBS.map(&:inspect).join(' / ')}" unless REVERBS.include?(preset)
+    raise 'Reverb mix must be 0..1' unless mix.is_a?(Numeric)&&mix.finite?&&mix.between?(0,1)
+    @commands<<['AUDIO','reverb',0,preset.to_s,mix,1,0,0,0,0,0];preset
+  end
+  # Spatial sounds with level geometry (physics colliders) between them and the camera become
+  # quieter and muffled (on by default); sounds behind the listener lose some treble.
+  def occlusion=(on);raise 'audio.occlusion must be true or false' unless on==true||on==false;@commands<<['AUDIO','occlusion',0,'-',on ? 1 : 0,1,0,0,0,0,0];end
 end
 # GPU game UI on a 1280x720 canvas (letterboxed). Text nodes take text_color (RGBA 0..1), size
 # (0 = 45% of the height, else 6..200 canvas px), align (:left/:center/:right) and font (family
@@ -127,6 +138,133 @@ class StudioUi
   def clicked?(id);@clicked.include?(id.to_s);end
   def events(ids);@clicked=ids;end
   def end_frame;@clicked.clear;end
+  # Text fields: ui.text_input('name', rect:, placeholder: 'Name', max: 16) draws the field and
+  # returns its text. A click focuses it, typing edits it (IME-committed Hangul included), Enter
+  # submits (ui.submitted?('name') for that tick) and Escape or a click elsewhere leaves it.
+  # ui.typing? is true while a field has focus (skip WASD movement then).
+  def text_input(id,rect:[20,170,320,40],placeholder:'',max:64,color:[0.12,0.13,0.16,1],**style)
+    id=id.to_s;raise 'UI text_input max must be 1..512' unless max.is_a?(Integer)&&max.between?(1,512)
+    field=fields[id]||={value:'',max:max};field[:max]=max;field[:value]=field[:value][0,max]
+    focused=@focus==id;empty=field[:value].empty?
+    shown=empty&&!focused ? placeholder.to_s : field[:value]+(focused&&((@clock||0)%1.0)<0.55 ? '|' : '')
+    style=style.merge(text_color:[0.55,0.56,0.6,1]) if empty&&!focused
+    put(id,'input',shown,rect,focused ? color.each_with_index.map { |c,i| i<3 ? [c+0.07,1.0].min : c } : color,**style);field[:value]
+  end
+  def input_value(id);fields.fetch(id.to_s,{value:''})[:value];end
+  def set_input(id,value);field=fields[id.to_s]||={value:'',max:64};field[:value]=value.to_s[0,field[:max]];end
+  def focus(id);@focus=id&&id.to_s;end
+  def focused;@focus;end
+  def typing?;!@focus.nil?;end
+  def submitted?(id);(@submitted||[]).include?(id.to_s);end
+  # Scroll list: shows the items that fit in rect as buttons "<id>-<index>" with a scroll bar.
+  # The mouse wheel over the list, or ui.scroll(id, rows) from a gamepad script, moves it;
+  # ui.selected(id) is the clicked item index this tick (nil otherwise). Returns the first row.
+  def scroll_list(id,items,rect:,item_height:36,spacing:4,color:[0.06,0.06,0.08,1],item_color:[0.15,0.25,0.35,1],**style)
+    id=id.to_s;raise 'UI scroll_list id must be 1..40 letters/digits/underscore' unless id.match?(/\A[a-zA-Z0-9_]{1,40}\z/)
+    raise 'UI scroll_list item_height must be 8..400 and spacing 0..100' unless item_height.is_a?(Numeric)&&item_height.between?(8,400)&&spacing.is_a?(Numeric)&&spacing.between?(0,100)
+    raise 'UI scroll_list items must be an Array' unless items.is_a?(Array)
+    x,y,w,h=rect;step=item_height+spacing;rows=[((h-spacing)/step).floor,1].max
+    list=lists[id]||={offset:0,wheel:0.0};list[:rect]=rect.dup;list[:count]=items.size;list[:rows]=rows
+    list[:offset]=list[:offset].clamp(0,[items.size-rows,0].max)
+    (list[:shown]||[]).each { |node| @nodes.delete(node) };list[:shown]=[]
+    panel(id,rect:rect,color:color);bar=items.size>rows ? 8 : 0
+    items[list[:offset],rows].to_a.each_with_index do |text,row|
+      node="#{id}-#{list[:offset]+row}";button(node,text.to_s,rect:[x+spacing,y+spacing+row*step,[w-2*spacing-bar,1].max,item_height],color:item_color,**style);list[:shown]<<node
+    end
+    if bar>0
+      thumb=[h*rows/items.size.to_f,12].max;top=y+(h-thumb)*list[:offset]/(items.size-rows).to_f
+      panel("#{id}-bar",rect:[x+w-bar-2,top,bar,thumb],color:[0.5,0.52,0.58,0.8]);list[:shown]<<"#{id}-bar"
+    end
+    list[:offset]
+  end
+  def scroll(id,rows);list=lists[id.to_s] or return nil;list[:offset]=(list[:offset]+rows.to_i).clamp(0,[list[:count]-list[:rows],0].max);end
+  def selected(id);prefix="#{id}-";hit=@clicked.find { |node| node.start_with?(prefix)&&node[prefix.size..].match?(/\A\d+\z/) };hit&&Integer(hit[prefix.size..]);end
+  # Automatic layout: children of ui.stack / ui.grid need no rect:. Stack places them one after
+  # another (direction :vertical or :horizontal, each child height:/width: optional);
+  # grid fills `columns` equal cells per row. s.space(n) adds a gap in a stack.
+  #   ui.stack(x: 40, y: 80, width: 300, height: 44, spacing: 10) { |s| s.label('t','Menu'); s.button('go','Start') }
+  def stack(x:,y:,width:,height:40,spacing:8,direction: :vertical,&block)
+    raise 'UI stack direction must be :vertical or :horizontal' unless %i[vertical horizontal].include?(direction)
+    layout=StudioUiLayout.new(self,x,y,width,height,spacing,direction,nil);block&.call(layout);layout
+  end
+  def grid(x:,y:,width:,columns:,height:40,spacing:8,&block)
+    raise 'UI grid columns must be 1..16' unless columns.is_a?(Integer)&&columns.between?(1,16)
+    layout=StudioUiLayout.new(self,x,y,width,height,spacing,:grid,columns);block&.call(layout);layout
+  end
+  # Gamepad navigation: ui.gamepad_navigation = true lets pad 0 move a highlight between visible
+  # buttons and text fields with the D-pad (nearest in that direction) and press it with A
+  # (a field gets focus; B leaves it). Mouse clicks keep working. ui.highlighted is the id.
+  attr_reader :highlighted
+  def gamepad_navigation=(on);@navigation=!!on;@highlighted=nil unless @navigation;end
+  # Colour sent to the engine: the gamepad highlight is drawn lighter.
+  def shown_color(id,color);return color unless @navigation&&id==@highlighted;color.each_with_index.map { |c,i| i<3 ? [c+0.18,1.0].min : c };end
+  def navigate(pad)
+    targets=@nodes.select { |_,node| %w[button input].include?(node[0])&&node[5] };return if targets.empty?
+    @highlighted=nil unless targets.key?(@highlighted)
+    if (direction=%i[dpad_up dpad_down dpad_left dpad_right].find { |button| pad.pressed?(button) })
+      if @highlighted.nil? then @highlighted=targets.keys.first
+      else
+        centre=->(r) { [r[0]+r[2]/2.0,r[1]+r[3]/2.0] };cx,cy=centre.(targets[@highlighted][2]);vertical=%i[dpad_up dpad_down].include?(direction);best=nil
+        targets.each do |id,node|
+          next if id==@highlighted;x,y=centre.(node[2]);dx=x-cx;dy=y-cy
+          next unless {dpad_up:dy< -1,dpad_down:dy>1,dpad_left:dx< -1,dpad_right:dx>1}[direction]
+          score=vertical ? dy.abs+dx.abs*2 : dx.abs+dy.abs*2;best=[score,id] if best.nil?||score<best[0]
+        end
+        @highlighted=best[1] if best
+      end
+    end
+    @clicked=@clicked+[@highlighted] if @highlighted&&pad.pressed?(:a)&&!@clicked.include?(@highlighted)
+  end
+  # Engine tick: focus, typed text and wheel scrolling (before scripts update).
+  def input_tick(input,dt)
+    @clock=(@clock||0)+dt;@submitted=[]
+    pad=input.respond_to?(:gamepad) ? input.gamepad(0) : nil
+    navigate(pad) if @navigation&&pad&&!@focus
+    if (hit=@clicked.find { |node| @nodes[node]&.first=='input' }) then @focus=hit
+    elsif @focus&&(input.raw_pressed?(:mouse_left)||!@clicked.empty?||input.raw_pressed?(27)||(pad&&pad.pressed?(:b))||!@nodes.key?(@focus)) then @focus=nil
+    end
+    if @focus&&(field=fields[@focus])
+      input.text.each_char do |ch|
+        case ch
+        when "\b" then field[:value]=field[:value][0...-1].to_s
+        when "\r" then @submitted<<@focus;@focus=nil;break
+        else field[:value]+=ch if field[:value].size<field[:max]
+        end
+      end
+    end
+    if input.wheel!=0&&(point=input.cursor)
+      lists.each do |id,list|
+        x,y,w,h=list[:rect];next unless point[0].between?(x,x+w)&&point[1].between?(y,y+h)
+        list[:wheel]+=input.wheel;rows=list[:wheel].truncate;next if rows==0
+        list[:wheel]-=rows;scroll(id,-rows)
+      end
+    end
+    input.typing=!@focus.nil? if input.respond_to?(:typing=)
+  end
+  private
+  def fields;@fields||={};end
+  def lists;@lists||={};end
+end
+class StudioUiLayout
+  def initialize(ui,x,y,width,height,spacing,mode,columns);@ui=ui;@x=x;@y=y;@width=width;@height=height;@spacing=spacing;@mode=mode;@columns=columns;@cursor=0;@index=0;end
+  def space(amount);@cursor+=amount;self;end
+  def label(id,text,width:nil,height:nil,**options);@ui.label(id,text,rect:place(width,height),**options);end
+  def button(id,text,width:nil,height:nil,**options);@ui.button(id,text,rect:place(width,height),**options);end
+  def progress(id,value,width:nil,height:nil,**options);@ui.progress(id,value,rect:place(width,height),**options);end
+  def panel(id,width:nil,height:nil,**options);@ui.panel(id,rect:place(width,height),**options);end
+  def image(id,path,width:nil,height:nil,**options);@ui.image(id,path,rect:place(width,height),**options);end
+  def text_input(id,width:nil,height:nil,**options);@ui.text_input(id,rect:place(width,height),**options);end
+  # Next rect, advancing the layout (also for custom nodes: ui.put(..., layout.place)).
+  def place(width=nil,height=nil)
+    if @mode==:grid
+      cell=(@width-@spacing*(@columns-1))/@columns.to_f;column=@index%@columns;row=@index/@columns;@index+=1
+      return [@x+column*(cell+@spacing),@y+row*(@height+@spacing),cell,height||@height]
+    end
+    if @mode==:vertical then h=height||@height;rect=[@x,@y+@cursor,width||@width,h];@cursor+=h+@spacing
+    else w=width||@width;rect=[@x+@cursor,@y,w,height||@height];@cursor+=w+@spacing
+    end
+    rect
+  end
 end
 # Node clips support doors, props, grouped characters, cameras and lights.
 # Rotations are radians; position/scale are local to the parent, matching the editor.

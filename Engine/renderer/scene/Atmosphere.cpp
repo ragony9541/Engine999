@@ -27,8 +27,8 @@ void SunTransmittance(Vec p,Vec sun,double haze,double out[3]){
 }
 void ValidateAtmosphere(const AtmosphereSettings& s){
  auto in=[](float v,float lo,float hi){return std::isfinite(v)&&v>=lo&&v<=hi;};
- if(!in(s.timeOfDay,0,24)||!in(s.azimuth,0,360)||!in(s.latitude,-89,89)||!in(s.sunIntensity,0,100)||!in(s.haze,0,10)||!in(s.sunSize,.1f,5))
-  throw std::invalid_argument("RT sky: time_of_day 0..24, sun_azimuth 0..360, latitude -89..89, sun_intensity 0..100, sky_haze 0..10, sun_size 0.1..5.");
+ if(!in(s.timeOfDay,0,24)||!in(s.azimuth,0,360)||!in(s.latitude,-89,89)||!in(s.sunIntensity,0,100)||!in(s.haze,0,10)||!in(s.sunSize,.1f,5)||!in(s.clouds,0,1))
+  throw std::invalid_argument("RT sky: time_of_day 0..24, sun_azimuth 0..360, latitude -89..89, sun_intensity 0..100, sky_haze 0..10, sun_size 0.1..5, clouds 0..1.");
 }
 DirectX::XMFLOAT3 SunDirection(float timeOfDay,float azimuth,float latitude){
  // Declination of early May. East/North/Up from the hour angle, then rotate the path about +Y.

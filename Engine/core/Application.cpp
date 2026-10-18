@@ -8,6 +8,10 @@
 #include "Engine/gameplay/GameUiRenderer.h"
 #include "Engine/authoring/AuthoredScene.h"
 #include "Engine/authoring/Hierarchy.h"
+#include "Engine/authoring/AssetBounds.h"
+#include "Engine/authoring/ProjectDocument.h"
+#include "Engine/assets/Terrain.h"
+#include <optional>
 #include <d3d12sdklayers.h>
 #include "Engine/assets/ModelLoader.h"
 #include "Time.h"
@@ -33,6 +37,8 @@
 #include "Engine/renderer/resources/LeafMesh.h"
 #include "Engine/renderer/scene/Camera.h"
 #include "Engine/renderer/scene/GalleryScene.h"
+#include "Engine/renderer/scene/SkyImage.h"
+#include "Engine/renderer/resources/HdrImage.h"
 #include <algorithm>
 #include <stdexcept>
 #include <string>
@@ -222,6 +228,18 @@ namespace e999
         std::unique_ptr<D3D12RtRenderer> rtRenderer;
         // NVIDIA Flow smoke/fire for script emitters (Run only); created on the first emitter.
         std::unique_ptr<FluidSimulation> fluid;bool fluidFailed=false;std::map<std::uint64_t,DirectX::XMFLOAT3> fluidColliderPositions;
+        // Smoke obstacles from models / terrain, cached per asset path (files are read once).
+        std::map<std::string,std::optional<AssetBounds>> modelBoundsCache;std::map<std::string,std::vector<DirectX::XMFLOAT4X4>> terrainBoxCache;
+        auto fluidModelBounds=[&](const std::string& model)->const AssetBounds*{auto found=modelBoundsCache.find(model);if(found==modelBoundsCache.end()){std::optional<AssetBounds> bounds;try{bounds=AssetBounds::Load(host.authoring->assetRoot/std::filesystem::u8path(model));}catch(const std::exception&){}found=modelBoundsCache.emplace(model,bounds).first;}return found->second?&*found->second:nullptr;};
+        auto fluidTerrainBoxes=[&](const std::string& model)->const std::vector<DirectX::XMFLOAT4X4>&{
+            auto found=terrainBoxCache.find(model);if(found!=terrainBoxCache.end())return found->second;std::vector<DirectX::XMFLOAT4X4> boxes;
+            try{const auto terrain=LoadTerrain(host.authoring->assetRoot/std::filesystem::u8path(model));const auto& d=terrain->description;constexpr unsigned cells=8;
+             for(unsigned i=0;i<cells;++i)for(unsigned j=0;j<cells;++j){const unsigned r0=i*(terrain->rows-1)/cells,r1=(i+1)*(terrain->rows-1)/cells,c0=j*(terrain->columns-1)/cells,c1=(j+1)*(terrain->columns-1)/cells;
+              const unsigned step=std::max(1u,(r1-r0)/64);float top=0;for(unsigned r=r0;r<=r1;r+=step)for(unsigned c=c0;c<=c1;c+=step)top=std::max(top,terrain->Sample(r,c));
+              const float x0=-d.sizeX*.5f+r0*terrain->RowSpacing(),x1=-d.sizeX*.5f+r1*terrain->RowSpacing(),z0=-d.sizeZ*.5f+c0*terrain->ColumnSpacing(),z1=-d.sizeZ*.5f+c1*terrain->ColumnSpacing(),bottom=-1.f;
+              DirectX::XMFLOAT4X4 box;DirectX::XMStoreFloat4x4(&box,DirectX::XMMatrixScaling(x1-x0,top-bottom,z1-z0)*DirectX::XMMatrixTranslation((x0+x1)*.5f,(top+bottom)*.5f,(z0+z1)*.5f));boxes.push_back(box);}}
+            catch(const std::exception&){}
+            return terrainBoxCache.emplace(model,std::move(boxes)).first->second;};
         bool rtMode=false,previewRtFailed=false,runRtFailed=false;std::uint64_t previewFailedControl=0,previewFailedScene=0;
         // Drain before scene/pipeline resources are destroyed, including on exceptions.
         struct GpuDrain
@@ -272,6 +290,51 @@ namespace e999
             host.authoring->selected=selected;
         };
         if(host.previewOnly)window.wheel=[&](float steps){if(!control.gameCamera)camera.Move(steps,0,0,1.f);};
+        else{
+            // Game UI text fields and scroll lists (Ruby ui.text_input / ui.scroll_list).
+            window.wheel=[&](float steps){control.mouseWheel=std::clamp(control.mouseWheel+steps,-100.f,100.f);};
+            window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
+                if(control.textInput.size()>=1024)return;
+                if(unit>=0xD800&&unit<0xDC00){high=unit;return;}
+                char32_t code=unit;if(unit>=0xDC00&&unit<0xE000){if(!high)return;code=0x10000+((char32_t(high)-0xD800)<<10)+(unit-0xDC00);}high=0;
+                if(code<0x20&&code!=0x08&&code!=0x0D)return;if(code==0x7F)return;
+                auto& out=control.textInput;
+                if(code<0x80)out+=char(code);
+                else if(code<0x800){out+=char(0xC0|(code>>6));out+=char(0x80|(code&0x3F));}
+                else if(code<0x10000){out+=char(0xE0|(code>>12));out+=char(0x80|((code>>6)&0x3F));out+=char(0x80|(code&0x3F));}
+                else{out+=char(0xF0|(code>>18));out+=char(0x80|((code>>12)&0x3F));out+=char(0x80|((code>>6)&0x3F));out+=char(0x80|(code&0x3F));}
+            };
+        }
+        // Project environment panorama (graphics.*.hdri_map), loaded once per path for both renderers.
+        std::shared_ptr<HdrImage> hdriImage;std::string hdriPath,hdriFailed;
+        auto projectHdri=[&]()->std::shared_ptr<HdrImage>{
+            if(control.hdriMap.empty()||!host.authoring)return {};
+            if(control.hdriMap==hdriPath)return hdriImage;if(control.hdriMap==hdriFailed)return {};
+            try{hdriImage=std::make_shared<HdrImage>(HdrImage::Load(host.authoring->assetRoot/std::filesystem::u8path(control.hdriMap)));hdriPath=control.hdriMap;return hdriImage;}
+            catch(const std::exception& error){hdriFailed=control.hdriMap;hdriImage.reset();hdriPath.clear();status.message="HDRI "+control.hdriMap+" unavailable: "+error.what();return {};}
+        };
+        // Raster sky (graphics.raster.sky + time of day) or HDRI as the IBL / background panorama and
+        // the sun direction / colour. Rebuilt (~0.1 s on the CPU) at most twice a second while it animates.
+        std::string rasterSkyKey;const D3D12Pipeline* rasterSkyPipeline=nullptr;auto rasterSkyTime=std::chrono::steady_clock::now()-std::chrono::seconds(10);
+        auto updateRasterSky=[&]{
+            std::ostringstream key;key<<control.rtSky<<'|'<<control.hdri<<'|'<<control.hdriMap<<'|'<<control.hdriIntensity<<'|'<<control.hdriRotation;
+            if(control.rtSky)key<<'|'<<control.rtTimeOfDay<<'|'<<control.rtSunAzimuth<<'|'<<control.rtLatitude<<'|'<<control.rtSkyHaze<<'|'<<control.rtClouds;
+            if(pipeline.get()!=rasterSkyPipeline){rasterSkyPipeline=pipeline.get();rasterSkyKey=!control.rtSky&&(!control.hdri||control.hdriMap.empty())?key.str():std::string();} // a new pipeline starts with the built-in sky
+            if(key.str()==rasterSkyKey)return;const auto now=std::chrono::steady_clock::now();if(control.rtSky&&rasterSkyKey.rfind("1|",0)==0&&now-rasterSkyTime<std::chrono::milliseconds(500))return;
+            rasterSkyKey=key.str();rasterSkyTime=now;commandContext.WaitForGpu();
+            const DirectX::XMFLOAT3 defaultSun{-0.3713907f,0.7427814f,-0.5570860f};
+            if(control.rtSky){
+                AtmosphereSettings sky;sky.enabled=true;sky.timeOfDay=control.rtTimeOfDay;sky.azimuth=control.rtSunAzimuth;sky.latitude=control.rtLatitude;sky.haze=control.rtSkyHaze;sky.clouds=control.rtClouds;
+                const auto state=ComputeAtmosphere(sky);const auto image=AtmosphereEquirect(state,512,sky.clouds);pipeline->SetEnvironmentImage(device,&image);
+                // Sun colour relative to the same sky's overhead sun: 1 at noon, red at sunset, 0 at night.
+                AtmosphereSettings zenith=sky;zenith.latitude=0;zenith.timeOfDay=12;const auto reference=ComputeAtmosphere(zenith).sunIrradiance;const float scale=1/std::max(1e-6f,(reference.x+reference.y+reference.z)/3);
+                pipeline->SetSun(state.sunDirection,{state.sunIrradiance.x*scale,state.sunIrradiance.y*scale,state.sunIrradiance.z*scale});
+            }else{
+                std::shared_ptr<HdrImage> source=control.hdri?projectHdri():nullptr;
+                if(source){const auto image=TransformHdri(*source,control.hdriIntensity,control.hdriRotation);pipeline->SetEnvironmentImage(device,&image);}else pipeline->SetEnvironmentImage(device,nullptr);
+                pipeline->SetSun(defaultSun,{1,1,1});
+            }
+        };
         // Loading screen while a worker thread compiles RT pipelines (cold driver cache: first launch
         // after a driver or game update). Messages keep flowing, so the window never shows as hung.
         auto waitWithLoadingScreen=[&](auto& job,const char* title){
@@ -418,7 +481,7 @@ namespace e999
                     // invalid combination) is switched off for this session instead of ending the game.
                     // The editor preview keeps its existing fallback to the raster preview.
                     auto optional=[&](const char* name,bool& enabled,const std::function<void()>& apply){try{apply();}catch(const std::exception& error){if(host.previewOnly||!enabled)throw;commandContext.WaitForGpu();enabled=false;apply();status.message=std::string(name)+" unavailable and disabled: "+error.what();}};
-                    if(!control.rtNrc)rtRenderer->SetNrcEnabled(commandContext,false);if(!control.rtSharc)rtRenderer->SetSharcEnabled(commandContext,false,control.rtSharcScale);if(!control.rtHairReconstruction||!control.rtNativeHair)rtRenderer->SetHairReconstruction(commandContext,false);try{rtRenderer->SetDlssOptions(device,commandContext,control.dlssQuality,control.dlssModel,host.previewOnly?1:control.frameMultiplier,control.rtRayReconstruction);}catch(const std::exception& error){if(host.previewOnly||(!control.dlssQuality&&control.frameMultiplier<=1&&!control.rtRayReconstruction))throw;commandContext.WaitForGpu();control.dlssQuality=0;control.frameMultiplier=1;control.rtRayReconstruction=false;rtRenderer->SetDlssOptions(device,commandContext,0,control.dlssModel,1,false);status.message=std::string("DLSS unavailable and disabled: ")+error.what();}rtRenderer->SetReStirEnabled(device,commandContext,control.rtReStirDi);rtRenderer->SetReStirGiEnabled(commandContext,control.rtReStirGi);rtRenderer->SetNrdEnabled(commandContext,control.rtNrd);rtRenderer->SetReGirEnabled(commandContext,control.rtReGir);if(!control.rtSkinRandomWalk)rtRenderer->SetSkinRandomWalk(false,control.rtSkinMeanFreePath,control.rtSkinAnisotropy,control.rtSkinSteps);optional("ReSTIR PT",control.rtReStirPt,[&]{rtRenderer->SetReStirPtEnabled(commandContext,control.rtReStirPt);});optional("SHaRC",control.rtSharc,[&]{rtRenderer->SetSharcEnabled(commandContext,control.rtSharc,control.rtSharcScale);});optional("SER",control.rtSer,[&]{rtRenderer->SetSerEnabled(commandContext,control.rtSer);});optional("NRC",control.rtNrc,[&]{rtRenderer->SetNrcEnabled(commandContext,control.rtNrc,control.rtNrcBounds,control.rtNrcThreshold,control.rtNrcIterations,control.rtNrcLearningRate);});rtRenderer->SetMegaGeometryError(std::clamp(control.rtMegaGeometryError,0.f,16.f));optional("Mega Geometry",control.rtMegaGeometry,[&]{rtRenderer->SetMegaGeometryEnabled(commandContext,control.rtMegaGeometry);});{const bool neuralReady=device.NeuralPreview();if(control.rtNeuralShading&&!neuralReady&&!host.previewOnly)status.message=host.renderDevice?"RTX Neural Shading starts with the game (GameLauncher / Engine.exe); the editor keeps its device.":"RTX Neural Shading unavailable: "+device.NeuralMessage();optional("Neural Shading",control.rtNeuralShading,[&]{rtRenderer->SetNeuralShading(commandContext,control.rtNeuralShading&&neuralReady);});}rtRenderer->SetAdvancedGlass(control.rtAdvancedGlass,control.rtGlassDispersion);rtRenderer->SetAdvancedVolume(control.rtAdvancedVolume,control.rtVolumeHeightFalloff,control.rtVolumeNoise,control.rtVolumeAnisotropy,control.rtVolumeBounces);rtRenderer->SetDepthOfField(control.rtDof,control.rtFocusDistance,control.rtLensRadius);rtRenderer->SetMotionBlur(commandContext,control.rtMotionBlur,control.rtShutterFraction);rtRenderer->SetWindEnabled(control.wind);rtRenderer->SetAccumulationEnabled(control.rtAccumulation); rtRenderer->SetExposureEV(control.rtExposure);rtRenderer->SetAutoExposure(control.rtAutoExposure,control.rtAutoExposureSpeed);rtRenderer->SetColorGrading(control.rtColorGrading,control.rtSaturation,control.rtContrast,control.rtTemperature);{AtmosphereSettings sky;sky.enabled=control.rtSky;sky.timeOfDay=control.rtTimeOfDay;sky.azimuth=control.rtSunAzimuth;sky.latitude=control.rtLatitude;sky.sunIntensity=control.rtSunIntensity;sky.haze=control.rtSkyHaze;sky.sunSize=control.rtSunSize;rtRenderer->SetAtmosphere(sky);}rtRenderer->SetBloom(control.bloom,control.bloomStrength);rtRenderer->SetFog(control.fog,control.fogDensity,control.fogStart);rtRenderer->SetCharacterEnabled(control.rtCharacter);optional("Native hair",control.rtNativeHair,[&]{rtRenderer->SetNativeHairEnabled(commandContext,control.rtNativeHair);});optional("Hair reconstruction",control.rtHairReconstruction,[&]{rtRenderer->SetHairReconstruction(commandContext,control.rtHairReconstruction);});optional("NTC",control.rtNtc,[&]{rtRenderer->SetNtcEnabled(commandContext,control.rtNtc);});rtRenderer->SetTextureFilter(control.rtTextureFilter);rtRenderer->SetCtfEnabled(control.rtCtf);rtRenderer->SetSkinRandomWalk(control.rtSkinRandomWalk,control.rtSkinMeanFreePath,control.rtSkinAnisotropy,control.rtSkinSteps);rtRenderer->SetGiPtTemporalEnabled(control.rtGiPtTemporal);rtRenderer->SetGiMotionSpatialEnabled(control.rtGiMotionSpatial);rtRenderer->SetPathOptions(control.rtGi,control.rtBounces,control.rtDenoise); }catch(const std::exception& error){
+                    if(!control.rtNrc)rtRenderer->SetNrcEnabled(commandContext,false);if(!control.rtSharc)rtRenderer->SetSharcEnabled(commandContext,false,control.rtSharcScale);if(!control.rtHairReconstruction||!control.rtNativeHair)rtRenderer->SetHairReconstruction(commandContext,false);try{rtRenderer->SetDlssOptions(device,commandContext,control.dlssQuality,control.dlssModel,host.previewOnly?1:control.frameMultiplier,control.rtRayReconstruction);}catch(const std::exception& error){if(host.previewOnly||(!control.dlssQuality&&control.frameMultiplier<=1&&!control.rtRayReconstruction))throw;commandContext.WaitForGpu();control.dlssQuality=0;control.frameMultiplier=1;control.rtRayReconstruction=false;rtRenderer->SetDlssOptions(device,commandContext,0,control.dlssModel,1,false);status.message=std::string("DLSS unavailable and disabled: ")+error.what();}rtRenderer->SetReStirEnabled(device,commandContext,control.rtReStirDi);rtRenderer->SetReStirGiEnabled(commandContext,control.rtReStirGi);rtRenderer->SetNrdEnabled(commandContext,control.rtNrd);rtRenderer->SetReGirEnabled(commandContext,control.rtReGir);if(!control.rtSkinRandomWalk)rtRenderer->SetSkinRandomWalk(false,control.rtSkinMeanFreePath,control.rtSkinAnisotropy,control.rtSkinSteps);optional("ReSTIR PT",control.rtReStirPt,[&]{rtRenderer->SetReStirPtEnabled(commandContext,control.rtReStirPt);});optional("SHaRC",control.rtSharc,[&]{rtRenderer->SetSharcEnabled(commandContext,control.rtSharc,control.rtSharcScale);});optional("SER",control.rtSer,[&]{rtRenderer->SetSerEnabled(commandContext,control.rtSer);});optional("NRC",control.rtNrc,[&]{rtRenderer->SetNrcEnabled(commandContext,control.rtNrc,control.rtNrcBounds,control.rtNrcThreshold,control.rtNrcIterations,control.rtNrcLearningRate);});rtRenderer->SetMegaGeometryError(std::clamp(control.rtMegaGeometryError,0.f,16.f));optional("Mega Geometry",control.rtMegaGeometry,[&]{rtRenderer->SetMegaGeometryEnabled(commandContext,control.rtMegaGeometry);});{const bool neuralReady=device.NeuralPreview();if(control.rtNeuralShading&&!neuralReady&&!host.previewOnly)status.message=host.renderDevice?"RTX Neural Shading starts with the game (GameLauncher / Engine.exe); the editor keeps its device.":"RTX Neural Shading unavailable: "+device.NeuralMessage();optional("Neural Shading",control.rtNeuralShading,[&]{rtRenderer->SetNeuralShading(commandContext,control.rtNeuralShading&&neuralReady);});}rtRenderer->SetAdvancedGlass(control.rtAdvancedGlass,control.rtGlassDispersion);rtRenderer->SetAdvancedVolume(control.rtAdvancedVolume,control.rtVolumeHeightFalloff,control.rtVolumeNoise,control.rtVolumeAnisotropy,control.rtVolumeBounces);rtRenderer->SetDepthOfField(control.rtDof,control.rtFocusDistance,control.rtLensRadius);rtRenderer->SetMotionBlur(commandContext,control.rtMotionBlur,control.rtShutterFraction);rtRenderer->SetWindEnabled(control.wind);rtRenderer->SetAccumulationEnabled(control.rtAccumulation); rtRenderer->SetExposureEV(control.rtExposure);rtRenderer->SetAutoExposure(control.rtAutoExposure,control.rtAutoExposureSpeed);rtRenderer->SetColorGrading(control.rtColorGrading,control.rtSaturation,control.rtContrast,control.rtTemperature);{AtmosphereSettings sky;sky.enabled=control.rtSky;sky.timeOfDay=control.rtTimeOfDay;sky.azimuth=control.rtSunAzimuth;sky.latitude=control.rtLatitude;sky.sunIntensity=control.rtSunIntensity;sky.haze=control.rtSkyHaze;sky.sunSize=control.rtSunSize;sky.clouds=control.rtClouds;rtRenderer->SetAtmosphere(commandContext,sky);}rtRenderer->SetHdri(commandContext,projectHdri(),control.hdriIntensity,control.hdriRotation);rtRenderer->SetBloom(control.bloom,control.bloomStrength);rtRenderer->SetFog(control.fog,control.fogDensity,control.fogStart);rtRenderer->SetCharacterEnabled(control.rtCharacter);optional("Native hair",control.rtNativeHair,[&]{rtRenderer->SetNativeHairEnabled(commandContext,control.rtNativeHair);});optional("Hair reconstruction",control.rtHairReconstruction,[&]{rtRenderer->SetHairReconstruction(commandContext,control.rtHairReconstruction);});optional("NTC",control.rtNtc,[&]{rtRenderer->SetNtcEnabled(commandContext,control.rtNtc);});rtRenderer->SetTextureFilter(control.rtTextureFilter);rtRenderer->SetCtfEnabled(control.rtCtf);rtRenderer->SetSkinRandomWalk(control.rtSkinRandomWalk,control.rtSkinMeanFreePath,control.rtSkinAnisotropy,control.rtSkinSteps);rtRenderer->SetGiPtTemporalEnabled(control.rtGiPtTemporal);rtRenderer->SetGiMotionSpatialEnabled(control.rtGiMotionSpatial);rtRenderer->SetPathOptions(control.rtGi,control.rtBounces,control.rtDenoise); }catch(const std::exception& error){
                     // A game whose RT settings this GPU cannot run continues with the raster renderer.
                     commandContext.WaitForGpu();if(device.Dlss()){device.Dlss()->DisableGeneration();device.Dlss()->FreeSuperResolution();}rtRenderer.reset();rtMode=false;
                     if(host.previewOnly){previewRtFailed=true;previewFailedControl=control.revision;previewFailedScene=sceneRevision;initializeRaster();status.message=std::string("RT preview unavailable: ")+error.what();}
@@ -441,7 +504,7 @@ namespace e999
                 pipeline->SetFogDensity(control.fogDensity); pipeline->SetFogDistance(control.fogStart,6.f);
                 pipeline->SetVolumetricEnabled(control.sunScattering); pipeline->SetLocalVolumetricEnabled(control.localScattering);
                 pipeline->SetDynamicProbeEnabled(control.dynamicProbe); pipeline->SetDynamicProbeFrameBudget(3.4f);
-                pipeline->SetHdriEnabled(control.hdri);
+                pipeline->SetHdriEnabled(control.hdri||control.rtSky);
                 pipeline->SetExposureEV(control.exposure); pipeline->SetAutoExposureEnabled(control.autoExposure); pipeline->SetFilmicToneMapping(control.filmic);
                 pipeline->SetSceneLighting(control.environment,control.sun);
                 pipeline->SetDecalsEnabled(control.decals); pipeline->SetOrderIndependentTransparency(control.transparency);
@@ -486,6 +549,8 @@ namespace e999
             if(control.cameraRequested){if(control.cameraCollision)control.cameraEye=physics.ResolveCamera(control.cameraTarget,control.cameraEye,control.cameraRadius,control.cameraIgnore);camera.LookAt({control.cameraEye[0],control.cameraEye[1],control.cameraEye[2]},{control.cameraTarget[0],control.cameraTarget[1],control.cameraTarget[2]});control.cameraRequested=false;}
             for(int key=0;key<256;++key){control.inputDown[key]=inputFocus&&Input::IsKeyDown(key);control.inputPressed[key]=inputFocus&&Input::IsKeyPressed(key);}
             // Clicks on visible UI nodes go to the UI (buttons raise ui.clicked?), not to the game.
+            {POINT cursor{};GetCursorPos(&cursor);ScreenToClient(window.GetNativeHandle(),&cursor);const bool inside=inputFocus&&cursor.x>=0&&cursor.y>=0&&UINT(cursor.x)<width&&UINT(cursor.y)<height;
+             control.cursorCanvas=inside?GameUiRenderer::CanvasPoint(float(cursor.x),float(cursor.y),width,height):std::array<float,2>{-1,-1};}
             if(inputFocus&&control.inputPressed[VK_LBUTTON]){POINT cursor{};GetCursorPos(&cursor);ScreenToClient(window.GetNativeHandle(),&cursor);const auto hit=gameUi.HitTest(float(cursor.x),float(cursor.y));if(hit.consumed){control.inputPressed[VK_LBUTTON]=control.inputDown[VK_LBUTTON]=false;if(!hit.button.empty()&&control.uiClicks.size()<128)control.uiClicks.push_back(hit.button);}}control.mouseX=inputFocus?float(Input::MouseDeltaX()):0;control.mouseY=inputFocus?float(Input::MouseDeltaY()):0;
             gamepads.Poll(control.gamepads,inputFocus);for(unsigned pad=0;pad<GamepadInput::MaxPads;++pad)gamepads.Rumble(pad,inputFocus?control.rumble[pad][0]:0.f,inputFocus?control.rumble[pad][1]:0.f);
             const auto facing = camera.GetForward();
@@ -512,8 +577,15 @@ namespace e999
                     fluid->SetEmitters(host.authoring->fluidEmitters);fluid->SetCellSize(std::clamp(control.fluidCellSize,FluidSimulation::MinCellSize,FluidSimulation::MaxCellSize));fluid->SetEmissionScale(control.fluidEmission);
                     // Scene cubes/spheres with a physics body are obstacles (velocity from the last frame).
                     {std::vector<FluidCollider> colliders;hierarchy::WorldTable worlds(host.authoring->objects);std::map<std::uint64_t,DirectX::XMFLOAT3> positions;
-                     for(auto& node:host.authoring->objects){if(!node.enabled||node.body==BodyType::None||(node.primitive!=0&&node.primitive!=1))continue;if(colliders.size()>=FluidCollider::MaxColliders)break;
-                      FluidCollider c;c.id=node.id;c.sphere=node.primitive==1;DirectX::XMStoreFloat4x4(&c.world,worlds.World(node.id));const DirectX::XMFLOAT3 position{c.world._41,c.world._42,c.world._43};
+                     for(auto& node:host.authoring->objects){if(!node.enabled)continue;if(colliders.size()>=FluidCollider::MaxColliders)break;
+                      const bool model=node.primitive==2&&ProjectDocument::AssetPath(node.model);
+                      // Terrain always collides (static heightfield in physics): 8x8 boxes up to each cell's highest sample.
+                      if(model&&IsTerrainFile(std::filesystem::u8path(node.model))){for(size_t k=0;k<fluidTerrainBoxes(node.model).size()&&colliders.size()<FluidCollider::MaxColliders;++k){FluidCollider c;c.id=(std::uint64_t(1)<<63)|(node.id<<8)|k;
+                        DirectX::XMStoreFloat4x4(&c.world,DirectX::XMLoadFloat4x4(&fluidTerrainBoxes(node.model)[k])*worlds.World(node.id));colliders.push_back(c);}continue;}
+                      if(node.body==BodyType::None||(node.primitive!=0&&node.primitive!=1&&!model))continue;
+                      // Bodied models collide as their bounding box.
+                      DirectX::XMMATRIX local=DirectX::XMMatrixIdentity();if(model){const auto* bounds=fluidModelBounds(node.model);if(!bounds)continue;local=DirectX::XMMatrixScaling(std::max(2*bounds->extent[0],.01f),std::max(2*bounds->extent[1],.01f),std::max(2*bounds->extent[2],.01f))*DirectX::XMMatrixTranslation(bounds->center[0],bounds->center[1],bounds->center[2]);}
+                      FluidCollider c;c.id=node.id;c.sphere=node.primitive==1;DirectX::XMStoreFloat4x4(&c.world,local*worlds.World(node.id));const DirectX::XMFLOAT3 position{c.world._41,c.world._42,c.world._43};
                       auto previous=fluidColliderPositions.find(node.id);if(previous!=fluidColliderPositions.end()&&deltaTime>0)c.velocity={(position.x-previous->second.x)/deltaTime,(position.y-previous->second.y)/deltaTime,(position.z-previous->second.z)/deltaTime};
                       for(float& v:c.velocity)v=std::clamp(v,-1000.f,1000.f);positions[node.id]=position;colliders.push_back(c);}
                      fluidColliderPositions=std::move(positions);fluid->SetColliders(colliders);}
@@ -525,8 +597,9 @@ namespace e999
                     if(pipeline)pipeline->SetFluidPass(rtMode?FluidPass{}:pass);
                     if(rtRenderer){rtRenderer->SetFluidPass({});rtRenderer->SetFluidPrepass([simulation=fluid.get()](ID3D12GraphicsCommandList* list){simulation->RecordVolume(list);});rtRenderer->SetFluidVolume(fluid->VolumeTexture(),fluid->VolumeBounds(),fluid->CellSize(),fluid->EmissionScale());}
                 }
-                status.fluidEmitters=fluid?fluid->EmitterCount():0;status.fluidBlocks=fluid?fluid->ActiveBlocks():0;
+                status.fluidEmitters=fluid?fluid->EmitterCount():0;status.fluidBlocks=fluid?fluid->ActiveBlocks():0;status.fluidColliders=fluid?fluid->ColliderCount():0;
             }
+            if(!rtMode&&pipeline)updateRasterSky();
             const Scene& activeScene=host.authoring?authored:featureMode?features:galleryMode?gallery:scene;
             if (featureMode) features.LightAt(0).position.x=-3+std::sin(angle)*2;
             probeTimer+=deltaTime;
@@ -550,7 +623,7 @@ namespace e999
             if(fluid)fluid->Submitted();
             if(device.Dlss()&&rtMode)device.Dlss()->Present(false);swapChain.Present();if(device.Dlss()&&rtMode)device.Dlss()->Present(true);
             if(!rtMode){status.rtNtcTextures=0;status.rtNtcFrames=0;status.rtHairReconstructionActive=false;status.rtHairResolveDispatches=0;status.rtNativeHairSegments=0;status.rtOmmActive=false;status.rtOpacityMicromaps=0;status.rtSerDispatches=0;status.rtNrcFrames=0;status.rtGiMotionSpatialDispatches=0;status.rtSharcActive=false;status.rtSharcDispatches=status.rtSharcResets=0;status.rtNrdDispatches=status.rtPtDispatches=status.rtRegirDispatches=0;status.rtMegaClusters=0;status.dlssInputWidth=status.dlssInputHeight=status.dlssActiveQuality=0;}if(rtMode&&rtRenderer){status.rtNtcTextures=rtRenderer->NtcTextures();status.rtNtcFrames=rtRenderer->NtcFrames();status.rtHairReconstructionActive=rtRenderer->HairReconstructionActive();status.rtHairResolveDispatches=status.rtHairReconstructionActive?rtRenderer->HairResolveDispatches():0;status.rtNativeHairSegments=rtRenderer->NativeHairSegments();status.rtOmmActive=rtRenderer->OmmEnabled()&&rtRenderer->GetDispatchCount()>0;status.rtOpacityMicromaps=rtRenderer->OpacityMicromaps();status.rtSerDispatches=rtRenderer->SerDispatches();status.rtNrcFrames=rtRenderer->NrcFrames();status.rtGiMotionSpatialDispatches=rtRenderer->GiMotionSpatialDispatchCount();status.rtSharcActive=rtRenderer->SharcEnabled()&&control.rtGi&&control.rtBounces>1;status.rtSharcDispatches=rtRenderer->SharcDispatchCount();status.rtSharcResets=rtRenderer->SharcResetCount();status.rtNrdDispatches=rtRenderer->NrdDispatchCount();status.rtPtDispatches=rtRenderer->ReStirPtDispatchCount();status.rtRegirDispatches=rtRenderer->ReGirDispatchCount();status.rtMegaClusters=rtRenderer->MegaGeometryClusters();status.rtNeuralShadingActive=rtRenderer->NeuralShadingEnabled();status.dlssInputWidth=rtRenderer->InputWidth();status.dlssInputHeight=rtRenderer->InputHeight();status.dlssActiveQuality=rtRenderer->DlssQuality();}if(device.Dlss()){auto* dlss=device.Dlss();status.dlssSupported=dlss->SuperResolutionSupported();status.frameGenerationSupported=dlss->GenerationSupported();status.dlssMaxMultiplier=dlss->MaxMultiplier();status.dlssActiveMultiplier=dlss->ActiveMultiplier();status.dlssPresentedFrames=dlss->PresentedFrames();status.dlssMessage=dlss->Message();}
-            if(host.authoring&&!host.previewOnly){control.audioListener={eye.x,eye.y,eye.z};control.audioRight={facing.z/horizontal,0,-facing.x/horizontal};audio.Update(host.authoring->assetRoot,control.audioCommands,control.audioListener,control.audioRight,control.paused,&control.audioFinished,&control.audioMeters);status.audioVoices=audio.Voices();status.gameUiNodes=gameUi.Count();}
+            if(host.authoring&&!host.previewOnly){control.audioListener={eye.x,eye.y,eye.z};control.audioRight={facing.z/horizontal,0,-facing.x/horizontal};audio.Update(host.authoring->assetRoot,control.audioCommands,control.audioListener,control.audioRight,control.paused,&control.audioFinished,&control.audioMeters,[&](const std::array<float,3>& from,const std::array<float,3>& to){const auto hit=physics.ResolveCamera(from,to,.05f,0);float d=0;for(int i=0;i<3;++i)d+=(hit[i]-to[i])*(hit[i]-to[i]);return d>.0625f;});status.audioVoices=audio.Voices();status.gameUiNodes=gameUi.Count();}
             ++status.frames; status.width=width; status.height=height;
             status.renderWidth=renderWidth; status.renderHeight=renderHeight;
             status.preserveAspect=control.preserveAspect;status.selectedBoundsId=0;status.selectedGizmoAxesValid=false;

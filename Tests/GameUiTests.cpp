@@ -64,6 +64,11 @@ int main(){try{
         D3D12_TEXTURE_COPY_LOCATION dst{};dst.pResource=readback.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;dst.PlacedFootprint=layout;D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=back.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);std::swap(b.Transition.StateBefore,b.Transition.StateAfter);list->ResourceBarrier(1,&b);});
      Check(readback->Map(0,&read,&mapped));const auto corner=pixel(0,0),centre=pixel(640,360),edge=pixel(1279,719);readback->Unmap(0,&none);
      Need(corner[2]>200&&centre[2]>200&&edge[2]>200&&corner[0]<10,"Overlay-only loading frame did not cover the back buffer");}
+    // Text fields ("input") take clicks like buttons; canvas mapping matches the letterboxed layer.
+    {std::map<std::string,GameUiNode> fields;GameUiNode field;field.kind="input";field.text="Name|";field.rect={100,100,300,40};fields["field"]=field;ui.Prepare(fields,width,height,root,fonts);
+     const auto hit=ui.HitTest(250*1.5f,120*1.5f);Need(hit.consumed&&hit.button=="field","Text field did not take the click");
+     const auto centre=GameUiRenderer::CanvasPoint(960,540,1920,1080),wide=GameUiRenderer::CanvasPoint(1280,540,2560,1080);
+     Need(std::abs(centre[0]-640)<.01f&&std::abs(centre[1]-360)<.01f&&std::abs(wide[0]-640)<.01f&&std::abs(wide[1]-360)<.01f,"UI canvas point mapping wrong");}
     // Removal hides the layer.
     nodes.clear();ui.Prepare(nodes,width,height,root,fonts);Need(!ui.Visible()&&!ui.HitTest(250*1.5f,140*1.5f).consumed,"Cleared UI still visible");
     context.WaitForGpu();for(UINT64 i=0;i<messages->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T size=0;messages->GetMessage(i,nullptr,&size);std::vector<unsigned char> storage(size);auto* message=reinterpret_cast<D3D12_MESSAGE*>(storage.data());Check(messages->GetMessage(i,message,&size));// D3D11On12 probes every wrapped D3D12 resource with ReflectSharedProperties first; the

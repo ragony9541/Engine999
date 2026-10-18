@@ -83,6 +83,10 @@ namespace e999
         bool IsSsrEnabled() const { return m_SsrEnabled; }
         bool IsHdriEnabled() const { return m_Environment.IsHdriEnabled(); }
         void SetHdriEnabled(bool enabled) { m_Environment.SetHdriEnabled(enabled); ResetTaaHistory(); }
+        // Sky panorama for IBL and background (nullptr = built-in); call with the GPU idle.
+        void SetEnvironmentImage(const D3D12Device& device, const HdrImage* image) { m_Environment.SetImage(device, image); m_TextureDescriptorsReady = false; ResetTaaHistory(); }
+        // Direction towards the sun (shading and cascaded shadows) and its colour (x sun intensity).
+        void SetSun(const DirectX::XMFLOAT3& direction, const DirectX::XMFLOAT3& color);
         void SetTaaEnabled(bool enabled) { if (m_TaaEnabled != enabled) ResetTaaHistory(); m_TaaEnabled = enabled; }
         bool IsTaaEnabled() const { return m_TaaEnabled; }
         void ResetTaaHistory() { m_TaaHistoryValid = false; m_MotionHistoryValid = false; m_TaaFrame = 0; }
@@ -152,6 +156,7 @@ namespace e999
         bool m_ProbeCapture = false;
         DirectX::XMFLOAT3 m_ProbePosition{}, m_ProbeMinimum{}, m_ProbeMaximum{};
         float m_EnvironmentIntensity = 1.0f, m_SunIntensity = 1.0f;
+        DirectX::XMFLOAT3 m_SunDirection{-0.3713907f, 0.7427814f, -0.5570860f}, m_SunColor{1, 1, 1}; // normalize(-0.5, 1, -0.75)
         bool m_FrustumCulling = true;
         UINT m_DrawCount = 0, m_CulledCount = 0;
         std::vector<std::shared_ptr<const Texture>> m_CachedTextures;

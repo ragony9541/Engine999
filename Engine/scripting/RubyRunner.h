@@ -33,7 +33,7 @@ private:
  std::string m_Buffer;bool m_Pending=false;
  ULONGLONG m_Sent=0;
  double m_Accumulated=0;
- std::array<bool,256> m_Pressed{};float m_MouseX=0,m_MouseY=0;
+ std::array<bool,256> m_Pressed{};float m_MouseX=0,m_MouseY=0,m_Wheel=0;std::string m_Text;
  EngineControls* m_Graphics=nullptr;bool m_Ready=false;bool m_Preview=false;
  // Script networking (NET commands); created on first use, closed by Stop().
  std::unique_ptr<GameNetwork> m_Network;std::vector<std::string> m_NetErrors;

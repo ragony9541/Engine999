@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include "Engine/core/EngineControls.h"
 #include "Engine/renderer/D3D12/D3D12Device.h"
 #include "Engine/renderer/D3D12/D3D12FrameOverlay.h"
@@ -27,6 +28,8 @@ public:
  // Window pixel (x, y): consumed is true over any visible node; button is the topmost button id.
  struct Hit{bool consumed=false;std::string button;};
  Hit HitTest(float x,float y)const;
+ // Window pixel -> 1280x720 UI canvas coordinates (the letterboxed canvas Prepare draws).
+ static std::array<float,2> CanvasPoint(float x,float y,UINT width,UINT height);
  unsigned Count()const;std::uint64_t Draws()const;
  // HDR back buffers (FP16 scRGB): the layer is linearised and scaled to paper white / 80.
  void SetPaperWhiteScale(float scale);

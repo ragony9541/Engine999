@@ -29,6 +29,16 @@ def configure_graphics
   graphics.raster.hdri = true # 환경맵 조명.
   graphics.raster.environment = 0.25 # 환경광 강도 0..10.
   graphics.raster.sun = 0.0 # 태양광 강도 0..20.
+  graphics.raster.hdri_map = "" # 환경 파노라마. "" = 기본 Studio.hdr, 또는 프로젝트의 "Assets/....hdr" / ".exr"(2:1). hdri = true 필요.
+  graphics.raster.hdri_intensity = 1.0 # 0..10. HDRI 밝기.
+  graphics.raster.hdri_rotation = 0.0 # 0..360도. HDRI를 세로(Y)축 둘레로 회전.
+  graphics.raster.sky = false # true: RT와 같은 물리 하늘(레일리/미 산란)을 환경광·배경으로 쓰고 태양 방향·색(노을 붉은색, 밤 0)을 맞춤. hdri_map보다 우선. 직사광은 sun > 0 필요.
+  # 하늘을 바꾸면 CPU에서 약 0.1초 걸려 다시 만듭니다(스크립트로 계속 바꾸면 0.5초마다 반영).
+  graphics.raster.time_of_day = 10.0 # 0..24시.
+  graphics.raster.sun_azimuth = 0.0 # 0..360도. 태양 경로 회전.
+  graphics.raster.latitude = 40.0 # -89..89도.
+  graphics.raster.sky_haze = 1.0 # 0..10. 대기 미립자(클수록 뿌옇고 노을이 짙음).
+  graphics.raster.clouds = 0.0 # 0..1. 구름 덮임 정도(0 = 맑음). 하늘·환경광에 그려지며 그림자는 없음.
   graphics.raster.dynamic_probe = false # 동적 반사 프로브 갱신 (GPU 비용 증가).
   graphics.raster.fog = true # 거리 안개.
   graphics.raster.fog_density = 0.0008 # 소광 밀도 0..1. 낮추면 옅어짐.
@@ -178,12 +188,17 @@ def configure_graphics
   graphics.rt.sun_intensity = 1.0 # 0..100. 태양·하늘 밝기 배율.
   graphics.rt.sky_haze = 1.0 # 0..10. 대기 에어로졸(뿌연 정도, 해 주변 광륜).
   graphics.rt.sun_size = 0.53 # 0.1..5도. 태양 겉보기 지름. 클수록 그림자 가장자리가 부드러움.
+  graphics.rt.clouds = 0.0 # 0..1. sky = true일 때 구름 덮임 정도. 하늘(배경·간접광)에 그려짐(1024x512, 바꿀 때 CPU 수 ms). 구름 그림자와 태양 가림은 없음.
   # HDR 출력(RT 전용): Windows 설정에서 HDR이 켜진 모니터일 때만 동작하고, 아니면 SDR을 유지합니다. Raster로 바꾸면 SDR로 돌아갑니다.
+  graphics.rt.hdri_map = "" # sky = false일 때 이 HDRI 파노라마("Assets/....hdr" / ".exr", 2:1)가 하늘(배경·간접광)이 됨. "" = 기본 그라데이션. 1024x512로 변환.
+  graphics.rt.hdri_intensity = 1.0 # 0..10. HDRI 밝기.
+  graphics.rt.hdri_rotation = 0.0 # 0..360도. HDRI 회전.
   graphics.rt.hdr = false # true: scRGB(FP16 선형) 스왑체인으로 하이라이트를 SDR 흰색 이상으로 표시. 게임 UI·에디터 오버레이는 paper white 밝기로 합성.
   graphics.rt.hdr_paper_white = 200.0 # 80..500 nits. SDR 흰색(UI 포함)의 밝기.
   graphics.rt.hdr_peak = 1000.0 # 400..10000 nits(paper white 이상). 모니터 최대 밝기에 맞추세요.
 
   # DLSS 4.5 (DLSS 5 제외). GPU 지원 여부는 에디터 상태 표시에서 확인하세요.
+  # 게임 내보내기는 스크립트가 켜지 않은 DLSS SR/RR/FG와 NRC 런타임을 넣지 않습니다(false가 아닌 값 대입, 변수 포함 시 포함).
   graphics.rt.dlss = true # true=DLAA/SR 사용, false=네이티브 해상도. 지원하지 않는 GPU는 네이티브로 동작합니다.
   # 기본 조합(4K 출력, RTX 5090 갤러리): DLSS Quality+RR, ReSTIR DI/GI, RTXTF, 고급 유리 약 79fps. 이전 기본값보다 노이즈가 크게 적습니다.
   graphics.rt.dlss_quality = :quality # :dlaa / :quality / :balanced / :performance / :ultra_performance.
@@ -202,7 +217,7 @@ end
 # end
 # 신규 그래픽 기능을 추가할 때 이 템플릿과 GraphicsRubyTests의 옵션 범위를 함께 갱신합니다.
 # NTC는 원본과 같은 크기·단일 채널 그룹의 .ntc 동반 파일로 실제 GenericInt8 RT 재질을 조회합니다. 통합 검증 중이며 일반 실행은 성공 조회 진단 집계를 생략합니다.
-# NTC RT 재질 연결은 GPU/자산/배포 검증 중입니다. 별도 Neural Shading lobe 기능은 아직 완료되지 않았습니다. Docs/NTC.md 참고.
+# NTC RT 재질 연결은 GPU/자산/배포 검증 중입니다. Neural Shading은 아래 rt.neural_shading(실험)을 보세요. Docs/NTC.md 참고.
 # NTC 추론을 모든 RT 셰이더에 넣으면 드라이버 셰이더 준비가 수 시간 걸렸습니다. 이제 NTC는 별도 기본 경로 셰이더에만 컴파일됩니다.
 # RTX Neural Shading(실험, RT 전용): graphics.rt.neural_shading = true면 RTXNS 1.5.0의 학습된 Disney BRDF(FP16 MLP, 협동 벡터)가 로컬 조명 직접광의 BRDF를 대신합니다.
 # 조건: Windows 개발자 모드, 포함된 DirectX Agility 1.721.3-preview 런타임(bin/D3D12Preview), 게임 실행 시작 시 적용(에디터 Run은 기존 장치를 유지하므로 GameLauncher/Engine.exe에서만).

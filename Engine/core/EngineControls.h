@@ -24,7 +24,7 @@ struct EngineControls {
  bool rtOmm=false;unsigned rtOmmLevel=6;
  bool rtSer=false;bool rtNrc=false;float rtNrcBounds=1024.f,rtNrcThreshold=.1f,rtNrcLearningRate=.01f;unsigned rtNrcIterations=4; bool rtSharc=false;float rtSharcScale=64.f;
  bool rtAutoExposure=false,rtColorGrading=false;float rtAutoExposureSpeed=1.5f,rtSaturation=1,rtContrast=1,rtTemperature=0;
- bool rtSky=false;float rtTimeOfDay=10,rtSunAzimuth=0,rtLatitude=40,rtSunIntensity=1,rtSkyHaze=1,rtSunSize=.53f;
+ bool rtSky=false;float rtTimeOfDay=10,rtSunAzimuth=0,rtLatitude=40,rtSunIntensity=1,rtSkyHaze=1,rtSunSize=.53f,rtClouds=0;
  bool rtHdr=false;float rtHdrPaperWhite=200,rtHdrPeak=1000;
  float rtMegaGeometryError=1;
  float rtExposure=0;bool rtGi=true,rtDenoise=true,rtRayReconstruction=false,rtNrd=false,rtReGir=false,rtReStirPt=false,rtMegaGeometry=false,rtReStirDi=false,rtReStirGi=false;unsigned rtBounces=3;
@@ -43,6 +43,11 @@ struct EngineControls {
  bool preserveAspect=true;
  bool focusSelection=false;
  std::array<bool,256> inputDown{},inputPressed{};float mouseX=0,mouseY=0;
+ // Game UI input since the last Ruby tick: typed UTF-8 text (with \b backspace, \r enter), wheel
+ // steps, and the cursor on the 1280x720 UI canvas (negative = outside the window).
+ std::string textInput;float mouseWheel=0;
+ // Environment panorama for both renderers ("" = built-in; Assets/....hdr/.exr), brightness 0..10, rotation 0..360 degrees.
+ std::string hdriMap;float hdriIntensity=1,hdriRotation=0;std::array<float,2> cursorCanvas{-1,-1};
  // XInput pads polled by the application; rumble (low, high 0..1) is set by scripts.
  std::array<GamepadState,GamepadInput::MaxPads> gamepads{};std::array<std::array<float,2>,GamepadInput::MaxPads> rumble{};
  std::uint64_t viewCamera=0;bool cameraScriptOwned=false;float gameFov=0;
@@ -63,7 +68,7 @@ struct EngineStatus {
  RendererMode renderer=RendererMode::Raster;
  std::uint64_t frames=0, appliedRevision=0;
  double simulationSeconds=0;
- unsigned audioVoices=0,gameUiNodes=0;bool physicsGpu=false;unsigned physicsActors=0;unsigned fluidEmitters=0,fluidBlocks=0;bool rtNeuralShadingActive=false;
+ unsigned audioVoices=0,gameUiNodes=0;bool physicsGpu=false;unsigned physicsActors=0;unsigned fluidEmitters=0,fluidBlocks=0,fluidColliders=0;bool rtNeuralShadingActive=false;
  bool rasterBloomEnabled=true,rasterAoEnabled=false,rasterAutoExposure=false;
  float rasterBloomStrength=0;
  unsigned width=0,height=0,renderWidth=0,renderHeight=0;
