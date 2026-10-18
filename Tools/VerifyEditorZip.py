@@ -42,6 +42,12 @@ if (args.runtime / "NRC_D3D12.dll").is_file():
         "nrc.license.txt", "Docs/NRC.md", "Assets/Studio/Engine.rb",
         "Shaders/PureRtNrcUpdate.cso", "Shaders/PureRtNrcQuery.cso", "Shaders/PureRtNrcComposite.cso",
     })
+if (args.runtime / "D3D12Preview/D3D12Core.dll").is_file():
+    # Experimental RTX Neural Shading: development kit only (never in exported games).
+    required.update({
+        "D3D12Preview/D3D12Core.dll", "D3D12Preview/d3d12SDKLayers.dll", "D3D12Preview/agility-preview.license.txt",
+        "Assets/Neural/disney.ns.bin", "Assets/Neural/rtxns.license.txt", "Shaders/PureRtNeural.cso", "Docs/NeuralShading.md",
+    })
 with ZipFile(args.archive) as archive:
     seen = set()
     for entry in archive.infolist():

@@ -406,6 +406,8 @@ if(E999_DXC)
             COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/D3D12Preview" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Assets/Neural"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${E999_AGILITY_PREVIEW}/D3D12Core.dll" "${E999_AGILITY_PREVIEW}/d3d12SDKLayers.dll" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/D3D12Preview"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${E999_NEURAL_MODEL}" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Assets/Neural/disney.ns.bin"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/Agility-1.721.3-preview/sdk/LICENSE.txt" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/D3D12Preview/agility-preview.license.txt"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/RTXNS-1.5.0/LICENSE.MD" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Assets/Neural/rtxns.license.txt"
             VERBATIM)
         add_dependencies(DxrShaders NeuralShadingRuntime)
     endif()

@@ -25,6 +25,8 @@ def run(name,command,cwd):
  result=subprocess.run([str(v) for v in command],cwd=cwd,env=environment,capture_output=True,timeout=180,creationflags=subprocess.CREATE_NO_WINDOW)
  output=(result.stdout+result.stderr).decode('utf-8',errors='replace');(build/f'gameplay-{name}.log').write_text(output,encoding='utf-8');report['runs'][name]=result.returncode
  assert result.returncode==0,(name,result.returncode,output[-1500:]);print(name+': passed')
+packed=game.read_bytes()
+for name in (b'D3D12Preview/',b'PureRtNeural.cso',b'disney.ns.bin'):assert name not in packed,name  # preview runtime is development-only
 run('package-verify',[game,'--package-verify'],build)
 run('package-smoke',[game,'--package-smoke'],build)
 kit=destination/'EngineStudio'

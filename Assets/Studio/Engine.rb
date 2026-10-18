@@ -207,6 +207,7 @@ end
 # RTX Neural Shading(실험, RT 전용): graphics.rt.neural_shading = true면 RTXNS 1.5.0의 학습된 Disney BRDF(FP16 MLP, 협동 벡터)가 로컬 조명 직접광의 BRDF를 대신합니다.
 # 조건: Windows 개발자 모드, 포함된 DirectX Agility 1.721.3-preview 런타임(bin/D3D12Preview), 게임 실행 시작 시 적용(에디터 Run은 기존 장치를 유지하므로 GameLauncher/Engine.exe에서만).
 # 이 장치에서는 DLSS를 쓰지 않습니다. 조건이 안 맞으면 기존 BRDF로 실행하고 상태 줄에 이유를 표시합니다. Docs/NeuralShading.md 참고.
+# 개발 전용: 프리뷰 런타임은 에디터 키트에만 들어 있고 게임 내보내기에는 포함되지 않습니다. 출시한 게임에서는 자동으로 기존 BRDF를 씁니다.
 # 텍스처 BC7 압축(스크립트 옵션 없음, Raster/RT 공통): 에디터가 불러온 PNG/JPG/BMP를 백그라운드에서 <원본>.<srgb|linear>.bc7.dds로
 # 굽습니다(GPU 인코더, 텍셀당 4→1바이트, 원본과 같은 밉). 원본보다 오래된 파일은 무시하고 원본을 씁니다. 가로·세로가 4의 배수가 아니면
 # 압축하지 않습니다. 게임 내보내기는 대기 중인 굽기를 기다린 뒤 최신 파일만 포함합니다. 환경 변수 E999_TEXTURE_COOK=0으로 끕니다.
