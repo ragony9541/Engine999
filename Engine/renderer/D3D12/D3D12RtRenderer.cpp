@@ -102,18 +102,11 @@ D3D12RtRenderer::D3D12RtRenderer(const D3D12Device& device,bool omm,UINT ommLeve
     ComPtr<ID3DBlob> serialized,errors; Check(D3D12SerializeRootSignature(&root,D3D_ROOT_SIGNATURE_VERSION_1,&serialized,&errors),"RT root serialization failed.");
     Check(m_Device->CreateRootSignature(0,serialized->GetBufferPointer(),serialized->GetBufferSize(),IID_PPV_ARGS(&m_Root)),"RT root creation failed.");
     m_RootBlob=serialized;
-    D3D12_COMPUTE_PIPELINE_STATE_DESC state{}; state.pRootSignature=m_Root.Get(); state.CS={shader->GetBufferPointer(),shader->GetBufferSize()};
-    Check(m_Device->CreateComputePipelineState(&state,IID_PPV_ARGS(&m_State)),"RT compute state failed.");
-    ComPtr<ID3DBlob> tone;Check(D3DReadFileToBlob((std::filesystem::path(executable).parent_path()/L"Shaders"/L"PureRtTone.cso").c_str(),&tone),"RT tone shader unavailable.");state.CS={tone->GetBufferPointer(),tone->GetBufferSize()};Check(m_Device->CreateComputePipelineState(&state,IID_PPV_ARGS(&m_ToneState)),"RT tone state failed.");
-    ComPtr<ID3DBlob> denoise;Check(D3DReadFileToBlob((std::filesystem::path(executable).parent_path()/L"Shaders"/L"PureRtDenoise.cso").c_str(),&denoise),"RT denoise shader unavailable.");state.CS={denoise->GetBufferPointer(),denoise->GetBufferSize()};Check(m_Device->CreateComputePipelineState(&state,IID_PPV_ARGS(&m_DenoiseState)),"RT denoise state failed.");
-    ComPtr<ID3DBlob> bloom;Check(D3DReadFileToBlob((std::filesystem::path(executable).parent_path()/L"Shaders"/L"PureRtBloom.cso").c_str(),&bloom),"RT bloom shader unavailable.");state.CS={bloom->GetBufferPointer(),bloom->GetBufferSize()};Check(m_Device->CreateComputePipelineState(&state,IID_PPV_ARGS(&m_BloomState)),"RT bloom state failed.");
-    ComPtr<ID3DBlob> composite;Check(D3DReadFileToBlob((std::filesystem::path(executable).parent_path()/L"Shaders/PureRtNrdComposite.cso").c_str(),&composite),"NRD composite missing");state.CS={composite->GetBufferPointer(),composite->GetBufferSize()};Check(m_Device->CreateComputePipelineState(&state,IID_PPV_ARGS(&m_NrdCompositeState)),"NRD composite PSO failed");
-    ComPtr<ID3DBlob> regir;Check(D3DReadFileToBlob((std::filesystem::path(executable).parent_path()/L"Shaders/PureRtReGir.cso").c_str(),&regir),"ReGIR shader missing");state.CS={regir->GetBufferPointer(),regir->GetBufferSize()};Check(m_Device->CreateComputePipelineState(&state,IID_PPV_ARGS(&m_ReGirState)),"ReGIR PSO failed");
-    ComPtr<ID3DBlob> blur;Check(D3DReadFileToBlob((std::filesystem::path(executable).parent_path()/L"Shaders/PureRtMotionBlur.cso").c_str(),&blur),"Motion blur shader missing");state.CS={blur->GetBufferPointer(),blur->GetBufferSize()};Check(m_Device->CreateComputePipelineState(&state,IID_PPV_ARGS(&m_MotionBlurState)),"RT motion blur PSO failed");
-    ComPtr<ID3DBlob> exposure;Check(D3DReadFileToBlob((std::filesystem::path(executable).parent_path()/L"Shaders/PureRtExposure.cso").c_str(),&exposure),"Auto exposure shader missing");state.CS={exposure->GetBufferPointer(),exposure->GetBufferSize()};Check(m_Device->CreateComputePipelineState(&state,IID_PPV_ARGS(&m_ExposurePso)),"Auto exposure PSO failed");
+    // The base RT pipelines compile concurrently (the driver compiles each on the calling thread).
+    {const auto states=ComputeStates<9>(m_Device.Get(),m_Root.Get(),{L"PureRt.cso",L"PureRtTone.cso",L"PureRtDenoise.cso",L"PureRtBloom.cso",L"PureRtNrdComposite.cso",L"PureRtReGir.cso",L"PureRtMotionBlur.cso",L"PureRtExposure.cso",L"PureRtGiSpatial.cso"},"RT shader missing","RT compute pipeline failed");
+     m_State=states[0];m_ToneState=states[1];m_DenoiseState=states[2];m_BloomState=states[3];m_NrdCompositeState=states[4];m_ReGirState=states[5];m_MotionBlurState=states[6];m_ExposurePso=states[7];m_GiSpatialState=states[8];}
     {D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;desc.Width=16;desc.Height=desc.DepthOrArraySize=desc.MipLevels=desc.SampleDesc.Count=1;desc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
      Check(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,nullptr,IID_PPV_ARGS(&m_ExposureBuffer)),"Auto exposure state allocation failed");}
-    ComPtr<ID3DBlob> giSpatial;Check(D3DReadFileToBlob((std::filesystem::path(executable).parent_path()/L"Shaders/PureRtGiSpatial.cso").c_str(),&giSpatial),"GI spatial shader missing");state.CS={giSpatial->GetBufferPointer(),giSpatial->GetBufferSize()};Check(m_Device->CreateComputePipelineState(&state,IID_PPV_ARGS(&m_GiSpatialState)),"GI spatial PSO failed");
     D3D12_DESCRIPTOR_HEAP_DESC heap{}; heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; heap.NumDescriptors=RT_HEAP_COUNT; heap.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     Check(m_Device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&m_Heap)),"RT descriptor allocation failed.");
     m_Stride=m_Device->GetDescriptorHandleIncrementSize(heap.Type);SetFluidVolume(nullptr,nullptr,.01f);
@@ -141,6 +134,15 @@ D3D12RtRenderer::D3D12RtRenderer(const D3D12Device& device,bool omm,UINT ommLeve
     }
 }
 D3D12RtRenderer::~D3D12RtRenderer()=default;
+void D3D12RtRenderer::WarmPipelines(const std::vector<std::wstring>& files){
+    wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);const auto folder=std::filesystem::path(executable).parent_path()/L"Shaders";
+    OmmPipelineScope pipelineScope(m_Device.Get(),m_Omm,D3D12Lss::Supported(m_Device.Get()));
+    std::vector<std::future<void>> pending;
+    for(const auto& name:files)if(std::filesystem::exists(folder/name))pending.push_back(std::async(std::launch::async,[device=m_Device.Get(),root=m_Root.Get(),file=folder/name]{
+        ComPtr<ID3DBlob> blob;if(FAILED(D3DReadFileToBlob(file.c_str(),&blob)))return;D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};pso.pRootSignature=root;pso.CS={blob->GetBufferPointer(),blob->GetBufferSize()};
+        ComPtr<ID3D12PipelineState> state;device->CreateComputePipelineState(&pso,IID_PPV_ARGS(&state));}));
+    for(auto& job:pending)job.get();
+}
 UINT64 D3D12RtRenderer::SerDispatches()const{return m_Ser?m_Ser->Dispatches():0;}
 void D3D12RtRenderer::SetSerEnabled(D3D12CommandContext& context,bool enabled){if(bool(m_Ser)==enabled)return;context.WaitForGpu();if(enabled)m_Ser=std::make_unique<D3D12Ser>(m_Device.Get(),m_RootBlob.Get(),m_Omm);else m_Ser.reset();m_HasHistory=false;m_Samples=0;}
 UINT64 D3D12RtRenderer::NrcFrames()const{return m_Nrc?m_Nrc->Frames():0;}

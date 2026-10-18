@@ -13,6 +13,8 @@
 #include "Time.h"
 #include "BackgroundMode.h"
 #include <functional>
+#include <future>
+#include <map>
 #include "Window.h"
 #include "Input.h"
 #include "Log.h"
@@ -270,6 +272,25 @@ namespace e999
             host.authoring->selected=selected;
         };
         if(host.previewOnly)window.wheel=[&](float steps){if(!control.gameCamera)camera.Move(steps,0,0,1.f);};
+        // Loading screen while a worker thread compiles RT pipelines (cold driver cache: first launch
+        // after a driver or game update). Messages keep flowing, so the window never shows as hung.
+        auto waitWithLoadingScreen=[&](auto& job,const char* title){
+            const auto begin=std::chrono::steady_clock::now();
+            while(job.wait_for(std::chrono::milliseconds(33))!=std::future_status::ready){
+                window.PollEvents();
+                if(window.ShouldClose()||!control.running)continue; // finish the job; the frame loop then quits
+                RECT client{};GetClientRect(window.GetNativeHandle(),&client);const UINT w=UINT(client.right),h=UINT(client.bottom);
+                const auto back=swapChain.GetCurrentBackBuffer()->GetDesc();if(!w||!h||back.Width!=w||back.Height!=h)continue;
+                const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();
+                std::map<std::string,GameUiNode> nodes;
+                GameUiNode panel;panel.kind="panel";panel.rect={-6000,-6000,14000,14000};panel.color={.02f,.02f,.03f,1};nodes["loading0"]=panel;
+                GameUiNode text;text.order=1;text.kind="label";text.text=title;text.rect={0,300,1280,44};text.color={0,0,0,0};text.align=1;text.fontSize=28;nodes["loading1"]=text;
+                GameUiNode hint=text;hint.order=2;hint.text="First launch after a driver or game update ("+std::to_string(int(seconds))+" s)";hint.rect={0,348,1280,30};hint.fontSize=17;hint.textColor={.66f,.66f,.7f,1};nodes["loading2"]=hint;
+                GameUiNode bar;bar.order=3;bar.kind="progress";bar.rect={440,392,400,6};bar.color={.45f,.62f,1,1};bar.value=float(std::fmod(seconds,1.6)/1.6);nodes["loading3"]=bar;
+                gameUi.Prepare(nodes,w,h,{},{});commandContext.RenderOverlay(swapChain.GetCurrentBackBuffer());swapChain.Present();
+            }
+            return job.get();
+        };
         mark("ready");
         m_Running = true;
 
@@ -360,8 +381,22 @@ namespace e999
                         try {
                             if(!rtRenderer||rtRenderer->OmmEnabled()!=control.rtOmm||(control.rtOmm&&rtRenderer->OmmLevel()!=control.rtOmmLevel)){
                                 // OMM is fixed at renderer creation; an unsupported OMM keeps RT running without it.
-                                try{rtRenderer=std::make_unique<D3D12RtRenderer>(device,control.rtOmm,control.rtOmmLevel);}
-                                catch(const std::exception& error){if(host.previewOnly||!control.rtOmm)throw;control.rtOmm=false;rtRenderer=std::make_unique<D3D12RtRenderer>(device,false,control.rtOmmLevel);status.message=std::string("OMM unavailable and disabled: ")+error.what();}
+                                // Created on a worker thread with the enabled options' pipelines warmed, behind a loading screen.
+                                rtRenderer.reset();
+                                std::vector<std::wstring> warm;
+                                if(control.rtReStirPt)warm.insert(warm.end(),{L"PureRtPtInitial.cso",L"PureRtPtTemporal.cso",L"PureRtPtSpatial.cso",L"PureRtPtFinal.cso"});
+                                if(control.rtNrc)warm.insert(warm.end(),{L"PureRtNrcUpdate.cso",L"PureRtNrcQuery.cso",L"PureRtNrcComposite.cso"});
+                                if(control.rtSharc)warm.insert(warm.end(),{L"PureRtSharcClear.cso",L"PureRtSharcUpdate.cso",L"PureRtSharcResolve.cso",L"PureRtSharcQuery.cso"});
+                                if(control.rtNtc)warm.push_back(L"PureRtNtc.cso");
+                                struct Created{std::unique_ptr<D3D12RtRenderer> renderer;std::string ommError;};
+                                auto job=std::async(std::launch::async,[&device,omm=control.rtOmm,level=control.rtOmmLevel,fallback=!host.previewOnly&&control.rtOmm,warm]{
+                                    Created created;
+                                    try{created.renderer=std::make_unique<D3D12RtRenderer>(device,omm,level);}
+                                    catch(const std::exception& error){if(!fallback)throw;created.ommError=error.what();created.renderer=std::make_unique<D3D12RtRenderer>(device,false,level);}
+                                    created.renderer->WarmPipelines(warm);return created;});
+                                auto created=waitWithLoadingScreen(job,"Preparing ray tracing shaders...");
+                                rtRenderer=std::move(created.renderer);
+                                if(!created.ommError.empty()){control.rtOmm=false;status.message="OMM unavailable and disabled: "+created.ommError;}
                             }
                             rtRenderer->Prepare(device,commandContext,host.authoring?authored:featureMode?features:gallery);
                             rtRenderer->Resize(renderWidth,renderHeight); rtMode=true;

@@ -24,6 +24,10 @@ public:
     UINT PtMotionHistoryFrames()const{return m_PtMotionRing-1;}
     ID3D12Resource* PtRcMotionBuffer()const{return m_PtRcPrevious.Get();}
     ~D3D12RtRenderer();
+    // Compiles (and discards) these Shaders/*.cso pipelines concurrently and waits, so the driver
+    // cache is warm before an option enables them on the render thread. Thread-safe with respect
+    // to the device; call before the renderer is used for frames.
+    void WarmPipelines(const std::vector<std::wstring>& files);
     void SetNrdEnabled(D3D12CommandContext&,bool enabled);
     void SetNrcEnabled(D3D12CommandContext&,bool enabled,float bounds=1024.f,float threshold=.1f,unsigned iterations=4,float learningRate=.01f);
     void Submitted(ID3D12CommandQueue*);

@@ -34,6 +34,9 @@ namespace e999
         void MakeComputeReadable(ID3D12Resource* texture);
         void RenderRt(ID3D12Resource* back,D3D12RtRenderer& renderer,const Scene& scene,
             const DirectX::XMFLOAT4X4& vp,const DirectX::XMFLOAT3& eye,bool asynchronous=true,D3D12DisplayScaler* display=nullptr,ID3D12Resource* displayBack=nullptr);
+        // Records only the frame overlay (game UI layer) on a PRESENT-state back buffer, e.g. a
+        // loading screen while renderer pipelines are created on another thread.
+        void RenderOverlay(ID3D12Resource* back);
         double GetLastCpuRecordMilliseconds() const { return m_LastCpuRecordMilliseconds; }
         void BuildAccelerationStructures(const std::vector<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC>& builds);
 

@@ -56,6 +56,14 @@ int main(){try{
     Need(panel[2]>200&&panel[0]<10&&button[0]>200&&button[2]<10,"Panel / button colours were not composited");
     Need(bar[1]>200&&barEmpty[1]<40,"Progress bar was not drawn to its value");Need(logo[0]>200&&std::abs(logo[1]-128)<20&&logo[2]<20,"Image node was not drawn");Need(empty[0]==0&&empty[1]==0&&empty[2]==0,"UI covered an empty area");
     Need(saveText>50,"Button text was not drawn");Need(koreanText>200,"Korean text was not drawn");
+    // Loading screen path (Application waits for RT pipelines): an overlay-only frame covers the
+    // whole back buffer, including the area outside the 16:9 canvas.
+    {std::map<std::string,GameUiNode> loading;GameUiNode cover;cover.kind="panel";cover.rect={-6000,-6000,14000,14000};cover.color={0,0,1,1};loading["cover"]=cover;
+     ui.Prepare(loading,width,height,root,fonts);context.SetFrameOverlay(&ui);context.RenderOverlay(back.Get());context.SetFrameOverlay(nullptr);
+     context.ExecuteCompute([&](ID3D12GraphicsCommandList* list){D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;b.Transition={back.Get(),0,D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_COPY_SOURCE};list->ResourceBarrier(1,&b);
+        D3D12_TEXTURE_COPY_LOCATION dst{};dst.pResource=readback.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;dst.PlacedFootprint=layout;D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=back.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);std::swap(b.Transition.StateBefore,b.Transition.StateAfter);list->ResourceBarrier(1,&b);});
+     Check(readback->Map(0,&read,&mapped));const auto corner=pixel(0,0),centre=pixel(640,360),edge=pixel(1279,719);readback->Unmap(0,&none);
+     Need(corner[2]>200&&centre[2]>200&&edge[2]>200&&corner[0]<10,"Overlay-only loading frame did not cover the back buffer");}
     // Removal hides the layer.
     nodes.clear();ui.Prepare(nodes,width,height,root,fonts);Need(!ui.Visible()&&!ui.HitTest(250*1.5f,140*1.5f).consumed,"Cleared UI still visible");
     context.WaitForGpu();for(UINT64 i=0;i<messages->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T size=0;messages->GetMessage(i,nullptr,&size);std::vector<unsigned char> storage(size);auto* message=reinterpret_cast<D3D12_MESSAGE*>(storage.data());Check(messages->GetMessage(i,message,&size));// D3D11On12 probes every wrapped D3D12 resource with ReflectSharedProperties first; the

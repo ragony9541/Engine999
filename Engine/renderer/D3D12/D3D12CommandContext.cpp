@@ -43,6 +43,16 @@ namespace e999
         const UINT slot=m_NextFrame; m_NextFrame=(m_NextFrame+1)%UINT(m_Frames.size());
         if(!asynchronous) { WaitForFence(frame.fence); renderer.Complete(slot); }
     }
+    void D3D12CommandContext::RenderOverlay(ID3D12Resource* back)
+    {
+        auto& frame=m_Frames[m_NextFrame]; WaitForFence(frame.fence);
+        if(FAILED(frame.allocator->Reset()) || FAILED(m_CommandList->Reset(frame.allocator.Get(),nullptr))) throw std::runtime_error("Overlay frame reset failed.");
+        if(m_Overlay&&m_Overlay->Visible())m_Overlay->Record(m_CommandList.Get(),back,false);
+        if(FAILED(m_CommandList->Close())) throw std::runtime_error("Overlay frame close failed.");
+        ID3D12CommandList* lists[]={m_CommandList.Get()}; m_CommandQueue->ExecuteCommandLists(1,lists);
+        frame.fence=++m_FenceValue; if(FAILED(m_CommandQueue->Signal(m_Fence.Get(),frame.fence))) throw std::runtime_error("Overlay fence signal failed.");
+        m_NextFrame=(m_NextFrame+1)%UINT(m_Frames.size());
+    }
     void D3D12CommandContext::UploadTexture(ID3D12Resource* destination,
         ID3D12Resource* source, const std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>& footprints)
     {
