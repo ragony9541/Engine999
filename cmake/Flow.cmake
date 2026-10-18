@@ -80,6 +80,12 @@ if(BUILD_TESTING)
     add_dependencies(FluidSceneTests DxrShaders CubeShader nvflow nvflowext)
     add_test(NAME FluidSceneTests COMMAND FluidSceneTests)
     set_tests_properties(FluidSceneTests PROPERTIES TIMEOUT 900 LABELS gpu RUN_SERIAL TRUE)
+    # Real Run path: Ruby fluid.emitter -> Application -> FluidSimulation in Raster and RT.
+    add_executable(FluidRuntimeTests Tests/FluidRuntimeTests.cpp)
+    target_link_libraries(FluidRuntimeTests PRIVATE EngineRuntime)
+    add_dependencies(FluidRuntimeTests DxrShaders CubeShader nvflow nvflowext)
+    add_test(NAME FluidRuntimeTests COMMAND FluidRuntimeTests)
+    set_tests_properties(FluidRuntimeTests PROPERTIES TIMEOUT 900 LABELS gpu RUN_SERIAL TRUE)
 endif()
 
 # Licence notice next to the programs for PhysX (PhysXGpu.dll, static PhysX) and NVIDIA Flow
