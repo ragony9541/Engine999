@@ -49,7 +49,7 @@ $results=@{};if(Test-Path "$out\tests.xml"){foreach($c in ([xml](Get-Content "$o
 $lines=@("# GPU compatibility: $($caps.gpu)","","- Driver $($caps.driver), $($caps.videoMemoryMiB) MiB, feature level $($caps.featureLevel), SM $($caps.shaderModel), DXR $($caps.dxrTier), wave $($caps.waveLanesMin)..$($caps.waveLanesMax), native 16-bit $($caps.native16Bit)","- DLSS: $($caps.dlssMessage)","- PhysX: $(if($caps.physicsGpu){'GPU'}else{'CPU'}) (runs: $($caps.physicsRuns) $($caps.physicsReason))","- Flow: $($caps.flowDevice) $($caps.flowReason)$($caps.flowDeviceReason)","- RT renderer: $($caps.rtRenderer) $($caps.rtReason)","- SER $($caps.ser), OMM $($caps.omm), LSS $($caps.lss), Mega Geometry $($caps.megaGeometry), Neural preview $($caps.neuralPreview)","")
 $fail=0;$pass=0
 foreach($g in $groups){
- if(-not $g.ok){$lines+="## $($g.n): not supported by this GPU";$lines+="- $($g.why)";$lines+="";continue}
+ if(-not $g.ok){$lines+=$(if($CoreOnly -and $g.n -notlike 'Core*'){"## $($g.n): not run"}else{"## $($g.n): not supported by this GPU"});$lines+="- $($g.why)";$lines+="";continue}
  $lines+="## $($g.n)"
  foreach($t in $g.t){$r=$results[$t];if(-not $r){$lines+="- $t : not run";continue};if($r.s -eq 'FAIL'){$fail++}elseif($r.s -eq 'pass'){$pass++};$lines+=("- {0} : {1} ({2:N0} s)" -f $t,$r.s,$r.t)}
  $lines+=""

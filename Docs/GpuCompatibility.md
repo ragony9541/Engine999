@@ -43,4 +43,4 @@ powershell -ExecutionPolicy Bypass -File Tools\GpuCompatibility.ps1
 
 | GPU | 날짜 | 결과 |
 |---|---|---|
-| RTX 5090 (Blackwell) | 2026-10-19 | 기능 보고: 모든 기능 지원 |
+| RTX 5090 (Blackwell) | 2026-10-19 | 기능 보고: 모든 기능 지원. `-CoreOnly` 22/22 통과 |
