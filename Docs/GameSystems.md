@@ -379,7 +379,7 @@ def update(dt)
 end
 ```
 
-character는 해당 root mesh에 dynamic body (mass 80, friction/restitution 0), 수직 캡슐, 회전 잠금, WASD 이동과 지면 Space 점프를 설정한다. 중력·충돌 해결은 기존 GPU dynamics/GPU broadphase를 사용한다. renderer GPU와 같은 NVIDIA CUDA GPU가 필요하며 CPU solver fallback은 없다. 접지·계단·카메라의 scene query는 PhysX 질의 API를 사용한다.
+character는 해당 root mesh에 dynamic body (mass 80, friction/restitution 0), 수직 캡슐, 회전 잠금, WASD 이동과 지면 Space 점프를 설정한다. 중력·충돌 해결은 기존 GPU dynamics/GPU broadphase를 사용한다. renderer GPU가 CUDA를 지원하는 NVIDIA GPU면 GPU로, 아니면(AMD·Intel, CUDA 초기화 실패) 자동으로 CPU dynamics/ABP broadphase로 실행한다(`PhysicsWorld::Backend::Automatic`, CpuPhysicsFallbackTests). 접지·계단·카메라의 scene query는 PhysX 질의 API를 사용한다.
 
 캡슐 크기는 모델 scale과 별도로 **world 단위**다. radius 0.05..10, height ≥ radius×2..30, step 0..1, slope 1..80도. 낮은 장애물은 위쪽 여유와 도착 지면이 있을 때 올라가고, 가파른 면은 진행 방향을 제한한다. 접지는 body 중심 아래 지면과 경사로 판정한다. 발끝 일부만 걸친 복잡한 지형과 날카로운 경계는 실제 게임 맵에서 추가 조정이 필요하다. 높은 이동 속도나 매우 얇은 삼각형은 별도 테스트한다.
 
