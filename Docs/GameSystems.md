@@ -52,7 +52,7 @@ end
 - **`.mp3` / `.m4a`(AAC) / `.wma`**: Windows Media Foundation으로 16-bit PCM으로 디코드한다. 파일 256 MiB, 디코드 결과 512 MiB, mono/stereo까지.
 - **`.ogg`(Vorbis)**: stb_vorbis 1.22로 16-bit PCM으로 디코드한다. 한계는 위와 같고 8..192 kHz다. Opus는 지원하지 않는다.
 
-공간 음원은 mono이며 카메라와의 거리 감쇠와 좌우 방향을 반영한다. Assets Import에서 오디오를 고르면 `Assets/Audio`에 복사한다. OGG, 음향 차폐·반사·HRTF는 아직 없다.
+공간 음원은 mono이며 카메라와의 거리 감쇠와 좌우 방향을 반영한다. Assets Import에서 오디오를 고르면 `Assets/Audio`에 복사한다. (2026-10-19) 공간 음원 사이에 물리 충돌체가 있으면 소리가 작아지고 고음이 깎인다(`audio.occlusion = false`로 끔, 청자에서 음원 0.6 m 앞까지 구 스윕, 약 0.15초에 걸쳐 변함). 청자 뒤쪽 소리는 고음이 조금 줄어든다. `audio.reverb(:room / :hall / :cave / :forest / :underwater / :off, mix: 0..1)`은 모든 소리에 XAudio2 I3DL2 잔향을 건다. HRTF(Windows Sonic)는 아직 없다.
 
 ## 파티클
 

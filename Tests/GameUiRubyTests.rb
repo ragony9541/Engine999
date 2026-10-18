@@ -56,4 +56,6 @@ pad.assign(['1','0','0','0','0','0','0','0']);pad.assign(['1',0x1000.to_s,'0','0
 press.(0x0004);press.(0x0002);need(ui.highlighted=='field','D-pad did not reach the text field')
 pad.assign(['1','0','0','0','0','0','0','0']);pad.assign(['1',0x1000.to_s,'0','0','0','0','0','0']);ui.events([]);ui.input_tick(input,0.016);need(ui.typing?&&ui.focused=='field','A did not focus the text field')
 pad.assign(['1','0','0','0','0','0','0','0']);pad.assign(['1',0x2000.to_s,'0','0','0','0','0','0']);ui.events([]);ui.input_tick(input,0.016);need(!ui.typing?,'B did not leave the text field')
+audio=StudioAudio.new;audio.reverb(:hall,mix:0.4);audio.occlusion=false;need(audio.commands==[['AUDIO','reverb',0,'hall',0.4,1,0,0,0,0,0],['AUDIO','occlusion',0,'-',0,1,0,0,0,0,0]],'Audio reverb / occlusion commands wrong')
+[->{audio.reverb(:stadium)},->{audio.reverb(:room,mix:2)},->{audio.occlusion=1}].each { |bad| raised=false;begin;bad.call;rescue RuntimeError;raised=true;end;need(raised,'Invalid audio setting accepted') }
 puts 'Game UI gamepad navigation, text input (focus, Hangul, backspace, max, enter, escape, keyboard suppression), scroll list (wheel, clamp, selection) and stack/grid layout passed.'
