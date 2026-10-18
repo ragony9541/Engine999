@@ -1,4 +1,6 @@
 #pragma once
+#include <set>
+#include <map>
 #include "Engine/authoring/AuthoringSession.h"
 #include "Engine/core/Window.h"
 #include "Engine/core/EngineControls.h"
@@ -15,6 +17,8 @@ public:
  ~RubyRunner(){Stop();}
  void Start(const std::filesystem::path& root,const AuthoringSession&,EngineControls* graphics=nullptr,bool preview=false,int previewRenderer=0);
  void Stop();
+ // Editor breakpoints: absolute script path -> 1-based lines (empty set clears); sent with the next tick.
+ void SetBreakpoints(const std::map<std::filesystem::path,std::set<int>>& breakpoints);
  bool Tick(AuthoringSession&,double dt,std::string& log);
  bool Active()const{return m_Process!=nullptr;}
  void ClearState(){m_StateJson.clear();}
@@ -33,7 +37,7 @@ private:
  std::string m_Buffer;bool m_Pending=false;
  ULONGLONG m_Sent=0;
  double m_Accumulated=0;
- std::array<bool,256> m_Pressed{};float m_MouseX=0,m_MouseY=0,m_Wheel=0;std::string m_Text;
+ std::array<bool,256> m_Pressed{};float m_MouseX=0,m_MouseY=0,m_Wheel=0;std::string m_Text,m_BreakpointPacket;std::map<std::filesystem::path,std::set<int>> m_Breakpoints;
  EngineControls* m_Graphics=nullptr;bool m_Ready=false;bool m_Preview=false;
  // Script networking (NET commands); created on first use, closed by Stop().
  std::unique_ptr<GameNetwork> m_Network;std::vector<std::string> m_NetErrors;

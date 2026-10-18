@@ -4,6 +4,7 @@
 #include "Engine/scripting/RubyRunner.h"
 #include <QMainWindow>
 #include <QPlainTextEdit>
+#include <QStringList>
 #include <memory>
 #include <vector>
 class QTreeWidget;class QTreeWidgetItem;
@@ -36,7 +37,7 @@ private:
  void LightingSmoke(const EngineStatus&);bool m_LightingTest=false;
  void GizmoSmoke(const EngineStatus&);bool m_GizmoTest=false;
  void SceneSmoke(const EngineStatus&);
- void Log(const QString&);void Refresh();void OpenFile(const std::filesystem::path&);void SaveFile(Document&);void SaveFiles();bool ConfirmFiles(bool leavingProject=true);void CloseFile(int);void ClearFiles();void NewScript();void SaveProject();void OpenProject();void NewProject();void BeginPlay();void EndPlay();void Tick(const EngineStatus&);void UpdatePreviewGraphics();void UpdateActions();void ResizeViewport();void DetachViewport();void Theme();void Smoke(const EngineStatus&);Document* CurrentDocument();void Guard(const std::function<void()>&);
+ void Log(const QString&);void SyncBreakpoints();void ShowScriptBreak();QStringList m_LastBreak;QString m_LastBreakWhere;void Refresh();void OpenFile(const std::filesystem::path&);void SaveFile(Document&);void SaveFiles();bool ConfirmFiles(bool leavingProject=true);void CloseFile(int);void ClearFiles();void NewScript();void SaveProject();void OpenProject();void NewProject();void BeginPlay();void EndPlay();void Tick(const EngineStatus&);void UpdatePreviewGraphics();void UpdateActions();void ResizeViewport();void DetachViewport();void Theme();void Smoke(const EngineStatus&);Document* CurrentDocument();void Guard(const std::function<void()>&);
  std::unique_ptr<SaveService> m_SaveService;QMenu* m_RecentMenu=nullptr;bool m_TemporaryProject=false,m_TemporaryEdited=false;
  std::unique_ptr<Ui::StudioWindow> m_Ui;std::vector<Document> m_Documents;
  EngineControls m_Control,m_PreviewCandidate;ProjectDocument m_Project,m_RuntimeProject;AuthoringSession m_Empty;

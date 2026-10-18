@@ -492,6 +492,19 @@ end
 entities={}; behaviours={}; logs=[]; graphics=StudioGraphics.new; config=nil; physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input)
 $stdout=StudioOutput.new(logs)
 escape=->(value){value.to_s.gsub(/[\\\t\n\r]/) { |c| {"\\"=>"\\\\", "\t"=>"\\t", "\n"=>"\\n", "\r"=>""}[c] }}
+# Editor breakpoints (F9): when a script reaches a marked line the worker reports its local and
+# instance variables (BREAK) and the engine pauses after this tick. Execution is not suspended
+# (the engine and Ruby exchange whole ticks); each breakpoint reports once per tick.
+breakpoints={};break_hits={};break_paths={}
+normal_path=->(path){break_paths[path]||=File.expand_path(path.to_s).tr('\\','/').downcase}
+safe_inspect=->(value){begin;value.inspect[0,200];rescue StandardError;'?';end}
+tracer=TracePoint.new(:line) do |tp|
+  lines=breakpoints[normal_path.(tp.path)];next unless lines&&lines.include?(tp.lineno)
+  key=[tp.path,tp.lineno];next if break_hits[key];break_hits[key]=true
+  values=tp.binding.local_variables.first(40).map { |name| "#{name} = #{safe_inspect.(tp.binding.local_variable_get(name))}" }
+  values+=tp.self.instance_variables.reject { |name| tp.self.instance_variable_get(name).class.name.to_s.start_with?('Studio') }.first(40).map { |name| "#{name} = #{safe_inspect.(tp.self.instance_variable_get(name))}" } # engine services omitted
+  protocol.puts("BREAK\t#{escape.call(tp.path)}\t#{tp.lineno}\t#{escape.call(values.join("\n"))}")
+end
 while (line=STDIN.gets)
   command, *fields = line.chomp.split("\t")
   begin
@@ -530,6 +543,11 @@ while (line=STDIN.gets)
       input.assign(fields)
     when 'TEXT'
       input.text_assign(fields)
+    when 'BREAKPOINTS'
+      # BREAKPOINTS <path> <line,line,...> per file; an empty line list clears that file.
+      lines=(fields[1]||'').split(',').map { |v| Integer(v) }.select(&:positive?)
+      if lines.empty? then breakpoints.delete(normal_path.(fields[0])) else breakpoints[normal_path.(fields[0])]=lines end
+      if breakpoints.empty? then tracer.disable if tracer.enabled? else tracer.enable unless tracer.enabled? end
     when 'GAMEPAD'
       input.gamepad_assign(fields)
     when 'NET_STATE'
@@ -555,7 +573,7 @@ while (line=STDIN.gets)
     when 'CONTACT'
       a=Integer(fields[0]); b=Integer(fields[1]); config&.on_collision(a,b); behaviours[a]&.on_collision(b); behaviours[b]&.on_collision(a)
     when 'TICK'
-      dt=Float(fields[0]);ui.input_tick(input,dt);gameplay&.update(dt); config&.update(dt); behaviours.each_value { |b| b.update(dt) };physics.nav.update(dt)
+      dt=Float(fields[0]);break_hits.clear;ui.input_tick(input,dt);gameplay&.update(dt); config&.update(dt); behaviours.each_value { |b| b.update(dt) };physics.nav.update(dt)
       sequencer.update(dt);animation.update(dt);skeletal.update(dt);camera.update(dt);camera.commands.each { |command| protocol.puts(command.join("\t")) };camera.commands.clear
       entities.each_value { |e| next unless e.changed?; protocol.puts(['ENTITY',e.id,*e.validate].join("\t")); e.mark_sent }
       unless logs.empty?; protocol.puts("LOG\t#{escape.call(logs.join)}"); end; logs.clear

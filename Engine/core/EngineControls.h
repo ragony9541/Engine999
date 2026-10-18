@@ -47,7 +47,9 @@ struct EngineControls {
  // steps, and the cursor on the 1280x720 UI canvas (negative = outside the window).
  std::string textInput;float mouseWheel=0;
  // Environment panorama for both renderers ("" = built-in; Assets/....hdr/.exr), brightness 0..10, rotation 0..360 degrees.
- std::string hdriMap;float hdriIntensity=1,hdriRotation=0;std::array<float,2> cursorCanvas{-1,-1};
+ std::string hdriMap;float hdriIntensity=1,hdriRotation=0;
+ // Last script breakpoint hit: "<file>\t<line>\n<name = value lines>" (the editor shows and clears it); Run pauses.
+ std::string scriptBreak;std::array<float,2> cursorCanvas{-1,-1};
  // XInput pads polled by the application; rumble (low, high 0..1) is set by scripts.
  std::array<GamepadState,GamepadInput::MaxPads> gamepads{};std::array<std::array<float,2>,GamepadInput::MaxPads> rumble{};
  std::uint64_t viewCamera=0;bool cameraScriptOwned=false;float gameFov=0;
