@@ -227,7 +227,7 @@ end
 # 스킨·모프·바람·알파 마스크·이미시브·LSS·파티클 메시는 전체 해상도입니다. 스트리밍·테셀레이션은 아직 없습니다. Docs/MegaGeometry.md 참고.
 # 유체(NVIDIA Flow 2, Engine999 D3D12 백엔드): fluid.emitter('torch', position: [0,1,0], radius: 0.15, velocity: [0,2,0], temperature: 0.5, fuel: 0.8, smoke: 0, rate: 2)
 # (반지름 0.01..10 m, 속도 1000 m/s 이하, 온도·연료·연기 0..10, rate 0..100, 최대 32개), fluid.remove('torch'), fluid.clear. 연료가 타며 불과 연기를 만들고 열이 +Y로 띄웁니다.
-# Run에서만 시뮬레이션합니다(Pause 중에는 멈춘 채 표시). graphics.raster.fluid / graphics.rt.fluid = false면 시뮬레이션을 해제하고 그리지 않습니다(다시 켜면 빈 상태에서 시작). Docs/FlowD3D12.md 참고.
+# 물리 바디가 있는 큐브·구 객체는 연기를 막는 충돌체입니다(최대 256개). Run에서만 시뮬레이션합니다(Pause 중에는 멈춘 채 표시). graphics.raster.fluid / graphics.rt.fluid = false면 시뮬레이션을 해제하고 그리지 않습니다(다시 켜면 빈 상태에서 시작). Docs/FlowD3D12.md 참고.
 # 높이(시차) 맵(Raster, 그래픽 옵션 없음): 에디터 인스펙터의 Height map(R 채널, 흰색=높음)과 Height scale(UV 단위 깊이 0..0.2, 기본 0.04).
 # Raster와 RT 모두 시차 차폐 매핑(8..32단계)으로 셰이딩 UV만 옮깁니다(깊이·윤곽·그림자는 그대로). RT는 카메라·반사·GI 광선이 맞은 모든 지점에 적용하고 접선은 삼각형 UV로 구합니다.
 # 정점 탄젠트(Raster/RT 공통, 그래픽 옵션 없음): GLB를 가져올 때 TANGENT가 없으면 MikkTSpace로 만들어 E999 v7에 저장합니다. 노멀 맵은
