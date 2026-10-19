@@ -1,4 +1,6 @@
 #include "Window.h"
+#include <imm.h>
+#pragma comment(lib, "imm32.lib")
 #include "Input.h"
 #include "BackgroundMode.h"
 
@@ -156,6 +158,17 @@ namespace e999
                 Input::SetKeyDown(VK_MBUTTON,false);Input::ResetMouseDelta();if(GetCapture()==handle)ReleaseCapture();return 0;
             case WM_MOUSEWHEEL:
                 if(window->wheel){window->wheel(float(GET_WHEEL_DELTA_WPARAM(wParam))/WHEEL_DELTA);return 0;}break;
+            case WM_IME_SETCONTEXT:
+                if(window->composition)lParam&=~LPARAM(ISC_SHOWUICOMPOSITIONWINDOW);break;
+            case WM_IME_STARTCOMPOSITION:
+                if(window->composition)return 0;break;
+            case WM_IME_COMPOSITION: // the committed result still arrives as WM_CHAR through DefWindowProc
+                if(window->composition){
+                    if(lParam&GCS_COMPSTR){std::wstring text;if(HIMC context=ImmGetContext(handle)){const LONG bytes=ImmGetCompositionStringW(context,GCS_COMPSTR,nullptr,0);if(bytes>0){text.resize(size_t(bytes)/sizeof(wchar_t));ImmGetCompositionStringW(context,GCS_COMPSTR,text.data(),DWORD(bytes));}ImmReleaseContext(handle,context);}window->composition(text);}
+                    if(lParam&GCS_RESULTSTR)window->composition(L"");}
+                break;
+            case WM_IME_ENDCOMPOSITION:
+                if(window->composition)window->composition(L"");break;
             case WM_CHAR: // UTF-16 code units, including IME-committed Hangul; game UI text input
                 if(window->character){window->character(wchar_t(wParam));return 0;}break;
             case WM_RBUTTONDOWN:

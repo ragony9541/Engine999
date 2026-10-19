@@ -46,6 +46,8 @@ struct EngineControls {
  // Game UI input since the last Ruby tick: typed UTF-8 text (with \b backspace, \r enter), wheel
  // steps, and the cursor on the 1280x720 UI canvas (negative = outside the window).
  std::string textInput;float mouseWheel=0;
+ // IME composition string currently being typed (UTF-8, not yet committed; drawn at the caret).
+ std::string textComposition;
  // Environment panorama for both renderers ("" = built-in; Assets/....hdr/.exr), brightness 0..10, rotation 0..360 degrees.
  std::string hdriMap;float hdriIntensity=1,hdriRotation=0;
  // Last script breakpoint hit: "<file>\t<line>\n<name = value lines>" (the editor shows and clears it); Run pauses.

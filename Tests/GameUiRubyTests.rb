@@ -4,10 +4,10 @@ require_relative '../Assets/Studio/GameServices'
 source=File.read(File.expand_path('../Assets/Studio/Worker.rb',__dir__),encoding:'UTF-8')
 eval(source[source.index('class StudioInput')...source.index('class StudioNet')])
 def need(ok,message);raise message unless ok;end
-def tick(ui,input,text:'',wheel:0,cursor:nil,clicked:[],mouse:false)
-  hex=text.empty? ? '-' : text.b.unpack1('H*')
-  input.text_assign([wheel.to_s,(cursor ? cursor[0] : -1).to_s,(cursor ? cursor[1] : -1).to_s,hex])
-  fields=['0','0'];256.times { |i| fields+=['0',(i==1&&mouse)||(i==27&&text=="\e") ? '1' : '0'] };input.assign(fields)
+def tick(ui,input,text:'',wheel:0,cursor:nil,clicked:[],mouse:false,keys:[],composition:'')
+  hex=text.empty? ? '-' : text.b.unpack1('H*');composing=composition.empty? ? '-' : composition.b.unpack1('H*')
+  input.text_assign([wheel.to_s,(cursor ? cursor[0] : -1).to_s,(cursor ? cursor[1] : -1).to_s,hex,composing])
+  fields=['0','0'];256.times { |i| fields+=['0',(i==1&&mouse)||(i==27&&text=="\e")||keys.include?(i) ? '1' : '0'] };input.assign(fields)
   ui.events(clicked);ui.input_tick(input,0.016)
 end
 ui=StudioUi.new;input=StudioInput.new
@@ -25,6 +25,14 @@ tick(ui,input,text:"\r");need(ui.submitted?('name')&&!ui.typing?,'Enter did not 
 tick(ui,input);need(!ui.submitted?('name'),'Submit lasted more than a tick')
 tick(ui,input,clicked:['name']);tick(ui,input,mouse:true);need(!ui.typing?,'Click elsewhere did not leave the field')
 ui.set_input('name','x');need(ui.input_value('name')=='x','set_input failed')
+# Caret keys (Left / Right / Home / End / Delete) and an IME syllable drawn at the caret.
+ui.set_input('name','abcd');tick(ui,input,clicked:['name']);tick(ui,input,keys:[37]);tick(ui,input,keys:[37]);tick(ui,input,text:'X');need(ui.input_value('name')=='abXcd','Typing did not insert at the caret')
+tick(ui,input,keys:[46]);need(ui.input_value('name')=='abXd','Delete did not remove after the caret')
+tick(ui,input,text:"\b");need(ui.input_value('name')=='abd','Backspace did not remove before the caret')
+tick(ui,input,keys:[36]);tick(ui,input,text:'0');need(ui.input_value('name')=='0abd','Home did not move the caret')
+tick(ui,input,keys:[35]);tick(ui,input,keys:[39]);tick(ui,input,composition:'한');ui.text_input('name',rect:[20,20,300,40],max:8)
+need(ui.nodes['name'][1].start_with?('0abd한')&&ui.input_value('name')=='0abd'&&ui.input_cursor('name')==4,'IME composition not shown at the caret (or committed early)')
+tick(ui,input,text:'한');need(ui.input_value('name')=='0abd한','Committed syllable missing');tick(ui,input,text:"\r")
 # Scroll list.
 items=(1..20).map { |i| "Item #{i}" }
 need(ui.scroll_list('inv',items,rect:[400,100,300,200],item_height:36,spacing:4)==0,'List did not start at row 0')

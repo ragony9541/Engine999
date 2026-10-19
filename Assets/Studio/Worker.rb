@@ -300,11 +300,14 @@ class StudioInput
   # Typed text this tick (UTF-8, IME-committed Hangul included; "\b" backspace, "\r" enter),
   # mouse wheel steps (+ away from the user) and the cursor on the 1280x720 UI canvas (nil outside).
   def text;@text||='';end
+  # IME composition being typed (e.g. an unfinished Hangul syllable); '' when none.
+  def composition;@composition||='';end
   def wheel;@wheel||=0.0;end
   def cursor;@cursor;end
   def text_assign(fields)
     @wheel=Float(fields[0]);x,y=Float(fields[1]),Float(fields[2]);@cursor=x>=0&&y>=0 ? [x,y] : nil
     @text=fields[3].nil?||fields[3]=='-' ? '' : [fields[3]].pack('H*').force_encoding('UTF-8').scrub('')
+    @composition=fields[4].nil?||fields[4]=='-' ? '' : [fields[4]].pack('H*').force_encoding('UTF-8').scrub('')
   end
   # XInput pads 0..3: input.gamepad(0).down?(:a), .pressed?(:start), .left_stick => [x,y] (-1..1),
   # .left_trigger (0..1); input.rumble(0, low, high) with motor speeds 0..1 (0,0 stops).

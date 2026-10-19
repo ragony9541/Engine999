@@ -314,8 +314,8 @@ end
   - `ui.tr('키', 이름: 값)`은 `{이름}`을 바꿔 넣는다. 키가 없으면 키를 그대로 돌려준다.
 - **프레임 생성(DLSS-G)**: UI가 있으면 UI를 합성하기 전 이미지를 HUD-less 색으로, UI 레이어를 UI 색·알파로 넘긴다. 그래서 UI는 보간하지 않는다.
 - **입력 칸 (2026-10-19)**: `ui.text_input('name', rect:, placeholder: '이름', max: 16)`은 칸을 그리고 현재 글자를 돌려준다.
-  - 클릭하면 포커스를 얻는다. 입력은 엔진 창의 `WM_CHAR`이므로 IME로 확정한 한글도 들어간다(조합 중인 글자는 확정 뒤 표시).
-  - Backspace는 한 글자를 지우고, Enter는 제출한다(그 update 동안 `ui.submitted?('name')`). Escape나 다른 곳 클릭은 포커스를 놓는다.
+  - 클릭하면 포커스를 얻는다. 입력은 엔진 창의 `WM_CHAR`이므로 IME로 확정한 한글도 들어간다. (2026-10-20) 조합 중인 글자(아직 확정되지 않은 한글 음절)는 Windows 조합 창 대신 칸 안의 커서 위치에 바로 그려진다(`input.composition`으로도 읽을 수 있음).
+  - ←/→/Home/End로 커서를 옮기고, 글자는 커서 위치에 들어간다. Backspace는 커서 앞, Delete는 커서 뒤 글자를 지운다. Enter는 제출한다(그 update 동안 `ui.submitted?('name')`). Escape나 다른 곳 클릭은 포커스를 놓는다. `ui.input_cursor('name')`은 커서 위치(글자 수)다.
   - 포커스가 있는 동안 `ui.typing?`이 참이고, 스크립트의 키보드 입력(`input.down?`/`pressed?`, 기본 캐릭터 WASD·점프)은 눌리지 않은 것으로 읽힌다. 마우스는 그대로다.
   - `ui.input_value(id)`, `ui.set_input(id, text)`, `ui.focus(id)` / `ui.focus(nil)`.
 - **스크롤 목록**: `ui.scroll_list('inv', items, rect:, item_height: 36, spacing: 4)`는 들어가는 줄만 버튼 `inv-<번호>`로 그리고 스크롤 막대를 붙인다.

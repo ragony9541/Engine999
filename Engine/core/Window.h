@@ -8,6 +8,7 @@
 #define NOMINMAX
 #endif
 
+#include <string>
 #include <Windows.h>
 #include <functional>
 
@@ -24,6 +25,9 @@ namespace e999
 
         void PollEvents();
         std::function<void(int,int)> pick;std::function<void(float)> wheel;std::function<void(wchar_t)> character;
+        // IME composition in progress (e.g. a Hangul syllable being typed); empty when it ends or commits.
+        // When set, the system composition window is hidden so the game draws the text itself.
+        std::function<void(const std::wstring&)> composition;
         std::function<bool(const MSG&)> filter;
         std::function<bool(const MSG&)> pointer;
 

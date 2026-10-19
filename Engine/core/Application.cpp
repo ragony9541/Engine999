@@ -294,7 +294,8 @@ namespace e999
         else{
             // Game UI text fields and scroll lists (Ruby ui.text_input / ui.scroll_list).
             window.wheel=[&](float steps){control.mouseWheel=std::clamp(control.mouseWheel+steps,-100.f,100.f);};
-            window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
+            window.composition=[&](const std::wstring& text){std::string utf8;if(!text.empty()){const int n=WideCharToMultiByte(CP_UTF8,0,text.data(),int(text.size()),nullptr,0,nullptr,nullptr);utf8.resize(size_t(std::max(n,0)));if(n>0)WideCharToMultiByte(CP_UTF8,0,text.data(),int(text.size()),utf8.data(),n,nullptr,nullptr);}control.textComposition=utf8.substr(0,256);};
+window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                 if(control.textInput.size()>=1024)return;
                 if(unit>=0xD800&&unit<0xDC00){high=unit;return;}
                 char32_t code=unit;if(unit>=0xDC00&&unit<0xE000){if(!high)return;code=0x10000+((char32_t(high)-0xD800)<<10)+(unit-0xDC00);}high=0;

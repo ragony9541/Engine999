@@ -173,17 +173,21 @@ class StudioUi
   # Text fields: ui.text_input('name', rect:, placeholder: 'Name', max: 16) draws the field and
   # returns its text. A click focuses it, typing edits it (IME-committed Hangul included), Enter
   # submits (ui.submitted?('name') for that tick) and Escape or a click elsewhere leaves it.
-  # ui.typing? is true while a field has focus (skip WASD movement then).
+  # Left / Right / Home / End move the caret, Backspace / Delete edit at it, and an IME syllable
+  # still being composed is drawn at the caret. ui.typing? is true while a field has focus.
   def text_input(id,rect:[20,170,320,40],placeholder:'',max:64,color:[0.12,0.13,0.16,1],**style)
     id=id.to_s;raise 'UI text_input max must be 1..512' unless max.is_a?(Integer)&&max.between?(1,512)
     field=fields[id]||={value:'',max:max};field[:max]=max;field[:value]=field[:value][0,max]
-    focused=@focus==id;empty=field[:value].empty?
-    shown=empty&&!focused ? placeholder.to_s : field[:value]+(focused&&((@clock||0)%1.0)<0.55 ? '|' : '')
+    value=field[:value];caret=(field[:cursor]||value.size).clamp(0,value.size);field[:cursor]=caret
+    focused=@focus==id;composing=focused ? @composition.to_s : '';empty=value.empty?&&composing.empty?
+    blink=focused&&((@clock||0)%1.0)<0.55 ? '|' : ''
+    shown=empty&&!focused ? placeholder.to_s : value[0,caret].to_s+composing+blink+value[caret..].to_s
     style=style.merge(text_color:[0.55,0.56,0.6,1]) if empty&&!focused
     put(id,'input',shown,rect,focused ? color.each_with_index.map { |c,i| i<3 ? [c+0.07,1.0].min : c } : color,**style);field[:value]
   end
   def input_value(id);fields.fetch(id.to_s,{value:''})[:value];end
-  def set_input(id,value);field=fields[id.to_s]||={value:'',max:64};field[:value]=value.to_s[0,field[:max]];end
+  def set_input(id,value);field=fields[id.to_s]||={value:'',max:64};field[:value]=value.to_s[0,field[:max]];field[:cursor]=field[:value].size;end
+  def input_cursor(id);field=fields[id.to_s];field ? (field[:cursor]||field[:value].size) : 0;end
   def focus(id);@focus=id&&id.to_s;end
   def focused;@focus;end
   def typing?;!@focus.nil?;end
@@ -255,14 +259,21 @@ class StudioUi
     if (hit=@clicked.find { |node| @nodes[node]&.first=='input' }) then @focus=hit
     elsif @focus&&(input.raw_pressed?(:mouse_left)||!@clicked.empty?||input.raw_pressed?(27)||(pad&&pad.pressed?(:b))||!@nodes.key?(@focus)) then @focus=nil
     end
+    @composition=input.respond_to?(:composition) ? input.composition : ''
     if @focus&&(field=fields[@focus])
+      caret=(field[:cursor]||field[:value].size).clamp(0,field[:value].size)
+      # Caret keys (VK_LEFT 37, VK_RIGHT 39, VK_HOME 36, VK_END 35, VK_DELETE 46).
+      caret-=1 if input.raw_pressed?(37)&&caret>0;caret+=1 if input.raw_pressed?(39)&&caret<field[:value].size
+      caret=0 if input.raw_pressed?(36);caret=field[:value].size if input.raw_pressed?(35)
+      field[:value]=field[:value][0,caret].to_s+field[:value][caret+1..].to_s if input.raw_pressed?(46)&&caret<field[:value].size
       input.text.each_char do |ch|
         case ch
-        when "\b" then field[:value]=field[:value][0...-1].to_s
+        when "\b" then if caret>0 then field[:value]=field[:value][0,caret-1].to_s+field[:value][caret..].to_s;caret-=1;end
         when "\r" then @submitted<<@focus;@focus=nil;break
-        else field[:value]+=ch if field[:value].size<field[:max]
+        else if field[:value].size<field[:max] then field[:value]=field[:value][0,caret].to_s+ch+field[:value][caret..].to_s;caret+=1;end
         end
       end
+      field[:cursor]=caret
     end
     if input.wheel!=0&&(point=input.cursor)
       lists.each do |id,list|
