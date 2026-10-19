@@ -424,7 +424,7 @@ end
 
 ### 편집 화면 렌더러
 
-**View → DLSS 4.5 / standalone RT → Viewport preview**에서 선택합니다.
+**Graphics 패널의 Viewport preview** 또는 **View → DLSS 4.5 / standalone RT → Viewport preview**에서 선택합니다.
 
 | 선택 | 동작 |
 |---|---|
@@ -460,6 +460,7 @@ end
 
 **View → Graphics** 패널은 Viewport 옆에 붙어 있고 DLSS 패널과 같은 탭 묶음입니다. 값을 바꾸면 미리보기와 실행 중인 게임에 **저장 없이 즉시** 적용됩니다.
 
+- **Viewport preview**: 편집 미리보기를 프로젝트 렌더러 / 래스터 / RT로 바꿉니다(DLSS 패널의 같은 항목과 연동, Run과 Engine.rb는 바꾸지 않음).
 - **Preset / Apply preset**: 선택한 프리셋 줄을 Engine.rb의 `configure_graphics`에 쓰거나 바꿉니다(실행 중이면 바로 다시 읽음).
 - **Preview: Final quality**: 편집 미리보기를 게임과 같은 최종 품질로 그립니다.
 - Raster / Sky 항목: 반사·AO·블룸·안개·빛줄기·로컬 그림자·노출·환경광·태양광·물리 하늘·HDRI.
