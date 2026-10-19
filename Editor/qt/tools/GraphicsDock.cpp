@@ -80,6 +80,7 @@ QDockWidget* CreateGraphicsDock(QWidget* parent,ProjectDocument& project,EngineC
  form->addRow("HDRI intensity",spin("graphicsHdriIntensity",0,10,2,.05,controls.hdriIntensity));form->addRow("HDRI rotation",spin("graphicsHdriRotation",0,360,1,5,controls.hdriRotation));
  auto* baked=new QLabel("<b>Baked lighting</b> (high / medium / low presets)",host);form->addRow(baked);
  form->addRow("Use baked lighting",check("graphicsBakedLighting","Lighting/<scene>.e999light replaces environment light",controls.bakedLighting));
+ form->addRow("Exposure with bake (EV)",spin("graphicsBakedExposure",-10,10,2,.1,controls.bakedExposure));
  form->addRow("Probe spacing (m)",spin("graphicsBakeSpacing",.25,16,2,.25,controls.bakeSpacing));
  auto* bake=new QPushButton("Bake lighting",host);bake->setObjectName("graphicsBake");auto* bakeStatus=new QLabel("Not baked",host);bakeStatus->setObjectName("graphicsBakeStatus");bakeStatus->setWordWrap(true);
  form->addRow(bake);form->addRow(bakeStatus);QObject::connect(bake,&QPushButton::clicked,dock,[&controls]{controls.bakeLighting=true;controls.Changed();});
@@ -89,7 +90,7 @@ QDockWidget* CreateGraphicsDock(QWidget* parent,ProjectDocument& project,EngineC
   const QList<QPair<QString,QString>> values{{"ssr",b(controls.ssr)},{"gtao",b(controls.gtao)},{"bloom",b(controls.bloom)},{"bloom_strength",f(controls.bloomStrength)},{"fog",b(controls.fog)},{"fog_density",f(controls.fogDensity)},
    {"sun_scattering",b(controls.sunScattering)},{"local_shadows",b(controls.localShadows)},{"exposure",f(controls.exposure)},{"environment",f(controls.environment)},{"sun",f(controls.sun)},{"sky",b(controls.rtSky)},
    {"time_of_day",f(controls.rtTimeOfDay)},{"clouds",f(controls.rtClouds)},{"sky_haze",f(controls.rtSkyHaze)},{"hdri",b(controls.hdri)},{"hdri_map","\""+QString::fromUtf8(controls.hdriMap.c_str())+"\""},
-   {"hdri_intensity",f(controls.hdriIntensity)},{"hdri_rotation",f(controls.hdriRotation)},{"baked_lighting",b(controls.bakedLighting)}};
+   {"hdri_intensity",f(controls.hdriIntensity)},{"hdri_rotation",f(controls.hdriRotation)},{"baked_lighting",b(controls.bakedLighting)},{"baked_exposure",f(controls.bakedExposure)}};
   edit([values](QString source){return WriteGraphicsLines(source,"raster",values);},"Raster / sky settings saved to Engine.rb.");});
  return dock;
 }
@@ -99,7 +100,7 @@ void UpdateGraphicsDock(QDockWidget* dock,const EngineStatus& status,const Engin
  auto number=[&](const char* name,float value){if(auto* widget=dock->findChild<QDoubleSpinBox*>(name);widget&&!widget->hasFocus()&&std::abs(widget->value()-value)>1e-6){const QSignalBlocker block(widget);widget->setValue(value);}};
  box("graphicsFullPreview",controls.fullPreview);box("graphicsSsr",controls.ssr);box("graphicsGtao",controls.gtao);box("graphicsBloom",controls.bloom);box("graphicsFog",controls.fog);box("graphicsSunScattering",controls.sunScattering);
  box("graphicsLocalShadows",controls.localShadows);box("graphicsSky",controls.rtSky);box("graphicsHdri",controls.hdri);box("graphicsBakedLighting",controls.bakedLighting);
- number("graphicsBloomStrength",controls.bloomStrength);number("graphicsFogDensity",controls.fogDensity);number("graphicsExposure",controls.exposure);number("graphicsEnvironment",controls.environment);number("graphicsSun",controls.sun);
+ number("graphicsBloomStrength",controls.bloomStrength);number("graphicsFogDensity",controls.fogDensity);number("graphicsExposure",controls.exposure);number("graphicsBakedExposure",controls.bakedExposure);number("graphicsEnvironment",controls.environment);number("graphicsSun",controls.sun);
  number("graphicsTimeOfDay",controls.rtTimeOfDay);number("graphicsClouds",controls.rtClouds);number("graphicsHaze",controls.rtSkyHaze);number("graphicsHdriIntensity",controls.hdriIntensity);number("graphicsHdriRotation",controls.hdriRotation);number("graphicsBakeSpacing",controls.bakeSpacing);
  if(auto* map=dock->findChild<QComboBox*>("graphicsHdriMap");map&&!map->view()->isVisible()){const int index=map->findData(QString::fromUtf8(controls.hdriMap.c_str()));if(index>=0&&index!=map->currentIndex()){const QSignalBlocker block(map);map->setCurrentIndex(index);}}
  if(auto* label=dock->findChild<QLabel*>("graphicsBakeStatus"))label->setText(status.bakeProgress>=0&&status.bakeProgress<1?QString("Baking... %1%").arg(int(status.bakeProgress*100)):status.bakedLightingActive?"Baked lighting active in the raster renderer.":controls.bakedLighting?"No bake for this scene yet (raster uses environment light).":"Baked lighting off.");

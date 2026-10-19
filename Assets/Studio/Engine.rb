@@ -36,6 +36,7 @@ def configure_graphics
   graphics.raster.hdri_intensity = 1.0 # 0..10. HDRI 밝기.
   graphics.raster.hdri_rotation = 0.0 # 0..360도. HDRI를 세로(Y)축 둘레로 회전.
   # graphics.raster.baked_lighting = true # 미리 구운 간접광(하이·미디움·로우 프리셋 기본). 에디터 Graphics 패널의 Bake lighting이 Lighting/<장면>.e999light를 만듭니다(DXR 1.1 GPU에서 굽고, 결과는 모든 GPU에서 사용). 파일이 없으면 환경광을 씁니다. 프로브 격자 안의 정적 간접광이며 움직이는 물체·시간 변화는 다시 구워야 합니다.
+  graphics.raster.baked_exposure = 1.5 # -10..10 EV. 구운 조명이 실제로 적용될 때 exposure 대신 쓰는 수동 노출(auto_exposure = false일 때). 구운 실내광은 물리적으로 어두워서 RT exposure(1.5)와 같게 두면 RT와 비슷한 밝기가 됩니다.
   graphics.raster.sky = false # true: RT와 같은 물리 하늘(레일리/미 산란)을 환경광·배경으로 쓰고 태양 방향·색(노을 붉은색, 밤 0)을 맞춤. hdri_map보다 우선. 직사광은 sun > 0 필요.
   # 하늘을 바꾸면 CPU에서 약 0.1초 걸려 다시 만듭니다(스크립트로 계속 바꾸면 0.5초마다 반영).
   graphics.raster.time_of_day = 10.0 # 0..24시.

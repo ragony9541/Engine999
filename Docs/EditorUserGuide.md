@@ -376,7 +376,9 @@ end
 
 `start`는 해당 실행이 시작될 때, `update(dt)`는 게임 업데이트 때 호출됩니다. 객체 스크립트에서는 `entity`로 자기 물체에 접근합니다. Inspector 회전은 도 단위지만 `entity.rotation`과 노드 애니메이션의 회전은 라디안입니다.
 
-**Save and validate project**는 프로젝트 의존성과 Scripts 안 Ruby 문법을 검사합니다. 미완성 Ruby 파일도 검사 대상이므로 실행 전에 정리하세요. 파일 편집·저장 후 게임 동작을 다시 적용하려면 **Stop → Run**합니다. 저장만으로 모든 게임 코드가 실행 중 교체되는 방식은 아닙니다.
+**Save and validate project**는 프로젝트 의존성과 Scripts 안 Ruby 문법을 검사합니다. 미완성 Ruby 파일도 검사 대상이므로 실행 전에 정리하세요. Run 중에 Ruby 파일을 저장하면(**Ctrl+S**) 실행 중인 게임에 바로 다시 읽어 들입니다(핫 리로드). 메서드 정의는 새 코드로 바뀌고, 이미 만들어진 객체와 인스턴스 변수(점수·상태 등)는 그대로 유지됩니다. `configure_graphics`도 다시 실행되어 그래픽 설정이 바로 반영됩니다. 저장한 코드에 문법 오류가 있으면 이전 코드로 계속 실행하고 Console에 오류를 보여 줍니다. `start`는 다시 호출하지 않으므로 초기화 코드를 바꿨다면 **Stop → Run**하세요.
+
+**View → Code beside viewport**를 켜면 코드 탭이 Viewport 옆 패널로 열려, 탭을 바꾸지 않고 화면을 보면서 고칠 수 있습니다.
 
 ## 13. 미리보기·Run·Pause·Step
 
@@ -390,7 +392,7 @@ end
 | Run → Advance one frame | 정지 상태에서 시뮬레이션 한 틱 진행 |
 | Run → Retry preview | 처리 가능한 미리보기 실패 이후 다시 시작 |
 
-Run은 편집 장면의 복사본을 사용합니다. 실행 중 이동·물리·생성·삭제를 원본 배치에 저장하지 않습니다. 장면·에셋 편집은 실행 중 잠기며, 코드 탭의 편집은 다음 실행을 위한 작업으로 구분하세요.
+Run은 편집 장면의 복사본을 사용합니다. 실행 중 이동·물리·생성·삭제를 원본 배치에 저장하지 않습니다. 장면·에셋 편집은 실행 중 잠깁니다. 코드 탭의 Ruby 파일은 실행 중에도 고쳐서 저장하면 바로 적용됩니다(12장 핫 리로드).
 
 Step의 게임 틱은 1/60초입니다. 물리 내부 고정 스텝은 별도로 1/120초입니다. 비동기 Ruby 틱이 pending이면 먼저 완료된 뒤 정지 상태가 표시됩니다. Pause 중에도 렌더링은 계속될 수 있습니다.
 
@@ -427,12 +429,57 @@ end
 | 선택 | 동작 |
 |---|---|
 | Project renderer | Engine.rb의 렌더러 설정을 따라 미리보기 |
-| Basic raster | 편집용 기본 래스터. AO·SSR·TAA·Bloom·Fog 등 고급 효과를 생략 |
+| Basic raster | 편집용 래스터. Graphics 패널의 **Preview: Final quality**가 켜져 있으면(기본) AO·SSR·TAA·Bloom·Fog·산란을 게임과 같게 그리고, 끄면 이 효과를 생략해 가볍게 그림 |
 | Ray tracing | 편집 Viewport만 독립 RT로 확인 |
 
 **이 선택은 Run의 렌더러나 Engine.rb를 바꾸지 않습니다.** 게임을 RT로 실행하려면 Engine.rb에서 `graphics.renderer = :rt`로 저장한 뒤 Run합니다. 래스터로 시작한 Run에 DLSS를 추가하려면 Stop 후 RT 설정으로 다시 Run하세요.
 
-현재 편집 미리보기에는 별도의 낮은 FPS 제한을 추가하지 않습니다. Basic raster의 품질 차이는 렌더 기능 생략 때문이며, 게임 실행 결과는 Run에서 확인합니다.
+현재 편집 미리보기에는 별도의 낮은 FPS 제한을 추가하지 않습니다. Final quality를 끈 Basic raster의 품질 차이는 렌더 기능 생략 때문입니다.
+
+### 그래픽 프리셋
+
+`configure_graphics` 첫 줄의 `graphics.preset`이 품질 옵션 묶음을 정합니다. 그 아래 줄에서 개별 옵션을 다시 지정하면 프리셋보다 우선합니다. 노출·하늘·HDRI·안개 밀도·블룸 세기 같은 장면 분위기 값은 프리셋이 바꾸지 않습니다.
+
+| 프리셋 | 렌더러 | 조명 | 내용 |
+|---|---|---|---|
+| `:ultra` | RT | 모두 실시간 | 경로 추적 3회 반사, ReSTIR DI/GI, NRD + DLSS Ray Reconstruction(노이즈 제거), 고급 유리, 유체. 물리는 별도(익스트림 프리셋은 기획 중) |
+| `:high` | 래스터 | 구운 조명 | GTAO 32·SSR 72·TAA·Bloom·로컬 그림자·투과 등 모든 래스터 옵션 켬, 실시간 GI 없음 |
+| `:medium` | 래스터 | 구운 조명 | AO 16·SSR 48·반해상도 안개 |
+| `:low` | 래스터 | 구운 조명 | GTAO·SSR·Bloom·투과·로컬 그림자 끔 |
+
+```ruby
+def configure_graphics
+  graphics.preset = :high
+  graphics.raster.ssr = false # 프리셋 뒤 개별 변경
+end
+```
+
+`graphics.rt` 그룹 값도 `:ultra` 외 프리셋에서 함께 정해지므로 RT로 바꿔 실행해도 같은 등급이 유지됩니다. 지원 값은 `:ultra`, `:high`, `:medium`, `:low`입니다.
+
+### Graphics 패널
+
+**View → Graphics** 패널은 Viewport 옆에 붙어 있으며 값을 바꾸면 미리보기와 실행 중인 게임에 **저장 없이 즉시** 적용됩니다.
+
+- **Preset / Apply preset**: 선택한 프리셋 줄을 Engine.rb의 `configure_graphics`에 쓰거나 바꿉니다(실행 중이면 바로 다시 읽음).
+- **Preview: Final quality**: 편집 미리보기를 게임과 같은 최종 품질로 그립니다.
+- Raster / Sky 항목: 반사·AO·블룸·안개·빛줄기·로컬 그림자·노출·환경광·태양광·물리 하늘·HDRI.
+- **Save raster / sky settings to Engine.rb**: 지금 값을 `graphics.raster.*` 줄로 저장합니다. 저장하지 않은 값은 프로젝트를 다시 열면 Engine.rb 값으로 돌아갑니다.
+
+### 구운 조명(Baked lighting)
+
+하이·미디움·로우 프리셋은 실시간 GI 대신 미리 구운 간접광을 씁니다.
+
+1. 장면을 배치한 뒤 Graphics 패널의 **Bake lighting**을 누릅니다. DXR 1.1 GPU에서 경로 추적기로 프로브마다 빛을 모아 `Lighting/<장면>.e999light`에 저장합니다(갤러리 기준 약 1~2초, 편집은 계속 가능).
+2. 결과 파일은 RT가 없는 GPU에서도 래스터가 그대로 사용하며 게임 배포에 포함됩니다.
+3. 조명·벽·큰 물체를 옮기면 다시 굽습니다. 움직이는 물체와 시간 변화는 구운 값에 반영되지 않습니다.
+
+| 항목 | 범위 | 설명 |
+|---|---|---|
+| `graphics.raster.baked_lighting` | true/false | 구운 파일이 있으면 환경광 대신 사용. 없으면 환경광 |
+| `graphics.raster.baked_exposure` | -10..10 EV (기본 1.5) | 구운 조명이 적용 중일 때 `exposure` 대신 쓰는 노출(`auto_exposure = false`일 때). 구운 실내광은 물리적으로 어두워 RT와 같은 값이 비슷한 밝기 |
+| Probe spacing (패널) | 0.25..16 m (기본 2) | 프로브 간격. 작을수록 정밀하지만 굽는 시간이 늘어남 |
+
+구운 조명은 환경 반사도 함께 가려 실내 벽·바닥이 하늘빛으로 뿌옇게 뜨지 않게 합니다.
 
 ### 저장 후 미리보기 반영
 

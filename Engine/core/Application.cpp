@@ -629,7 +629,7 @@ namespace e999
                 }
                 status.fluidEmitters=fluid?fluid->EmitterCount():0;status.fluidBlocks=fluid?fluid->ActiveBlocks():0;status.fluidColliders=fluid?fluid->ColliderCount():0;
             }
-            if(!rtMode&&pipeline){updateRasterSky();updateBakedLighting();}stepLightBake();status.bakedLightingActive=!rtMode&&pipeline&&pipeline->HasBakedLighting();
+            if(!rtMode&&pipeline){updateRasterSky();updateBakedLighting();if(!control.autoExposure)pipeline->SetExposureEV(pipeline->HasBakedLighting()?control.bakedExposure:control.exposure);}stepLightBake();status.bakedLightingActive=!rtMode&&pipeline&&pipeline->HasBakedLighting();
             const Scene& activeScene=host.authoring?authored:featureMode?features:galleryMode?gallery:scene;
             if (featureMode) features.LightAt(0).position.x=-3+std::sin(angle)*2;
             probeTimer+=deltaTime;

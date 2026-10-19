@@ -97,10 +97,12 @@ bool BakedIrradiance(float3 position, float3 normal, out float3 irradiance)
 {
     irradiance = 0;
     if (bakedMaximum.w < 0.5) return false;
-    float3 t = (position - bakedMinimum.xyz) / max(bakedMaximum.xyz - bakedMinimum.xyz, 1e-4);
-    if (any(t < -0.02) || any(t > 1.02)) return false;
+    // Probe centres are inset half a cell from the scene bounds, so walls and floors lie just outside
+    // the centre box: accept one cell beyond it and clamp to the outermost probes.
     float3 cells = max(bakedCells.xyz, 1);
-    float3 uvw = (saturate(t) * (cells - 1) + 0.5) / cells;
+    float3 p = (position - bakedMinimum.xyz) / max(bakedMaximum.xyz - bakedMinimum.xyz, 1e-4) * max(cells - 1, 1e-4);
+    if (any(p < -1) || any(p > cells)) return false;
+    float3 uvw = (clamp(p, 0, cells - 1) + 0.5) / cells;
     float4 basis = float4(1, normal);
     irradiance = max(float3(dot(bakedRed.SampleLevel(environmentSampler, uvw, 0), basis), dot(bakedGreen.SampleLevel(environmentSampler, uvw, 0), basis), dot(bakedBlue.SampleLevel(environmentSampler, uvw, 0), basis)), 0);
     return true;

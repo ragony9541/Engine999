@@ -53,6 +53,8 @@ struct EngineControls {
  // Baked lighting (graphics.raster.baked_lighting): raster uses Lighting/<scene>.e999light when present.
  // bakeLighting asks the editor preview to bake it (RT path tracer, progress in status.bakeProgress).
  bool bakedLighting=false,bakeLighting=false;float bakeSpacing=2;
+ // A bake is physically dark indoors compared with the flat environment fallback, so it has its own EV.
+ float bakedExposure=1.5f;
  // Editor preview: full raster effects (true) or the old fast basic-lighting preview.
  bool fullPreview=true;std::array<float,2> cursorCanvas{-1,-1};
  // XInput pads polled by the application; rumble (low, high 0..1) is set by scripts.
