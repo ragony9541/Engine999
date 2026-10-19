@@ -68,6 +68,11 @@ public:
     UINT64 GetDispatchCount() const { return m_DispatchCount; }
     UINT GetInstanceCount() const { return m_Acceleration.GetInstanceCount(); }
     double GetGpuMilliseconds() const { return m_GpuMilliseconds; }
+    // GPU time per section of the last completed frame: 0 setup / acceleration / uploads, 1 radiance caches
+    // (SHaRC / NRC update), 2 primary trace (+ NRC query), 3 ReSTIR GI spatial, 4 ReSTIR PT, 5 denoise
+    // (spatial filter / NRD / hair), 6 DLSS SR / RR, 7 post (fluid, blur, exposure, bloom, tone), 8 output copy.
+    static constexpr UINT RtTimingMarks=10;
+    const std::array<double,RtTimingMarks-1>& GetPassMilliseconds() const { return m_PassMilliseconds; }
     void Complete(UINT slot);
     void SetAccumulationEnabled(bool enabled) { if(m_Accumulate!=enabled) { m_Accumulate=enabled; m_HasHistory=false; } }
     void SetExposureEV(float ev);
@@ -217,7 +222,7 @@ private:
     const Scene* m_Source=nullptr;
     UINT m_Width=0,m_Height=0,m_Stride=0,m_Samples=0;
     UINT64 m_Serial=0,m_DispatchCount=0,m_Frequency=0;
-    double m_GpuMilliseconds=0;
+    double m_GpuMilliseconds=0;std::array<double,RtTimingMarks-1> m_PassMilliseconds{};
     DirectX::XMFLOAT4X4 m_LastVp{};
     std::vector<DirectX::XMFLOAT4> m_LastLights; // four float4 per light, as uploaded
     bool m_HasHistory=false;

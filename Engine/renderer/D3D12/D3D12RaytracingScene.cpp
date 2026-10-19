@@ -18,6 +18,15 @@
 
 namespace e999
 {
+    namespace {
+    // Opaque materials (no alpha test, no glass) skip the any-hit style candidate loop: the hardware
+    // commits their hits directly on every primary, bounce and shadow ray. Glass and alpha-masked stay
+    // non-opaque; queries that must see candidates (skin random walk) force non-opaque per ray.
+    UINT InstanceFlags(const Material& material) {
+        return (material.doubleSided ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE : 0)
+            | (!material.glass && !material.alphaMasked ? D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE : 0);
+    }
+    }
     namespace
     {
         bool CurveEligible(const SceneObject& object){auto emission=object.material.emissiveColor;return object.mesh&&object.mesh->HasNativeCurves()&&object.material.characterType==3&&!object.material.alphaMasked&&!object.material.glass&&!object.skeleton&&object.mesh->GetMorphView().StrideInBytes==0&&emission.x==0&&emission.y==0&&emission.z==0;}
@@ -88,7 +97,7 @@ namespace e999
             instance.InstanceID = static_cast<UINT>(i);
             instance.InstanceMask = object.castsShadow ? 3 : 1;
             instance.InstanceContributionToHitGroupIndex = 0;
-            instance.Flags = object.material.doubleSided ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE : 0;
+            instance.Flags = InstanceFlags(object.material);
             instance.AccelerationStructure = meshIndex;
             instances.push_back(instance);next.m_InstanceMeshes.push_back(object.mesh.get());
         }
@@ -195,7 +204,7 @@ namespace e999
         if(m_InstanceDirtyFlag[0].size()!=m_Instances.size())for(UINT s=0;s<2;++s){m_InstanceDirtyFlag[s].assign(m_Instances.size(),0);m_InstanceDirty[s].clear();m_InstanceFull[s]=true;}
         constexpr size_t instanceChunk=4096;std::vector<std::vector<UINT>> changedChunks((m_Instances.size()+instanceChunk-1)/instanceChunk);
         ParallelChunks(m_Instances.size(),instanceChunk,[&](size_t begin,size_t end,size_t chunk){
-        for(UINT index=UINT(begin);index<UINT(end);++index){auto& instance=m_Instances[index];const auto& object=scene.GetObjects().at(instance.InstanceID);auto matrix=object.transform.GetMatrix();bool instanceChanged=false;for(unsigned row=0;row<3;++row)for(unsigned column=0;column<4;++column){float value=matrix.m[column][row];if(!std::isfinite(value))throw std::runtime_error("Non-finite DXR update transform");if(instance.Transform[row][column]!=value){instance.Transform[row][column]=value;instanceChanged=true;}}UINT mask=object.castsShadow?3:1,flags=object.material.doubleSided?D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE:0;if(instance.InstanceMask!=mask||instance.Flags!=flags){instance.InstanceMask=mask;instance.Flags=flags;instanceChanged=true;}
+        for(UINT index=UINT(begin);index<UINT(end);++index){auto& instance=m_Instances[index];const auto& object=scene.GetObjects().at(instance.InstanceID);auto matrix=object.transform.GetMatrix();bool instanceChanged=false;for(unsigned row=0;row<3;++row)for(unsigned column=0;column<4;++column){float value=matrix.m[column][row];if(!std::isfinite(value))throw std::runtime_error("Non-finite DXR update transform");if(instance.Transform[row][column]!=value){instance.Transform[row][column]=value;instanceChanged=true;}}UINT mask=object.castsShadow?3:1,flags=InstanceFlags(object.material);if(instance.InstanceMask!=mask||instance.Flags!=flags){instance.InstanceMask=mask;instance.Flags=flags;instanceChanged=true;}
             if(instanceChanged)changedChunks[chunk].push_back(index);}});
         changedChunks.push_back(std::move(lodChanged));
         for(auto& chunk:changedChunks)for(UINT index:chunk){changed=true;for(UINT s=0;s<2;++s)if(!m_InstanceDirtyFlag[s][index]){m_InstanceDirtyFlag[s][index]=1;m_InstanceDirty[s].push_back(index);}}

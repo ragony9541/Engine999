@@ -145,13 +145,17 @@ int main(int argc,char** argv) {
             std::cout<<"DLSS 4.5 SR / legacy / actual FG 2x..4x passed"<<std::endl;return 0;
         }
         if(expansionQuick){renderer.SetReStirPtEnabled(context,true);renderer.SetReGirEnabled(context,true);renderer.SetMegaGeometryEnabled(context,true);renderer.Prepare(device,context,scene);renderer.SetAdvancedGlass(true,0);renderer.SetAdvancedVolume(true,.1f,.4f,.3f,3);renderer.SetMotionBlur(context,true,.5f);std::cout<<"Expanded PT / ReGIR / MegaGeometry / GGX glass / heterogeneous volume / velocity blur"<<std::endl;}
-        if(qualityQuick){renderer.SetDlssOptions(device,context,argc>3&&std::string(argv[3])=="--performance"?4:2,0,1,true);renderer.SetReStirEnabled(device,context,true);renderer.SetReStirGiEnabled(context,true);renderer.SetPathOptions(true,8,true);renderer.SetBloom(true,.09f);renderer.SetFog(true,.0008f,6.f);std::cout<<"4K output / input "<<renderer.InputWidth()<<"x"<<renderer.InputHeight()<<" / RR / "<<(expansionQuick?"PT":"DI+GI")<<" / depth8 / bloom+fog / FG OFF; offscreen timing"<<std::endl;}
+        if(qualityQuick){renderer.SetDlssOptions(device,context,argc>3&&std::string(argv[3])=="--performance"?4:2,0,1,true);renderer.SetReStirEnabled(device,context,true);renderer.SetReStirGiEnabled(context,true);/* Profiling overrides: E999_BENCH_BOUNCES (1..8, default 8), E999_BENCH_SER / E999_BENCH_SHARC = 1. */
+            auto env=[](const char* name){char* v=nullptr;size_t n=0;std::string value;if(_dupenv_s(&v,&n,name)==0&&v)value=v;free(v);return value;};
+            const auto bounceText=env("E999_BENCH_BOUNCES");renderer.SetPathOptions(true,bounceText.empty()?8u:unsigned(std::stoul(bounceText)),true);
+            if(env("E999_BENCH_DI")=="0")renderer.SetReStirEnabled(device,context,false);if(env("E999_BENCH_GI")=="0")renderer.SetReStirGiEnabled(context,false);if(env("E999_BENCH_SER")=="1")renderer.SetSerEnabled(context,true);if(env("E999_BENCH_SHARC")=="1")renderer.SetSharcEnabled(context,true);
+            renderer.SetBloom(true,.09f);renderer.SetFog(true,.0008f,6.f);std::cout<<"4K output / input "<<renderer.InputWidth()<<"x"<<renderer.InputHeight()<<" / RR / "<<(expansionQuick?"PT":"DI+GI")<<" / depth8 / bloom+fog / FG OFF; offscreen timing"<<std::endl;}
         struct HiddenSdkWindow{HWND handle=nullptr;~HiddenSdkWindow(){if(handle)DestroyWindow(handle);}} sdkWindow;std::unique_ptr<D3D12SwapChain> sdkSwap;
         if(qualityQuick){sdkWindow.handle=CreateWindowExW(0,L"STATIC",L"Engine999 SDK bookkeeping",WS_POPUP,0,0,64,64,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);if(!sdkWindow.handle)throw std::runtime_error("Hidden SDK window creation failed");sdkSwap=std::make_unique<D3D12SwapChain>(device,sdkWindow.handle);sdkSwap->SetVsync(false);std::cout<<"Hidden 64x64 SDK Present hooks; 4K rendering remains offscreen; FG OFF"<<std::endl;}
-        std::ofstream csv(output/"timings.csv"); csv<<"width,height,scenario,frames,frame_mean_ms,frame_slow1pct_mean_ms,frame_max_ms,gpu_mean_ms,present,rt_dispatches,instances\n";
+        std::ofstream csv(output/"timings.csv"); csv<<"width,height,scenario,frames,frame_mean_ms,frame_slow1pct_mean_ms,frame_max_ms,gpu_mean_ms,present,rt_dispatches,instances,setup_ms,caches_ms,trace_ms,gi_spatial_ms,pt_ms,denoise_ms,dlss_ms,post_ms,copy_ms\n";
         for(UINT scenario=0;scenario<2;++scenario) {
             Camera camera; SetGalleryCamera(camera); const UINT warmup=validate?24:quick?64:1200,count=validate?48:quick?256:4800;
-            std::vector<double> frames,gpu; const UINT64 initialDispatch=renderer.GetDispatchCount();
+            std::vector<double> frames,gpu;std::array<double,D3D12RtRenderer::RtTimingMarks-1> passes{}; const UINT64 initialDispatch=renderer.GetDispatchCount();
             for(UINT frame=0;frame<warmup+count;++frame) {
                 const auto begin=Clock::now();
                 if(window) { window->PollEvents(); if(window->ShouldClose()) throw std::runtime_error("RT measurement closed early."); }
@@ -159,12 +163,12 @@ int main(int argc,char** argv) {
                 if(qualityQuick)device.Dlss()->Begin(UINT(renderer.GetDispatchCount()));
                 context.RenderRt(swap?swap->GetCurrentBackBuffer():target.Get(),renderer,scene,camera.GetViewProjection(float(width)/height),camera.GetPosition(),true);
                 if(swap) swap->Present();if(sdkSwap){device.Dlss()->Present(false);sdkSwap->Present();device.Dlss()->Present(true);}
-                if(frame>=warmup) { frames.push_back(std::chrono::duration<double,std::milli>(Clock::now()-begin).count()); gpu.push_back(renderer.GetGpuMilliseconds()); }
+                if(frame>=warmup) { frames.push_back(std::chrono::duration<double,std::milli>(Clock::now()-begin).count()); gpu.push_back(renderer.GetGpuMilliseconds());for(size_t p=0;p<passes.size();++p)passes[p]+=renderer.GetPassMilliseconds()[p]; }
             }
             context.WaitForGpu();
             if(renderer.GetDispatchCount()-initialDispatch!=warmup+count) throw std::runtime_error("RT dispatch count mismatch.");
             std::sort(frames.begin(),frames.end()); const size_t tail=std::max<size_t>(1,frames.size()/100);
-            csv<<width<<','<<height<<','<<(scenario?"moving":"static")<<','<<count<<','<<std::accumulate(frames.begin(),frames.end(),0.0)/count<<','<<std::accumulate(frames.end()-tail,frames.end(),0.0)/tail<<','<<frames.back()<<','<<std::accumulate(gpu.begin(),gpu.end(),0.0)/count<<','<<present<<','<<renderer.GetDispatchCount()<<','<<renderer.GetInstanceCount()<<'\n'; csv.flush();
+            csv<<width<<','<<height<<','<<(scenario?"moving":"static")<<','<<count<<','<<std::accumulate(frames.begin(),frames.end(),0.0)/count<<','<<std::accumulate(frames.end()-tail,frames.end(),0.0)/tail<<','<<frames.back()<<','<<std::accumulate(gpu.begin(),gpu.end(),0.0)/count<<','<<present<<','<<renderer.GetDispatchCount()<<','<<renderer.GetInstanceCount();for(double p:passes)csv<<','<<p/count;csv<<'\n'; csv.flush();
             if(!present) Capture(device,context,target.Get(),output/(scenario?"rt-moving.bmp":"rt-static.bmp"));
         }
         if(validate){renderer.SetReStirGiEnabled(context,true);for(unsigned i=0;i<48;++i){Camera c;SetGalleryCamera(c);c.LookAt({6.6f+.2f*std::sin(float(i)*.1f),3.5f,-10.5f},{0,2,1.2f});context.RenderRt(target.Get(),renderer,scene,c.GetViewProjection(float(width)/height),c.GetPosition(),true);}context.WaitForGpu();Capture(device,context,target.Get(),output/"restir-gi-gallery.bmp");auto stats=GiStatistics(device,context,renderer);std::cout<<"ReSTIR GI GPU reservoirs lit="<<stats.first<<" reused="<<stats.second<<std::endl;if(stats.first<100||stats.second<10)throw std::runtime_error("ReSTIR GI did not actually reuse indirect light on GPU");

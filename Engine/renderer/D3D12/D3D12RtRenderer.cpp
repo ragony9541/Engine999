@@ -113,11 +113,11 @@ D3D12RtRenderer::D3D12RtRenderer(const D3D12Device& device,bool omm,UINT ommLeve
     m_Stride=m_Device->GetDescriptorHandleIncrementSize(heap.Type);SetFluidVolume(nullptr,nullptr,.01f);
     auto extension=m_Heap->GetCPUDescriptorHandleForHeapStart();extension.ptr+=(RT_SRV_COUNT+RT_UAV_COUNT)*SIZE_T(m_Stride);
     D3D12_UNORDERED_ACCESS_VIEW_DESC extensionView{};extensionView.ViewDimension=D3D12_UAV_DIMENSION_BUFFER;extensionView.Buffer.NumElements=1;extensionView.Buffer.StructureByteStride=256;m_Device->CreateUnorderedAccessView(nullptr,nullptr,&extensionView,extension);
-    D3D12_QUERY_HEAP_DESC queries{}; queries.Count=4; queries.Type=D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+    D3D12_QUERY_HEAP_DESC queries{}; queries.Count=2*RtTimingMarks; queries.Type=D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
     Check(m_Device->CreateQueryHeap(&queries,IID_PPV_ARGS(&m_Queries)),"RT timestamps failed.");
     Check(device.GetCommandQueue()->GetTimestampFrequency(&m_Frequency),"RT frequency failed.");
     std::array<XMFLOAT2,256> offsets;for(unsigned i=0;i<offsets.size();++i){float radius=std::sqrt((i+.5f)/offsets.size()),angle=i*2.39996323f;offsets[i]={radius*std::cos(angle),radius*std::sin(angle)};}m_DiNeighbors=Upload(m_Device.Get(),sizeof(offsets));void* neighborData=nullptr;D3D12_RANGE neighborRead{0,0};Check(m_DiNeighbors->Map(0,&neighborRead,&neighborData),"RTXDI neighbor upload failed");std::memcpy(neighborData,offsets.data(),sizeof(offsets));m_DiNeighbors->Unmap(0,nullptr);
-    for(UINT i=0;i<2;++i) { m_Frames[i]=Upload(m_Device.Get(),(sizeof(FrameGpu)+255)&~size_t(255)); m_Times[i]=Upload(m_Device.Get(),16,true); m_LightBuffers[i]=Upload(m_Device.Get(),RT_MAX_LIGHTS*sizeof(LightGpu)); m_PreviousLightBuffers[i]=Upload(m_Device.Get(),RT_MAX_LIGHTS*sizeof(LightGpu)); m_SkyLut[i]=Upload(m_Device.Get(),AtmosphereState::LutWidth*AtmosphereState::LutHeight*sizeof(XMFLOAT4)); m_DecalBuffers[i]=Upload(m_Device.Get(),RT_MAX_DECALS*sizeof(DecalGpu)); }
+    for(UINT i=0;i<2;++i) { m_Frames[i]=Upload(m_Device.Get(),(sizeof(FrameGpu)+255)&~size_t(255)); m_Times[i]=Upload(m_Device.Get(),RtTimingMarks*sizeof(UINT64),true); m_LightBuffers[i]=Upload(m_Device.Get(),RT_MAX_LIGHTS*sizeof(LightGpu)); m_PreviousLightBuffers[i]=Upload(m_Device.Get(),RT_MAX_LIGHTS*sizeof(LightGpu)); m_SkyLut[i]=Upload(m_Device.Get(),AtmosphereState::LutWidth*AtmosphereState::LutHeight*sizeof(XMFLOAT4)); m_DecalBuffers[i]=Upload(m_Device.Get(),RT_MAX_DECALS*sizeof(DecalGpu)); }
     {D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;desc.Width=AtmosphereState::LutWidth;desc.Height=AtmosphereState::LutHeight;desc.DepthOrArraySize=desc.MipLevels=1;desc.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;desc.SampleDesc.Count=1;
      Check(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&m_SkyTexture)),"RT sky LUT texture allocation failed");}
     m_Atmosphere=ComputeAtmosphere(m_AtmosphereSettings);
@@ -376,9 +376,10 @@ void D3D12RtRenderer::Resize(UINT width,UINT height) {
 }
 void D3D12RtRenderer::TagGeneration(ID3D12GraphicsCommandList* list,ID3D12Resource* back,bool aspect,ID3D12Resource* hudless,ID3D12Resource* ui){if(m_Dlss&&m_Depth&&m_Motion)m_Dlss->TagGeneration(list,back,m_Depth.Get(),m_Motion.Get(),m_InputWidth,m_InputHeight,m_Width,m_Height,m_Multiplier,aspect,hudless,ui);}
 void D3D12RtRenderer::Complete(UINT slot) {
-    if(!m_Pending[slot]) return; void* pointer=nullptr; D3D12_RANGE range{0,16};
+    if(!m_Pending[slot]) return; void* pointer=nullptr; D3D12_RANGE range{0,RtTimingMarks*sizeof(UINT64)};
     Check(m_Times[slot]->Map(0,&range,&pointer),"RT timestamp map failed.");
-    const auto* ticks=static_cast<UINT64*>(pointer); m_GpuMilliseconds=double(ticks[1]-ticks[0])*1000/double(m_Frequency);
+    const auto* ticks=static_cast<UINT64*>(pointer); m_GpuMilliseconds=double(ticks[RtTimingMarks-1]-ticks[0])*1000/double(m_Frequency);
+    for(UINT i=0;i+1<RtTimingMarks;++i)m_PassMilliseconds[i]=ticks[i+1]>=ticks[i]?double(ticks[i+1]-ticks[i])*1000/double(m_Frequency):0;
     D3D12_RANGE none{0,0}; m_Times[slot]->Unmap(0,&none); m_Pending[slot]=false;
 }
 void D3D12RtRenderer::SetPathOptions(bool gi,unsigned bounces,bool denoise){if(bounces<1||bounces>8)throw std::invalid_argument("RT path depth must be 1..8.");if(m_DiffuseGi!=gi||m_Bounces!=bounces||m_Denoise!=denoise){m_DiffuseGi=gi;m_Bounces=bounces;m_Denoise=denoise;m_HasHistory=false;m_Samples=0;m_Serial=0;}}
@@ -434,7 +435,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     if(&scene!=m_Source || !m_Output) throw std::runtime_error("RT scene/size has not been prepared.");
     // Fluid simulation and its volume resample run first, on this list (Flow binds its own heaps).
     if(m_FluidPrepass)m_FluidPrepass(list);
-    m_LastRecordedSlot=slot;list->EndQuery(m_Queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,slot*2);
+    m_LastRecordedSlot=slot;auto mark=[&](UINT index){list->EndQuery(m_Queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,slot*RtTimingMarks+index);};mark(0);
     // Cluster LOD cuts use the render height and the projection's vertical scale.
     {const float p11=std::sqrt(vp._12*vp._12+vp._22*vp._22+vp._32*vp._32);m_Acceleration.SetView(eye,.5f*float(m_InputHeight?m_InputHeight:m_Height)*p11);}
     bool objectsChanged=m_Acceleration.Update(list,scene,slot,m_WindTime,m_WindEnabled);if(objectsChanged)m_Samples=0;
@@ -541,7 +542,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     // ClearUAV does not support structured buffers. Copy a persistent zero
     // upload instead, with explicit ordering before shader atomics.
     D3D12_RESOURCE_BARRIER ntcReset{};ntcReset.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;ntcReset.Transition={m_NtcStats.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_DEST};list->ResourceBarrier(1,&ntcReset);list->CopyBufferRegion(m_NtcStats.Get(),0,m_NtcStatsZero.Get(),0,16);std::swap(ntcReset.Transition.StateBefore,ntcReset.Transition.StateAfter);list->ResourceBarrier(1,&ntcReset);
-    bindTracing(m_Root.Get());list->SetPipelineState(m_State.Get());
+    mark(1);bindTracing(m_Root.Get());list->SetPipelineState(m_State.Get());
     if(neural){
         m_Nrc->Bind(list,slot);FrameGpu update=frame;update.diOptions.x=update.giOptions.x=update.ptOptions.x=0;update.nrdOptions.x=0;update.pathOptions.z=update.pathOptions.w=0;update.pathOptions.y=8;
         void* upload=nullptr;Check(m_NrcFrames[slot]->Map(0,&none,&upload),"NRC update frame map failed");std::memcpy(upload,&update,sizeof(update));m_NrcFrames[slot]->Unmap(0,nullptr);
@@ -565,7 +566,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
         list->SetPipelineState(m_SharcStates[2].Get());list->Dispatch((SharcCapacity+63)/64,1,1);++m_SharcDispatches;
         list->ResourceBarrier(1,&barrier);
     }
-    const bool ntcPath=m_NtcEnabled&&m_NtcState&&!neural&&!sharc&&!m_Ser;const bool lobesPath=!ntcPath&&m_SceneLobes&&m_LobesState&&!neural&&!sharc&&!m_Ser;const bool neuralBrdf=m_NeuralState&&!neural&&!sharc&&!m_Ser;ID3D12PipelineState* basePath=neuralBrdf?m_NeuralState.Get():ntcPath?m_NtcState.Get():lobesPath?m_LobesState.Get():m_State.Get();if(neuralBrdf)++m_NeuralDispatches;
+    mark(2);const bool ntcPath=m_NtcEnabled&&m_NtcState&&!neural&&!sharc&&!m_Ser;const bool lobesPath=!ntcPath&&m_SceneLobes&&m_LobesState&&!neural&&!sharc&&!m_Ser;const bool neuralBrdf=m_NeuralState&&!neural&&!sharc&&!m_Ser;ID3D12PipelineState* basePath=neuralBrdf?m_NeuralState.Get():ntcPath?m_NtcState.Get():lobesPath?m_LobesState.Get():m_State.Get();if(neuralBrdf)++m_NeuralDispatches;
     list->SetPipelineState(neural?m_NrcStates[1].Get():sharc?m_SharcStates[3].Get():basePath);
     if(m_ReGir){list->SetPipelineState(m_ReGirState.Get());list->Dispatch((RT_REGIR_SLOTS+63)/64,1,1);D3D12_RESOURCE_BARRIER sync{};sync.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;list->ResourceBarrier(1,&sync);++m_ReGirDispatches;}
     if(m_Ser){bindTracing(m_Ser->Root());auto extension=m_Heap->GetGPUDescriptorHandleForHeapStart();extension.ptr+=(RT_SRV_COUNT+RT_UAV_COUNT)*UINT64(m_Stride);m_Ser->Record(list,neural?1:sharc?2:0,extension,m_InputWidth,m_InputHeight);bindTracing(m_Root.Get());}
@@ -575,13 +576,13 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
         bindTracing(m_Root.Get());
         list->SetPipelineState(m_NrcStates[2].Get());list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);list->ResourceBarrier(1,&barrier);
     }
-    if(frame.giOptions.x>.5&&frame.giOptions.z>.5){list->ResourceBarrier(1,&barrier);list->SetPipelineState(m_GiSpatialState.Get());list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);++m_GiSpatialDispatches;}
-    if(m_ReStirPt){for(const auto& state:m_PtStates){D3D12_RESOURCE_BARRIER sync{};sync.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;list->ResourceBarrier(1,&sync);list->SetPipelineState(state.Get());list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);++m_PtDispatches;}}
-    if(filter){barrier.UAV.pResource=nullptr;list->ResourceBarrier(1,&barrier);list->SetPipelineState(m_DenoiseState.Get());list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);}
+    mark(3);if(frame.giOptions.x>.5&&frame.giOptions.z>.5){list->ResourceBarrier(1,&barrier);list->SetPipelineState(m_GiSpatialState.Get());list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);++m_GiSpatialDispatches;}
+    mark(4);if(m_ReStirPt){for(const auto& state:m_PtStates){D3D12_RESOURCE_BARRIER sync{};sync.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;list->ResourceBarrier(1,&sync);list->SetPipelineState(state.Get());list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);++m_PtDispatches;}}
+    mark(5);if(filter){barrier.UAV.pResource=nullptr;list->ResourceBarrier(1,&barrier);list->SetPipelineState(m_DenoiseState.Get());list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);}
     if(nrd){m_Nrd->Record(list,slot,{m_Motion.Get(),m_RrGuides[0].Get(),m_NrdTextures[2].Get(),m_NrdTextures[0].Get(),m_NrdTextures[1].Get(),m_NrdTextures[3].Get(),m_NrdTextures[4].Get()},vp,frame.previous,frame.jitter.z>.5f?frame.jitter.x:0.f,frame.jitter.z>.5f?frame.jitter.y:0.f,UINT(frame.parameters.z),reset);list->SetDescriptorHeaps(1,heaps);list->SetComputeRootSignature(m_Root.Get());auto start=m_Heap->GetGPUDescriptorHandleForHeapStart();list->SetComputeRootDescriptorTable(2,start);start.ptr+=RT_SRV_COUNT*UINT64(m_Stride);list->SetComputeRootDescriptorTable(3,start);list->SetComputeRootUnorderedAccessView(26,m_ExposureBuffer->GetGPUVirtualAddress());list->SetComputeRootConstantBufferView(27,m_DecalBuffers[slot]->GetGPUVirtualAddress());list->SetComputeRootConstantBufferView(4,m_Frames[slot]->GetGPUVirtualAddress());list->SetPipelineState(m_NrdCompositeState.Get());list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);}
     const bool hairResolve=m_NativeHair&&m_HairReconstruction;if(hairResolve){barrier.UAV.pResource=nullptr;list->ResourceBarrier(1,&barrier);list->SetPipelineState(m_HairResolveState.Get());list->SetComputeRoot32BitConstant(8,(filter||nrd)?1:0,0);list->Dispatch((m_Width+7)/8,(m_Height+7)/8,1);++m_HairResolveDispatches;}
-    if(m_Dlss&&(m_ActiveQuality||(m_Multiplier>1&&m_Dlss->GenerationSupported()))){for(auto* texture:{m_Radiance.Get(),m_Depth.Get(),m_Motion.Get()})transition(texture,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_GuideRead=true;if(m_ActiveQuality&&(filter||nrd)){transition(m_Filtered.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_FilterRead=true;}if(rr){for(auto& guide:m_RrGuides)transition(guide.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_RrRead=true;}m_Dlss->Evaluate(list,(filter||nrd)?m_Filtered.Get():m_Radiance.Get(),m_Depth.Get(),m_Motion.Get(),m_Upscaled.Get(),vp,frame.previous,eye,frame.jitter.x,frame.jitter.y,reset,m_RrGuides[0].Get(),m_RrGuides[1].Get(),m_RrGuides[2].Get(),m_RrGuides[3].Get());}
-    const bool bloom=m_Bloom&&m_BloomStrength>0;const bool blur=m_MotionBlur&&m_ShutterFraction>0;
+    mark(6);if(m_Dlss&&(m_ActiveQuality||(m_Multiplier>1&&m_Dlss->GenerationSupported()))){for(auto* texture:{m_Radiance.Get(),m_Depth.Get(),m_Motion.Get()})transition(texture,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_GuideRead=true;if(m_ActiveQuality&&(filter||nrd)){transition(m_Filtered.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_FilterRead=true;}if(rr){for(auto& guide:m_RrGuides)transition(guide.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_RrRead=true;}m_Dlss->Evaluate(list,(filter||nrd)?m_Filtered.Get():m_Radiance.Get(),m_Depth.Get(),m_Motion.Get(),m_Upscaled.Get(),vp,frame.previous,eye,frame.jitter.x,frame.jitter.y,reset,m_RrGuides[0].Get(),m_RrGuides[1].Get(),m_RrGuides[2].Get(),m_RrGuides[3].Get());}
+    mark(7);const bool bloom=m_Bloom&&m_BloomStrength>0;const bool blur=m_MotionBlur&&m_ShutterFraction>0;
     // Native + FG exposes radiance as an SDK SRV; post-processing reads it as UAV, then restores it.
     const bool post=m_AutoExposure||m_ColorGrading||m_Hdr;
     const bool fluid=bool(m_FluidPass);const bool restoreRadiance=m_GuideRead&&!m_ActiveQuality&&!filter&&!nrd&&(bloom||blur||post||fluid);
@@ -603,15 +604,15 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     }
     if(m_ActiveQuality||hairResolve||filter||nrd||bloom||blur||neural||post||fluid){D3D12_RESOURCE_BARRIER uav{};uav.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;uav.UAV.pResource=nullptr;list->ResourceBarrier(1,&uav);list->SetDescriptorHeaps(1,heaps);list->SetComputeRootSignature(m_Root.Get());list->SetPipelineState(m_ToneState.Get());auto start=m_Heap->GetGPUDescriptorHandleForHeapStart();list->SetComputeRootDescriptorTable(2,start);start.ptr+=RT_SRV_COUNT*UINT64(m_Stride);list->SetComputeRootDescriptorTable(3,start);list->SetComputeRootUnorderedAccessView(26,m_ExposureBuffer->GetGPUVirtualAddress());list->SetComputeRootConstantBufferView(27,m_DecalBuffers[slot]->GetGPUVirtualAddress());list->SetComputeRootConstantBufferView(4,m_Frames[slot]->GetGPUVirtualAddress());list->Dispatch((m_Width+7)/8,(m_Height+7)/8,1);}
     
-    if(restoreRadiance)transition(m_Radiance.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    mark(8);if(restoreRadiance)transition(m_Radiance.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     D3D12_RESOURCE_BARRIER copies[2]{};
     for(auto& b:copies) { b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; }
     copies[0].Transition={m_Output.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE};
     copies[1].Transition={back,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_COPY_DEST};
     list->ResourceBarrier(2,copies); list->CopyResource(back,m_Output.Get());
     for(auto& b:copies) std::swap(b.Transition.StateBefore,b.Transition.StateAfter); list->ResourceBarrier(2,copies);
-    list->EndQuery(m_Queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,slot*2+1);
-    list->ResolveQueryData(m_Queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,slot*2,2,m_Times[slot].Get(),0); m_Pending[slot]=true;
+    mark(RtTimingMarks-1);
+    list->ResolveQueryData(m_Queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,slot*RtTimingMarks,RtTimingMarks,m_Times[slot].Get(),0); m_Pending[slot]=true;
 }
 }
 
