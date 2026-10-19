@@ -19,6 +19,9 @@ public:
  void Stop();
  // Editor breakpoints: absolute script path -> 1-based lines (empty set clears); sent with the next tick.
  void SetBreakpoints(const std::map<std::filesystem::path,std::set<int>>& breakpoints);
+ // Hot reload during Run: re-evaluates a saved script in its running objects (state kept); Engine.rb
+ // also re-applies configure_graphics. Sent with the next tick; the result is logged.
+ void ReloadScript(const std::filesystem::path& file);
  bool Tick(AuthoringSession&,double dt,std::string& log);
  bool Active()const{return m_Process!=nullptr;}
  void ClearState(){m_StateJson.clear();}

@@ -5,6 +5,7 @@
 #include "Engine/core/BackgroundMode.h"
 #include "Editor/qt/scene/SceneTools.h"
 #include "Editor/qt/code/RubyCompletion.h"
+#include "Editor/qt/tools/GraphicsDock.h"
 #include "Editor/qt/scene/ViewportGizmo.h"
 #include "Editor/qt/scene/ViewportDropTarget.h"
 #include "Engine/assets/E999File.h"
@@ -46,6 +47,11 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
    Require(editor.Graph().nodes.size()==15&&editor.Graph().nodes.back().type=="checker","Add node failed");Require(editor.Save()&&saves==1&&!editor.Dirty()&&MaterialGraph::Load(file)==editor.Graph(),"Graph save failed");}
   project.Add(0);tools.Sync(false,true);auto* field=inspector.findChild<QComboBox*>("materialGraph");Require(field,"Material graph field missing");const int index=field->findData(QString("Assets/Materials/Test.e999matgraph"));Require(index>0,"Graph asset not listed");
   field->setCurrentIndex(index);field->activated(index);Require(project.Selected()->materialGraph=="Assets/Materials/Test.e999matgraph","Inspector did not assign the graph");}
+ {QString source="def configure_graphics\n  graphics.resolution = [1920, 1080]\n  # graphics.raster.ssr = false # note\nend\n";source=e999::WritePreset(source,"high");Require(source.contains("  graphics.preset = :high\n")&&source.indexOf("preset")<source.indexOf("resolution"),"Preset line not inserted first");
+  source=e999::WritePreset(source,"low");Require(source.count("graphics.preset")==1&&source.contains(":low"),"Preset line not replaced");
+  source=e999::WriteGraphicsLines(source,"raster",{{"ssr","true"},{"hdri_map","\"Assets/Sky.hdr\""}});source=e999::WriteGraphicsLines(source,"raster",{{"ssr","false"}});
+  Require(source.contains("  graphics.raster.ssr = false\n")&&source.contains("# graphics.raster.ssr = false # note")&&source.contains("graphics.raster.hdri_map = \"Assets/Sky.hdr\"")&&source.endsWith("end\n"),"Graphics lines not written inside configure_graphics");
+  bool rejected=false;try{e999::WritePreset("def start\nend\n","high");}catch(const std::exception&){rejected=true;}Require(rejected,"Preset written without configure_graphics");}
  {const auto studio=std::filesystem::path(__FILE__).parent_path().parent_path()/"Assets"/"Studio";const auto words=e999::RubyCompletionWords("@enemy_count=0\nui.te",studio);
   for(const char* word:{"graphics","text_input","scroll_list","hdri_map","time_of_day","neural_shading","emitter","enemy_count"})Require(words.contains(word),(std::string("Completion lacks ")+word).c_str());
   Require(!words.contains("initialize")&&!words.contains("input_tick"),"Completion offers internal methods");Require(e999::RubyCompletionPrefix("  ui.text_in",12)=="text_in"&&e999::RubyCompletionPrefix("x = 12",6).isEmpty()&&e999::RubyCompletionPrefix("typing?",7)=="typing?","Completion prefix wrong");}

@@ -9,6 +9,7 @@
 #include <chrono>
 #include "Engine/renderer/resources/EnvironmentMap.h"
 #include "Engine/renderer/FluidPass.h"
+#include "Engine/renderer/scene/BakedLighting.h"
 
 namespace e999
 {
@@ -87,6 +88,10 @@ namespace e999
         void SetEnvironmentImage(const D3D12Device& device, const HdrImage* image) { m_Environment.SetImage(device, image); m_TextureDescriptorsReady = false; ResetTaaHistory(); }
         // Direction towards the sun (shading and cascaded shadows) and its colour (x sun intensity).
         void SetSun(const DirectX::XMFLOAT3& direction, const DirectX::XMFLOAT3& color);
+        // Baked diffuse lighting (high preset) replaces the environment irradiance inside its
+        // probe grid; nullptr disables it. Call with the GPU idle.
+        void SetBakedLighting(const D3D12Device& device, const BakedLighting* lighting);
+        bool HasBakedLighting() const { return m_BakedEnabled; }
         void SetTaaEnabled(bool enabled) { if (m_TaaEnabled != enabled) ResetTaaHistory(); m_TaaEnabled = enabled; }
         bool IsTaaEnabled() const { return m_TaaEnabled; }
         void ResetTaaHistory() { m_TaaHistoryValid = false; m_MotionHistoryValid = false; m_TaaFrame = 0; }
@@ -156,6 +161,7 @@ namespace e999
         bool m_ProbeCapture = false;
         DirectX::XMFLOAT3 m_ProbePosition{}, m_ProbeMinimum{}, m_ProbeMaximum{};
         float m_EnvironmentIntensity = 1.0f, m_SunIntensity = 1.0f;
+        std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,3> m_Baked;DirectX::XMFLOAT3 m_BakedMinimum{},m_BakedMaximum{};unsigned m_BakedCells[3]{};bool m_BakedEnabled=false;UINT m_BakedDescriptor=0;
         DirectX::XMFLOAT3 m_SunDirection{-0.3713907f, 0.7427814f, -0.5570860f}, m_SunColor{1, 1, 1}; // normalize(-0.5, 1, -0.75)
         bool m_FrustumCulling = true;
         UINT m_DrawCount = 0, m_CulledCount = 0;

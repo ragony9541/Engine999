@@ -148,6 +148,7 @@ add_library(EngineRuntime STATIC
     Engine/renderer/D3D12/D3D12Nrd.cpp
     Engine/renderer/D3D12/D3D12Nrd.h
     Engine/renderer/D3D12/D3D12RtRenderer.cpp
+    Engine/renderer/D3D12/D3D12LightBaker.cpp
     Engine/renderer/D3D12/D3D12RtRenderer.h
     Engine/renderer/D3D12/D3D12DisplayScaler.cpp
     Engine/renderer/D3D12/D3D12DisplayScaler.h
@@ -201,6 +202,7 @@ add_library(EngineRuntime STATIC
     Engine/renderer/scene/Atmosphere.h
     Engine/renderer/scene/Atmosphere.cpp
     Engine/renderer/scene/SkyImage.cpp
+    Engine/renderer/scene/BakedLighting.cpp
     Engine/renderer/scene/Camera.h
     Engine/renderer/scene/Visibility.h
 )
@@ -242,7 +244,7 @@ if(E999_EDITOR_QT)
         list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/Qt/6.8.3/msvc2022_64")
     endif()
     find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
-    add_executable(Editor Editor/qt/code/RubyCompletion.cpp Editor/qt/code/RubyCompletion.h Editor/qt/tools/DlssDock.cpp Editor/qt/tools/DlssDock.h Editor/qt/tools/ProductionTools.cpp Editor/qt/tools/ProductionTools.h Editor/qt/tools/AnimationDocument.h Editor/qt/QtMain.cpp Editor/qt/QtStudioApplication.cpp Editor/qt/QtStudioApplication.h Editor/qt/storage/SaveService.cpp Editor/qt/storage/SaveService.h Editor/qt/export/ExportService.cpp Editor/qt/scene/SceneTools.cpp Editor/qt/material/MaterialGraphEditor.cpp Editor/qt/scene/SceneTools.h Editor/qt/assets/AssetService.cpp Editor/qt/assets/AssetService.h Tools/packaging/GamePackage.cpp Editor/qt/StudioWindow.ui)
+    add_executable(Editor Editor/qt/code/RubyCompletion.cpp Editor/qt/code/RubyCompletion.h Editor/qt/tools/GraphicsDock.cpp Editor/qt/tools/GraphicsDock.h Editor/qt/tools/DlssDock.cpp Editor/qt/tools/DlssDock.h Editor/qt/tools/ProductionTools.cpp Editor/qt/tools/ProductionTools.h Editor/qt/tools/AnimationDocument.h Editor/qt/QtMain.cpp Editor/qt/QtStudioApplication.cpp Editor/qt/QtStudioApplication.h Editor/qt/storage/SaveService.cpp Editor/qt/storage/SaveService.h Editor/qt/export/ExportService.cpp Editor/qt/scene/SceneTools.cpp Editor/qt/material/MaterialGraphEditor.cpp Editor/qt/scene/SceneTools.h Editor/qt/assets/AssetService.cpp Editor/qt/assets/AssetService.h Tools/packaging/GamePackage.cpp Editor/qt/StudioWindow.ui)
     set_target_properties(Editor PROPERTIES AUTOMOC ON AUTOUIC ON)
     target_link_libraries(Editor PRIVATE EngineRuntime E999Conversion Qt6::Widgets shell32 bcrypt cabinet)
     target_compile_definitions(Editor PRIVATE QT_NO_KEYWORDS)
@@ -794,7 +796,7 @@ add_dependencies(Editor PhysicsDemo)
 if(BUILD_TESTING AND E999_EDITOR_QT)
  add_executable(ProductionToolsTests Tests/ProductionToolsTests.cpp Editor/qt/tools/ProductionTools.cpp Editor/qt/assets/AssetService.cpp)
  add_executable(ViewportMoveTests Tests/ViewportMoveTests.cpp Editor/qt/scene/ViewportGizmo.cpp)
- add_executable(EditorInteractionTests Tests/EditorInteractionTests.cpp Editor/qt/code/RubyCompletion.cpp Editor/qt/scene/ViewportGizmo.cpp Editor/qt/scene/ViewportDropTarget.cpp Editor/qt/scene/SceneTools.cpp Editor/qt/material/MaterialGraphEditor.cpp Editor/qt/assets/AssetService.cpp)
+ add_executable(EditorInteractionTests Tests/EditorInteractionTests.cpp Editor/qt/code/RubyCompletion.cpp Editor/qt/tools/GraphicsDock.cpp Editor/qt/scene/ViewportGizmo.cpp Editor/qt/scene/ViewportDropTarget.cpp Editor/qt/scene/SceneTools.cpp Editor/qt/material/MaterialGraphEditor.cpp Editor/qt/assets/AssetService.cpp)
  target_link_libraries(EditorInteractionTests PRIVATE EngineRuntime E999Conversion Qt6::Widgets ole32 shell32)
  set_property(SOURCE Tests/EditorInteractionTests.cpp APPEND PROPERTY OBJECT_DEPENDS "${engine_headers};${CMAKE_CURRENT_SOURCE_DIR}/Editor/qt/scene/SceneTools.h;${CMAKE_CURRENT_SOURCE_DIR}/Editor/qt/scene/ViewportGizmo.h;${CMAKE_CURRENT_SOURCE_DIR}/Editor/qt/scene/ViewportDropTarget.h")
  add_dependencies(EditorInteractionTests Editor)
@@ -1466,6 +1468,15 @@ target_link_libraries(SkyEnvironmentTests PRIVATE EngineRuntime d3dcompiler)
 add_dependencies(SkyEnvironmentTests CubeShader DxrShaders)
 add_test(NAME SkyEnvironmentTests COMMAND SkyEnvironmentTests)
 set_tests_properties(SkyEnvironmentTests PROPERTIES TIMEOUT 600 LABELS gpu RUN_SERIAL TRUE)
+# Diagnostic: gallery noise images / score (not a CTest test).
+add_executable(NoiseProbe Tests/NoiseProbe.cpp)
+target_link_libraries(NoiseProbe PRIVATE EngineRuntime DirectXTex d3dcompiler)
+add_dependencies(NoiseProbe CubeShader DxrShaders DlssRuntime)
+add_executable(BakedLightingTests Tests/BakedLightingTests.cpp)
+target_link_libraries(BakedLightingTests PRIVATE EngineRuntime d3dcompiler)
+add_dependencies(BakedLightingTests CubeShader DxrShaders)
+add_test(NAME BakedLightingTests COMMAND BakedLightingTests)
+set_tests_properties(BakedLightingTests PROPERTIES TIMEOUT 900 LABELS gpu RUN_SERIAL TRUE)
 add_executable(RtMaterialLobesTests Tests/RtMaterialLobesTests.cpp)
 target_link_libraries(RtMaterialLobesTests PRIVATE EngineRuntime d3dcompiler)
 add_dependencies(RtMaterialLobesTests DxrShaders)

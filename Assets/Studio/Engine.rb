@@ -2,12 +2,15 @@
 # 저장하면 정지 상태의 미리보기가 설정을 읽습니다. 게임 코드는 Run에서만 실행됩니다.
 # configure_graphics에는 아래처럼 직접 대입하세요. 조건문/변수/함수 호출은 미리보기에서 해석하지 않습니다.
 # Raster/RT는 별개의 렌더러입니다. 선택한 그룹만 적용되며 반대 그룹의 값은 보관됩니다.
-# Raster 편집 미리보기는 기본 조명만 사용합니다. AO/SSR/후처리 등의 최종 결과는 Run에서 확인하세요.
+# 편집 미리보기는 기본으로 최종 품질(AO/SSR/블룸/안개/TAA)을 보여 줍니다. Graphics 패널에서 빠른 기본 조명 미리보기로 바꿀 수 있습니다.
 # RT 미리보기는 RT 효과를 표시합니다. 프레임 생성은 Run에서만 사용합니다.
 # 기존 프로젝트 스크립트는 자동 덮어쓰지 않습니다. 이 템플릿을 복사하거나 필요한 줄만 추가하세요.
 def configure_graphics
+  # 품질 프리셋: :ultra(RT 경로 추적·실시간 조명, 연기 물리 축소) / :high(Raster 모든 효과 + 미리 구운 조명, 실시간 시뮬레이션 없음)
+  # / :medium / :low. 렌더러와 Raster·RT 옵션을 한 번에 정합니다. 아래 줄(주석을 풀어 사용)은 프리셋 뒤에 두면 그 옵션만 바꿉니다.
+  graphics.preset = :ultra
   # 공통: false = Raster, true = 독립 RT. 렌더러 변경 후 Run은 Stop → Run으로 다시 시작하세요.
-  graphics.use_rt = true # 기본은 RT. DXR 1.1 GPU가 없으면 false(Raster)로 바꾸세요.
+  # graphics.use_rt = true # 기본은 RT. DXR 1.1 GPU가 없으면 false(Raster)로 바꾸세요.
   graphics.resolution = [1920, 1080] # 내부 렌더 해상도. 창 크기와 별개, [3840, 2160] = 4K.
   graphics.preserve_aspect = true # 창에 맞출 때 화면 비율 유지.
   graphics.vsync = false # true면 수직 동기화.
@@ -15,13 +18,13 @@ def configure_graphics
 
   # ==================== Raster ====================
   # 효과를 켜려면 해당 줄을 true로 변경. 강도/품질/거리 값은 숫자를 유지하세요.
-  graphics.raster.ssao = false # SSAO. GTAO와 함께 켜기보다는 하나를 선택하세요.
-  graphics.raster.gtao = true # GTAO 주변광 차폐.
-  graphics.raster.ao_samples = 16 # SSAO 샘플: 16 / 32 / 64.
-  graphics.raster.ssr = false # 화면 공간 반사 (화면 밖 물체는 반사 불가).
-  graphics.raster.ssr_steps = 48 # SSR 탐색: 48 / 72.
-  graphics.raster.taa = true # 시간축 안티앨리어싱.
-  graphics.raster.bloom = true # 밝은 부분의 번짐.
+  # graphics.raster.ssao = false # SSAO. GTAO와 함께 켜기보다는 하나를 선택하세요.
+  # graphics.raster.gtao = true # GTAO 주변광 차폐.
+  # graphics.raster.ao_samples = 16 # SSAO 샘플: 16 / 32 / 64.
+  # graphics.raster.ssr = false # 화면 공간 반사 (화면 밖 물체는 반사 불가).
+  # graphics.raster.ssr_steps = 48 # SSR 탐색: 48 / 72.
+  # graphics.raster.taa = true # 시간축 안티앨리어싱.
+  # graphics.raster.bloom = true # 밝은 부분의 번짐.
   graphics.raster.bloom_strength = 0.09 # 0..2.
   graphics.raster.auto_exposure = false # 자동 노출. false면 아래 수동 노출 사용.
   graphics.raster.exposure = -0.3 # -10..10 EV.
@@ -32,6 +35,7 @@ def configure_graphics
   graphics.raster.hdri_map = "" # 환경 파노라마. "" = 기본 Studio.hdr, 또는 프로젝트의 "Assets/....hdr" / ".exr"(2:1). hdri = true 필요.
   graphics.raster.hdri_intensity = 1.0 # 0..10. HDRI 밝기.
   graphics.raster.hdri_rotation = 0.0 # 0..360도. HDRI를 세로(Y)축 둘레로 회전.
+  # graphics.raster.baked_lighting = true # 미리 구운 간접광(하이·미디움·로우 프리셋 기본). 에디터 Graphics 패널의 Bake lighting이 Lighting/<장면>.e999light를 만듭니다(DXR 1.1 GPU에서 굽고, 결과는 모든 GPU에서 사용). 파일이 없으면 환경광을 씁니다. 프로브 격자 안의 정적 간접광이며 움직이는 물체·시간 변화는 다시 구워야 합니다.
   graphics.raster.sky = false # true: RT와 같은 물리 하늘(레일리/미 산란)을 환경광·배경으로 쓰고 태양 방향·색(노을 붉은색, 밤 0)을 맞춤. hdri_map보다 우선. 직사광은 sun > 0 필요.
   # 하늘을 바꾸면 CPU에서 약 0.1초 걸려 다시 만듭니다(스크립트로 계속 바꾸면 0.5초마다 반영).
   graphics.raster.time_of_day = 10.0 # 0..24시.
@@ -39,26 +43,26 @@ def configure_graphics
   graphics.raster.latitude = 40.0 # -89..89도.
   graphics.raster.sky_haze = 1.0 # 0..10. 대기 미립자(클수록 뿌옇고 노을이 짙음).
   graphics.raster.clouds = 0.0 # 0..1. 구름 덮임 정도(0 = 맑음). 하늘·환경광에 그려지며 그림자는 없음.
-  graphics.raster.dynamic_probe = false # 동적 반사 프로브 갱신 (GPU 비용 증가).
+  # graphics.raster.dynamic_probe = false # 동적 반사 프로브 갱신 (GPU 비용 증가).
   graphics.raster.fog = true # 거리 안개.
   graphics.raster.fog_density = 0.0008 # 소광 밀도 0..1. 낮추면 옅어짐.
   graphics.raster.fog_start = 6.0 # 시작 거리 0..10000.
-  graphics.raster.half_fog = true # 안개 패스를 절반 해상도로 계산.
-  graphics.raster.sun_scattering = false # 태양광 산란.
-  graphics.raster.local_scattering = false # 로컬 조명 산란.
-  graphics.raster.decals = true # 데칼.
-  graphics.raster.fluid = true # NVIDIA Flow 연기·불(스크립트 fluid.emitter). 방출기가 있을 때만 비용이 듭니다. 톤매핑 전 HDR에 합성, 장면 깊이로 가려짐.
+  # graphics.raster.half_fog = true # 안개 패스를 절반 해상도로 계산.
+  # graphics.raster.sun_scattering = false # 태양광 산란.
+  # graphics.raster.local_scattering = false # 로컬 조명 산란.
+  # graphics.raster.decals = true # 데칼.
+  # graphics.raster.fluid = true # NVIDIA Flow 연기·불(스크립트 fluid.emitter). 방출기가 있을 때만 비용이 듭니다. 톤매핑 전 HDR에 합성, 장면 깊이로 가려짐.
   graphics.raster.fluid_cell_size = 0.01 # 0.002..0.1 m. 시뮬레이션 격자 크기. 작을수록 세밀하지만 느림. 바꾸면 기존 연기는 지워집니다.
   graphics.raster.fluid_emission = 1.0 # 0..10. 불꽃 밝기 배율(합성 색 배율). 연기 색에도 곱해집니다.
-  graphics.raster.transparency = true # 투명 패스.
-  graphics.raster.transmission = true # 투과 재질.
-  graphics.raster.wind = true # 바람 변형.
-  graphics.raster.lod = true # 거리별 LOD.
-  graphics.raster.culling = true # 보이지 않는 물체 제거.
+  # graphics.raster.transparency = true # 투명 패스.
+  # graphics.raster.transmission = true # 투과 재질.
+  # graphics.raster.wind = true # 바람 변형.
+  # graphics.raster.lod = true # 거리별 LOD.
+  # graphics.raster.culling = true # 보이지 않는 물체 제거.
   # 아래 항목은 내장 갤러리 시연용. 사용자 씬의 개별 조명/재질은 Inspector에서 설정합니다.
-  graphics.raster.normal_maps = true # 갤러리 노멀맵.
+  # graphics.raster.normal_maps = true # 갤러리 노멀맵.
   graphics.raster.normal_strength = 0.6 # 갤러리 노멀 강도 0..4.
-  graphics.raster.local_shadows = true # 갤러리 로컬 그림자.
+  # graphics.raster.local_shadows = true # 갤러리 로컬 그림자.
   graphics.raster.point_light = true # 갤러리 점광원.
   graphics.raster.flashlight = true # 갤러리 손전등.
   # 디버그는 기본 false. 결과 확인 후 다시 꺼두세요.
@@ -72,51 +76,51 @@ def configure_graphics
   # 후보 16개 중 2개를 RIS로 골라 비용이 일정합니다(편향 없음). 조명이 많은 씬은 restir_di=true, regir=true 권장.
   # Raster는 카메라 기준 영향이 큰 8개만 그립니다. 에디터 씬은 노드 65536개, 렌더 객체(모델 파트) 65536개,
   # RT 메시 16384개, 고유 머티리얼 텍스처 16384장까지. 같은 텍스처를 쓰는 객체는 텍스처 슬롯 하나를 공유합니다.
-  graphics.rt.gi = true # 간접광.
-  graphics.rt.bounces = 3 # 경로 깊이 1..8. GI/SHaRC/ReSTIR GI는 2 이상 권장.
-  graphics.rt.accumulation = true # 시간 누적. 움직이거나 씬이 변경되면 이력을 검증/초기화.
-  graphics.rt.denoise = true # 내장 깊이/노멀 기반 필터.
-  graphics.rt.nrd = true # NRD RELAX 확산/정반사 노이즈 제거.
-  graphics.rt.ray_reconstruction = true # DLSS RR: 아래 dlss=true, DLAA 또는 SR 선택 필요.
+  # graphics.rt.gi = true # 간접광.
+  # graphics.rt.bounces = 3 # 경로 깊이 1..8. GI/SHaRC/ReSTIR GI는 2 이상 권장.
+  # graphics.rt.accumulation = true # 시간 누적. 움직이거나 씬이 변경되면 이력을 검증/초기화.
+  # graphics.rt.denoise = true # 내장 깊이/노멀 기반 필터.
+  # graphics.rt.nrd = true # NRD RELAX 확산/정반사 노이즈 제거.
+  # graphics.rt.ray_reconstruction = true # DLSS RR: 아래 dlss=true, DLAA 또는 SR 선택 필요.
   # 둘 다 켜면 RR 경로가 우선하고, RR을 쓸 수 없는 GPU에서는 NRD가 대신 동작합니다(RR 동작 중 NRD 비용 없음).
   # NRD는 확산/정반사만 걸러냅니다. 유리·안개·볼륨 성분은 카메라/조명/물체가 멈춰 있는 동안 점진 누적됩니다.
   # 반딧불 억제(항상 적용): 두 번째 반사 이후 간접광과 안개 산란 샘플은 노출 기준 밝기 상한으로 제한됩니다.
-  graphics.rt.restir_di = true # RTXDI 직접광 재사용. 4K/DLSS Quality 기준 약 3ms.
-  graphics.rt.regir = false # 직접광용 카메라 중심 조명 그리드. restir_di=true와 함께 사용.
+  # graphics.rt.restir_di = true # RTXDI 직접광 재사용. 4K/DLSS Quality 기준 약 3ms.
+  # graphics.rt.regir = false # 직접광용 카메라 중심 조명 그리드. restir_di=true와 함께 사용.
   # 카메라 중심 16^3 셀(4m), 셀당 조명 512개. 조명이 많은 씬에서 켜세요(4K 기준 약 0.2ms).
-  graphics.rt.restir_gi = true # 거친 표면 간접광 재사용. gi=true, bounces>=2. 약 1.3ms.
-  graphics.rt.restir_pt = false # 경로 재사용/재연결. GI와 동시에 선택하면 PT가 우선.
-  graphics.rt.gi_pt_temporal = true # 유효한 이력의 GI/PT 시간 재사용.
+  # graphics.rt.restir_gi = true # 거친 표면 간접광 재사용. gi=true, bounces>=2. 약 1.3ms.
+  # graphics.rt.restir_pt = false # 경로 재사용/재연결. GI와 동시에 선택하면 PT가 우선.
+  # graphics.rt.gi_pt_temporal = true # 유효한 이력의 GI/PT 시간 재사용.
   # 움직이는 PT: PSS 재생/NEE 재연결과 삼각형 끝점·후속 경로의 현재/이전 기하 이전.
   # 후속 BSDF/PDF/가시성 및 면적·PSS Jacobian을 재평가합니다. 유리/헤어 기하 후속 경로는 보수적으로 제외.
   # 역방향 MIS 평가 후 끝점·방사휘도·PDF·재연결 Jacobian을 현재 프레임 값으로 복원합니다.
   # 끝점 정보의 이력은 입력 해상도에 따라 1..8프레임. 메타데이터 목표 512MiB, 최소 두 프레임은 초과 가능.
   # 해당 이동 기하 경로의 최종 GPU validation은 진행 중입니다. Docs/ReSTIRPTMotion.md 참고.
-  graphics.rt.gi_motion_spatial = true # 움직이는 씬에서 현재 프레임 GI 공간 재사용.
+  # graphics.rt.gi_motion_spatial = true # 움직이는 씬에서 현재 프레임 GI 공간 재사용.
   # NVIDIA NRC 0.14: 실제 프레임별 Tensor Core 학습/조회/HDR 합성. 지원 GPU/드라이버 필요.
   # gi=true, bounces>=2. sharc/restir_gi/restir_pt=false 필요 (DI/ReGIR/NRD/DLSS는 병용).
   # 학습은 8회 경로 추적; 변화에 적응하는 근사이며 수렴 초기에 오차가 있습니다.
   # 유리·발광·character 전용 lobe와 bounds 밖 표면은 캐시에 종료하지 않고 계속 추적합니다.
   # SER: 지원 GPU/드라이버에서 실제 RayGeneration 재정렬. 일반/NRC/SHaRC 조회 경로.
   # SDK ReSTIR PT의 compute 재사용 패스는 재정렬하지 않습니다. Raster와 독립.
-  graphics.rt.ser = false # true=네이티브 SER, false=기존 compute inline-ray 경로.
+  # graphics.rt.ser = false # true=네이티브 SER, false=기존 compute inline-ray 경로.
   # OMM: 지원 GPU/드라이버에서 비유리 alphaMasked 재질의 실제 GPU micromap array/BLAS를 사용합니다.
   # 불확실한 경계는 기존 alpha 판정 유지. Raster에는 적용하지 않습니다.
   # 텍스처/UV 배율/alpha cutoff 변경은 재베이크; 토글/레벨 변경은 RT pipeline 재생성.
   # CPU 베이크 시간이 추가됩니다. 원본 alpha texture는 그대로 유지합니다.
-  graphics.rt.omm = false # true=네이티브 OMM, false=기존 alpha 검사.
-  graphics.rt.omm_level = 6 # 정수 0..8; 높을수록 미세한 판정, CPU 시간/메모리 증가.
+  # graphics.rt.omm = false # true=네이티브 OMM, false=기존 alpha 검사.
+  # graphics.rt.omm_level = 6 # 정수 0..8; 높을수록 미세한 판정, CPU 시간/메모리 증가.
   # OMM 배열은 재질별 최대 64 MiB; 작업 예산 초과 영역은 안전한 기존 검사로 처리합니다.
   # Mega Geometry 병용 시 alphaMasked mesh는 OMM 일반 BLAS, 다른 mesh는 CLAS 사용.
-  graphics.rt.nrc = false
+  # graphics.rt.nrc = false
   graphics.rt.nrc_bounds = 1024.0 # 원점 중심 학습 영역 ±extent, 1..100000 월드 단위.
   graphics.rt.nrc_threshold = 0.1 # 0.001..10. 낮으면 빠른 캐시 종료/큰 근사 오차.
   graphics.rt.nrc_iterations = 4 # 매 프레임 학습 batch 1..16, 클수록 GPU 비용 증가.
   graphics.rt.nrc_learning_rate = 0.01 # Adam 학습률 0.0001..0.01.
-  graphics.rt.sharc = false # 월드 공간 간접광 캐시. gi=true, bounces>=2 필요.
+  # graphics.rt.sharc = false # 월드 공간 간접광 캐시. gi=true, bounces>=2 필요.
   # SHaRC는 ReSTIR GI/PT를 모두 false로 하고 사용하세요 (서로 다른 간접광 추정기).
-  graphics.rt.sharc_scale = 64.0 # 1..4096. 클수록 작은 캐시 셀.
-  graphics.rt.mega_geometry = false # NVIDIA 네이티브 CLAS/BLAS. GPU/드라이버 지원 필요.
+  # graphics.rt.sharc_scale = 64.0 # 1..4096. 클수록 작은 캐시 셀.
+  # graphics.rt.mega_geometry = false # NVIDIA 네이티브 CLAS/BLAS. GPU/드라이버 지원 필요.
   # 삼각형 4096개 이상인 정적 메시(알파 테스트·발광 제외)는 클러스터 LOD 계층을 만들고, 인스턴스마다 화면 오차로 고른 클러스터로 BLAS를 다시 만듭니다.
   graphics.rt.mega_geometry_error = 1.0 # 0..16 픽셀. LOD 화면 오차(클수록 먼 물체를 더 단순하게). 0이면 전체 해상도. 스트리밍·테셀레이션은 아직 없습니다.
   graphics.rt.neural_shading = false # 실험: 학습된 BRDF(RTX Neural Shading). 개발자 모드·프리뷰 런타임 필요, 게임 시작 시 적용, DLSS 꺼짐.
@@ -133,14 +137,14 @@ def configure_graphics
   graphics.rt.skin_mean_free_path = 0.003 # 0.0001..1 scene units; RGB 반경 비율 1/.45/.25.
   graphics.rt.skin_anisotropy = 0.0 # HG g: -0.9..0.9.
   graphics.rt.skin_steps = 128 # 16..256, 내부 충돌/경계 사건의 최대 반복 수.
-  graphics.rt.character = true # RTXCR 피부 확산/젖은 눈 근사/원거리 헤어 BCSDF.
+  # graphics.rt.character = true # RTXCR 피부 확산/젖은 눈 근사/원거리 헤어 BCSDF.
   # 재질 type :skin/:eye/:hair 지정 필요. Inspector 또는 skeletal.material API 사용.
   # 예: skeletal.material(object_id, 'Body', type: :skin, scatter: 0.5, wetness: 0.4)
   # EyeConverter로 닫힌 각막/방수/수정체, 홍채·열린 동공·공막 모델을 생성할 수 있습니다.
   # 광학 구조는 advanced_glass=true, bounces=8로 사용합니다. 단순 wetness 눈과 구분합니다.
   # EyeConverter output.E999 [눈 반지름(m)] [동공 반지름(m)]: 눈 .005..1, 동공/눈 반지름 .03.. .4.
-  graphics.rt.texture_filtering = true # RTXTF 확률적 텍스처 필터. RR/시간 누적과 사용 권장.
-  graphics.rt.texture_filter = 1 # 켰을 때 1=linear, 2=cubic, 3=Gaussian. 알파는 결정적 필터 유지.
+  # graphics.rt.texture_filtering = true # RTXTF 확률적 텍스처 필터. RR/시간 누적과 사용 권장.
+  # graphics.rt.texture_filter = 1 # 켰을 때 1=linear, 2=cubic, 3=Gaussian. 알파는 결정적 필터 유지.
   graphics.rt.ntc = false # 검증 중: true로 실제 GenericInt8 GPU MLP 텍스처 샘플링 활성화. 원본 텍스처 경로 + .ntc 동반 파일, libntc.dll 필요.
   # 원본과 NTC의 색 공간이 일치해야 합니다: albedo=sRGB (SDK manifest isSRGB:true), normal/roughness/metallic=Linear.
   # 알베도/노멀은 3채널 이상, 거칠기/금속도는 1채널 이상인 단일 texture group과 원본과 같은 크기가 필요합니다.
@@ -148,7 +152,7 @@ def configure_graphics
   # Bilinear/trilinear는 1회 MLP의 확률 표본입니다. 누적/NRD 권장. Raster·NTC OFF·alpha 판정은 원본 이미지를 유지합니다.
   # NTC 디코드는 기본 RT 경로 전용 셰이더(Shaders/PureRtNtc.cso)에서만 합니다. 처음 켤 때 드라이버 셰이더 준비로 시간이 걸릴 수 있습니다.
   # SER/NRC/SHaRC가 켜진 경로와 ReSTIR PT 재사용 단계에서는 NTC 대신 원본 텍스처를 사용합니다.
-  graphics.rt.ctf = false # RTXTF CTF wave 협업 확대 필터. texture_filtering=true, texture_filter=1과 함께 사용.
+  # graphics.rt.ctf = false # RTXTF CTF wave 협업 확대 필터. texture_filtering=true, texture_filter=1과 함께 사용.
   # 32-lane wave에서 같은 텍스처/기본 mip/내부 UV인 조회만 협업합니다. 다른 재질·축소·wrap 경계는 scalar STF.
   # cubic/Gaussian 또는 32-lane이 아닌 GPU wave에서는 scalar STF를 사용합니다. 알파 cutout은 결정적 필터 유지.
   graphics.rt.dof = false # 얇은 렌즈 심도. true로 켠 뒤 초점/렌즈 반경 조절.
@@ -156,19 +160,19 @@ def configure_graphics
   graphics.rt.lens_radius = 0.03 # 0..1. 클수록 아웃포커스 증가.
   graphics.rt.motion_blur = false # HDR 모션 벡터 블러.
   graphics.rt.shutter_fraction = 0.5 # 프레임당 셔터 비율 0..1.
-  graphics.rt.advanced_glass = true # 고급 유리 투과/굴절/색 그림자. 유리 재질이 없는 씬에서는 효과가 없습니다.
+  # graphics.rt.advanced_glass = true # 고급 유리 투과/굴절/색 그림자. 유리 재질이 없는 씬에서는 효과가 없습니다.
   # 그림자 광선은 유리를 실제로 지날 때만 투과율을 계산합니다. 4K/DLSS Quality 갤러리 기준 약 0.7ms.
   graphics.rt.glass_dispersion = 0.0 # 색 분산 0..0.05. 0이면 분산 없음.
   graphics.rt.fog = true # 기본 RT 안개. 고급 볼륨도 fog=true 필요.
   graphics.rt.fog_density = 0.0008 # 0..1.
   graphics.rt.fog_start = 6.0 # 0..10000.
-  graphics.rt.advanced_volume = false # 비균질 밀도/HG 다중 산란.
+  # graphics.rt.advanced_volume = false # 비균질 밀도/HG 다중 산란.
   graphics.rt.volume_height_falloff = 0.1 # 높이 감쇠 0..2.
   graphics.rt.volume_noise = 0.4 # 밀도 변화 0..1.
   graphics.rt.volume_anisotropy = 0.3 # 산란 방향성 -0.9..0.9.
-  graphics.rt.volume_bounces = 3 # 볼륨 산란 깊이 1..4.
-  graphics.rt.fluid = true # NVIDIA Flow 연기·불(fluid.emitter). 경로 추적: 카메라 광선이 연기를 적분(불 발광, 연기 흡수·조명 산란), 모든 그림자 광선이 연기를 통과, 불이 주변 표면을 비춤.
-  graphics.rt.fluid_cell_size = 0.01 # 0.002..0.1 m. Raster와 독립적인 값.
+  # graphics.rt.volume_bounces = 3 # 볼륨 산란 깊이 1..4.
+  # graphics.rt.fluid = true # NVIDIA Flow 연기·불(fluid.emitter). 경로 추적: 카메라 광선이 연기를 적분(불 발광, 연기 흡수·조명 산란), 모든 그림자 광선이 연기를 통과, 불이 주변 표면을 비춤.
+  # graphics.rt.fluid_cell_size = 0.01 # 0.002..0.1 m. Raster와 독립적인 값.
   graphics.rt.fluid_emission = 1.0 # 0..10. 불꽃 발광과 불빛(주변 표면·연기를 비추는 빛) 배율. Flow 불 색은 HDR이라 가까운 표면이 매우 밝아질 수 있습니다.
   graphics.rt.bloom = true
   graphics.rt.bloom_strength = 0.09 # 0..2. Raster와 독립적인 값.
@@ -199,12 +203,12 @@ def configure_graphics
 
   # DLSS 4.5 (DLSS 5 제외). GPU 지원 여부는 에디터 상태 표시에서 확인하세요.
   # 게임 내보내기는 스크립트가 켜지 않은 DLSS SR/RR/FG와 NRC 런타임을 넣지 않습니다(false가 아닌 값 대입, 변수 포함 시 포함).
-  graphics.rt.dlss = true # true=DLAA/SR 사용, false=네이티브 해상도. 지원하지 않는 GPU는 네이티브로 동작합니다.
+  # graphics.rt.dlss = true # true=DLAA/SR 사용, false=네이티브 해상도. 지원하지 않는 GPU는 네이티브로 동작합니다.
   # 기본 조합(4K 출력, RTX 5090 갤러리): DLSS Quality+RR, ReSTIR DI/GI, RTXTF, 고급 유리 약 79fps. 이전 기본값보다 노이즈가 크게 적습니다.
-  graphics.rt.dlss_quality = :quality # :dlaa / :quality / :balanced / :performance / :ultra_performance.
-  graphics.rt.transformer_model = true # true=신규 Transformer, false=레거시 CNN (지원 제약 있음).
-  graphics.rt.frame_generation = false # 프레임 생성. Run에서만 동작, 지원 GPU 필요.
-  graphics.rt.frame_multiplier = 2 # 켰을 때 2 / 3 / 4. 꺼두면 실제 배수는 1.
+  # graphics.rt.dlss_quality = :quality # :dlaa / :quality / :balanced / :performance / :ultra_performance.
+  # graphics.rt.transformer_model = true # true=신규 Transformer, false=레거시 CNN (지원 제약 있음).
+  # graphics.rt.frame_generation = false # 프레임 생성. Run에서만 동작, 지원 GPU 필요.
+  # graphics.rt.frame_multiplier = 2 # 켰을 때 2 / 3 / 4. 꺼두면 실제 배수는 1.
 end
 
 # 게임 로직은 아래 start/update에 추가하세요. 정지 상태에서는 실행하지 않습니다.

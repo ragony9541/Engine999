@@ -430,7 +430,10 @@ float3 VolumeResidual(uint2 pixel,float3 residual){if(nrdOptions.x>.5){if(nrdOpt
 // thousands of times brighter than its neighbours and survives every temporal
 // filter. The limit is exposure-relative (near white after Filmic), so it
 // adapts to bright and dark scenes; primary-hit lighting is untouched.
-float3 ClampIndirect(float3 contribution,uint bounce){return bounce==0?contribution:ClampExposed(contribution,4);}
+// Firefly control: indirect bounces at exposed luminance 1.5 (caustic-like paths from small bright lights and metals
+// converge far too slowly), primary direct light at 12 (above the Filmic
+// shoulder, so only rare extreme light samples - small bright emitters picked by ReSTIR - are cut).
+float3 ClampIndirect(float3 contribution,uint bounce){return ClampExposed(contribution,bounce==0?12:1.5);}
 float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal,out uint firstId,out float firstDistance,out float4 materialNormal,out float3 diffuseGuide,out float3 specularGuide,out float specularDistance,out float3 previousPosition,out float3 diffuseRadiance,out float3 specularRadiance,out float diffuseDistance,out float3 giDiffuseFraction) {
     giDiffuseFraction=-1;diffuseRadiance=0;specularRadiance=0;diffuseDistance=0;float3 primaryDiffuse=0,primarySpecularRadiance=0,primaryEmission=0,primaryDiffuseFraction=0;
     previousPosition=0;materialNormal=0;diffuseGuide=0;specularGuide=0;specularDistance=0;bool primarySpecular=false;
@@ -823,9 +826,14 @@ void GiSpatialMain(uint3 dispatch:SV_DispatchThreadID){
         if(frameJitter.z<.5&&pathOptions.z<.5)outputImage[pixel]=float4(Srgb(Filmic(hdr*SceneExposure())),1);
     }else RTXDI_StoreGIReservoir(result,buffers,pixel,side);
 }
-float3 BasePostHdr(uint2 pixel){[branch]if(frameJitter.z>.5)return upscaledImage[pixel].rgb;[branch]if(pathOptions.z>.5)return filteredImage[pixel].rgb;return radianceImage[pixel].rgb;}
+float3 RawPostHdr(uint2 pixel){[branch]if(frameJitter.z>.5)return upscaledImage[pixel].rgb;[branch]if(pathOptions.z>.5)return filteredImage[pixel].rgb;return radianceImage[pixel].rgb;}
+// Firefly removal: a pixel far brighter than all 8 neighbours (an isolated sparse light sample)
+// is scaled down to 1.5x their maximum; highlights and thin lines that cover several pixels are untouched.
+float3 BasePostHdr(uint2 pixel){float3 color=RawPostHdr(pixel);const float l=dot(color,float3(.2126,.7152,.0722));if(l<=1e-4)return color;int2 limit=int2(counts.zw)-1;float neighbour=0;
+ [unroll]for(int y=-1;y<=1;++y)[unroll]for(int x=-1;x<=1;++x)if(x!=0||y!=0)neighbour=max(neighbour,dot(RawPostHdr(uint2(clamp(int2(pixel)+int2(x,y),0,limit))),float3(.2126,.7152,.0722)));
+ const float cap=neighbour*1.5+1e-3;return l>cap?color*(cap/l):color;}
 float3 PostHdr(uint2 pixel){if(motionOptions.x>0)return motionBlurImage[pixel].rgb;return BasePostHdr(pixel);}
-float3 MotionColorAt(float2 pixel){float2 fraction=frac(pixel);int2 p=int2(floor(pixel)),limit=int2(counts.zw)-1;return lerp(lerp(BasePostHdr(clamp(p,0,limit)),BasePostHdr(clamp(p+int2(1,0),0,limit)),fraction.x),lerp(BasePostHdr(clamp(p+int2(0,1),0,limit)),BasePostHdr(clamp(p+1,0,limit)),fraction.x),fraction.y);}
+float3 MotionColorAt(float2 pixel){float2 fraction=frac(pixel);int2 p=int2(floor(pixel)),limit=int2(counts.zw)-1;return lerp(lerp(RawPostHdr(clamp(p,0,limit)),RawPostHdr(clamp(p+int2(1,0),0,limit)),fraction.x),lerp(RawPostHdr(clamp(p+int2(0,1),0,limit)),RawPostHdr(clamp(p+1,0,limit)),fraction.x),fraction.y);}
 [numthreads(8,8,1)]void MotionBlurMain(uint3 thread:SV_DispatchThreadID){uint2 pixel=thread.xy;if(any(pixel>=uint2(counts.zw)))return;int2 input=clamp(int2((float2(pixel)+.5)*parameters.xy/counts.zw),0,int2(parameters.xy)-1);float2 velocity=motionImage[input]*counts.zw*motionOptions.x;float magnitude=length(velocity);velocity*=min(1,motionOptions.y/max(magnitude,1e-6));if(magnitude<.5){motionBlurImage[pixel]=float4(BasePostHdr(pixel),1);return;}float centerDepth=depthImage[input];float3 sum=BasePostHdr(pixel);float total=1;uint samples=min(16u,max(4u,uint(ceil(min(magnitude,motionOptions.y)))));for(uint i=0;i<samples;++i){float t=(float(i)+.5)/float(samples)-.5;float2 samplePixel=float2(pixel)+velocity*t;int2 guide=clamp(int2((samplePixel+.5)*parameters.xy/counts.zw),0,int2(parameters.xy)-1);float depth=depthImage[guide];float weight=exp(-abs(depth-centerDepth)*2000)*(.5+.5*(1-abs(t)*2));sum+=MotionColorAt(samplePixel)*weight;total+=weight;}motionBlurImage[pixel]=float4(sum/total,1);}
 float3 BloomPrefilter(float3 color){float brightness=dot(color,float3(.2126,.7152,.0722)),knee=postOptions.z;float soft=clamp(brightness-postOptions.y+knee,0,2*knee);soft=soft*soft/(4*knee+1e-6);return color*(max(soft,brightness-postOptions.y)/max(brightness,1e-6));}
 [numthreads(8,8,1)]
@@ -891,7 +899,7 @@ void DenoiseMain(uint3 dispatch:SV_DispatchThreadID){
  filteredImage[pixel]=float4(result/max(total,1e-6),1);
 }
 
-[numthreads(8,8,1)]void NrdCompositeMain(uint3 thread:SV_DispatchThreadID){uint2 pixel=thread.xy;if(any(pixel>=uint2(parameters.xy)))return;float4 residual=nrdResidual[pixel];/* Non-opaque pixels (glass, sky) carry their full, progressively averaged colour in the residual. */float3 color=residual.rgb;if(residual.w>.5)color=nrdOutDiffuse[pixel].rgb*rrDiffuseAlbedo[pixel].rgb+nrdOutSpecular[pixel].rgb*rrSpecularAlbedo[pixel].rgb+residual.rgb;filteredImage[pixel]=float4(max(color,0),1);}
+[numthreads(8,8,1)]void NrdCompositeMain(uint3 thread:SV_DispatchThreadID){uint2 pixel=thread.xy;if(any(pixel>=uint2(parameters.xy)))return;float4 residual=nrdResidual[pixel];/* Non-opaque pixels (glass, sky) carry their full, progressively averaged colour in the residual. */float3 color=residual.rgb;if(residual.w>.5)color=nrdOutDiffuse[pixel].rgb*rrDiffuseAlbedo[pixel].rgb+nrdOutSpecular[pixel].rgb*rrSpecularAlbedo[pixel].rgb+residual.rgb;/* A still camera averages the composite progressively (the undenoised residual converges too). */if(parameters.w>0)color=lerp(color,filteredImage[pixel].rgb,parameters.w);filteredImage[pixel]=float4(max(color,0),1);}
 
 #ifdef E999_RESTIR_PT_SHADER
 #include "RtxdiPtBridge.hlsli"

@@ -47,13 +47,35 @@ class StudioGraphicsGroup
   end
 end
 class StudioGraphics
-  KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure renderer width height bloom_strength exposure fog_density fog_start environment sun rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_skin_mean_free_path rt_skin_anisotropy rt_skin_steps rt_texture_filter rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_omm_level rt_ser rt_nrc rt_nrc_bounds rt_nrc_threshold rt_nrc_iterations rt_nrc_learning_rate rt_sharc rt_sharc_scale rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_focus_distance rt_lens_radius rt_motion_blur rt_shutter_fraction rt_advanced_glass rt_glass_dispersion rt_advanced_volume rt_volume_height_falloff rt_volume_noise rt_volume_anisotropy rt_volume_bounces rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise rt_bounces dlss_quality dlss_model frame_multiplier half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug ao_samples ssr_steps normal_strength preserve_aspect rt_accumulation rt_exposure rt_auto_exposure rt_auto_exposure_speed rt_color_grading rt_saturation rt_contrast rt_temperature rt_sky rt_time_of_day rt_sun_azimuth rt_latitude rt_sun_intensity rt_sky_haze rt_sun_size rt_clouds rt_hdr rt_hdr_paper_white rt_hdr_peak rt_mega_geometry_error fluid fluid_cell_size fluid_emission rt_neural_shading hdri_map hdri_intensity hdri_rotation]
-  BOOLEAN_KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_ser rt_nrc rt_sharc rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_motion_blur rt_advanced_glass rt_advanced_volume rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug preserve_aspect rt_accumulation rt_auto_exposure rt_color_grading rt_sky rt_hdr fluid rt_neural_shading].freeze
-  RASTER=%i[ssao gtao ssr bloom taa fog dynamic_probe auto_exposure half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight ao_debug motion_debug cascade_debug ao_samples ssr_steps bloom_strength exposure fog_density fog_start environment sun normal_strength fluid fluid_cell_size fluid_emission hdri_map hdri_intensity hdri_rotation].to_h { |k| [k,k] }.merge(sky: :rt_sky,time_of_day: :rt_time_of_day,sun_azimuth: :rt_sun_azimuth,latitude: :rt_latitude,sky_haze: :rt_sky_haze,clouds: :rt_clouds).freeze
+  KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure renderer width height bloom_strength exposure fog_density fog_start environment sun rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_skin_mean_free_path rt_skin_anisotropy rt_skin_steps rt_texture_filter rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_omm_level rt_ser rt_nrc rt_nrc_bounds rt_nrc_threshold rt_nrc_iterations rt_nrc_learning_rate rt_sharc rt_sharc_scale rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_focus_distance rt_lens_radius rt_motion_blur rt_shutter_fraction rt_advanced_glass rt_glass_dispersion rt_advanced_volume rt_volume_height_falloff rt_volume_noise rt_volume_anisotropy rt_volume_bounces rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise rt_bounces dlss_quality dlss_model frame_multiplier half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug ao_samples ssr_steps normal_strength preserve_aspect rt_accumulation rt_exposure rt_auto_exposure rt_auto_exposure_speed rt_color_grading rt_saturation rt_contrast rt_temperature rt_sky rt_time_of_day rt_sun_azimuth rt_latitude rt_sun_intensity rt_sky_haze rt_sun_size rt_clouds rt_hdr rt_hdr_paper_white rt_hdr_peak rt_mega_geometry_error fluid fluid_cell_size fluid_emission rt_neural_shading hdri_map hdri_intensity hdri_rotation baked_lighting]
+  BOOLEAN_KEYS=%i[ssao gtao ssr bloom taa fog vsync dynamic_probe auto_exposure rt_character rt_ntc rt_native_hair rt_hair_reconstruction rt_ctf rt_skin_random_walk rt_gi_pt_temporal rt_gi_motion_spatial rt_omm rt_ser rt_nrc rt_sharc rt_nrd rt_regir rt_restir_pt rt_mega_geometry rt_dof rt_motion_blur rt_advanced_glass rt_advanced_volume rt_restir_di rt_restir_gi rt_ray_reconstruction rt_gi rt_denoise half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight gpu_profiling ao_debug motion_debug cascade_debug preserve_aspect rt_accumulation rt_auto_exposure rt_color_grading rt_sky rt_hdr fluid rt_neural_shading baked_lighting].freeze
+  RASTER=%i[ssao gtao ssr bloom taa fog dynamic_probe auto_exposure half_fog sun_scattering local_scattering hdri filmic decals transparency lod culling wind transmission normal_maps local_shadows point_light flashlight ao_debug motion_debug cascade_debug ao_samples ssr_steps bloom_strength exposure fog_density fog_start environment sun normal_strength fluid fluid_cell_size fluid_emission hdri_map hdri_intensity hdri_rotation baked_lighting].to_h { |k| [k,k] }.merge(sky: :rt_sky,time_of_day: :rt_time_of_day,sun_azimuth: :rt_sun_azimuth,latitude: :rt_latitude,sky_haze: :rt_sky_haze,clouds: :rt_clouds).freeze
   RT=KEYS.select { |k| k.to_s.start_with?('rt_') }.to_h { |k| [k.to_s.delete_prefix('rt_').to_sym,k] }.merge(%i[bloom bloom_strength fog fog_density fog_start wind fluid fluid_cell_size fluid_emission dlss_quality dlss_model frame_multiplier hdri_map hdri_intensity hdri_rotation].to_h { |k| [k,k] }).merge(dlss: :dlss_quality, frame_generation: :frame_multiplier, texture_filtering: :rt_texture_filter, transformer_model: :dlss_model).freeze
   def initialize; @changes={}; @profiles={raster:{},rt:{}}; @renderer=:raster; @profile_dirty=false; end
   KEYS.each { |key| define_method("#{key}=") { |value| validate_bool(key,value); @changes[key]=value; if key==:renderer; @renderer=value; @profile_dirty=true; end } }
   def use_rt=(value); raise 'use_rt must be true or false' unless value==true || value==false; self.renderer=value ? :rt : :raster; end
+  # Quality presets: graphics.preset = :ultra / :high / :medium / :low sets the renderer and both
+  # profiles; assignments after it override single options. Ultra: path-traced lighting in real
+  # time with reduced fluid physics. High: every raster feature on with precomputed lighting (no
+  # real-time GI or simulation). Medium / low trade raster effects for speed.
+  # Presets set quality options only; scene look (exposure, sky, HDRI, fog density, bloom strength...) stays in the script.
+  RT_BASE={gi:true,bounces:3,accumulation:true,denoise:true,nrd:true,ray_reconstruction:true,restir_di:true,regir:false,restir_gi:true,restir_pt:false,gi_pt_temporal:true,gi_motion_spatial:true,ser:false,omm:false,omm_level:6,
+   nrc:false,sharc:false,sharc_scale:64.0,mega_geometry:false,character:true,texture_filtering:true,texture_filter:1,ctf:false,advanced_glass:true,advanced_volume:false,volume_bounces:3,fluid:true,fluid_cell_size:0.02,
+   dlss:true,dlss_quality: :quality,transformer_model:true,frame_generation:false,frame_multiplier:2}.freeze
+  RASTER_BASE={ssao:false,gtao:true,ao_samples:32,ssr:true,ssr_steps:72,taa:true,bloom:true,dynamic_probe:false,half_fog:false,sun_scattering:false,local_scattering:false,decals:true,
+   fluid:false,transparency:true,transmission:true,wind:true,lod:true,culling:true,normal_maps:true,local_shadows:true,baked_lighting:true}.freeze
+  PRESETS={
+   ultra:{renderer: :rt,rt:RT_BASE,raster:RASTER_BASE},
+   high:{renderer: :raster,raster:RASTER_BASE,rt:RT_BASE.merge(bounces:2,restir_gi:false,sharc:true,fluid:false)},
+   medium:{renderer: :raster,raster:RASTER_BASE.merge(ao_samples:16,ssr_steps:48,half_fog:true),rt:RT_BASE.merge(bounces:2,restir_gi:false,sharc:true,fluid:false,dlss_quality: :balanced,advanced_glass:false)},
+   low:{renderer: :raster,raster:RASTER_BASE.merge(gtao:false,ssr:false,ao_samples:16,ssr_steps:48,half_fog:true,transmission:false,local_shadows:false,bloom:false),rt:RT_BASE.merge(bounces:1,restir_gi:false,gi_pt_temporal:false,gi_motion_spatial:false,fluid:false,dlss_quality: :performance,advanced_glass:false,texture_filtering:false)}
+  }.freeze
+  attr_reader :preset
+  def preset=(name)
+    raise "graphics.preset must be #{PRESETS.keys.map(&:inspect).join(' / ')}" unless PRESETS.key?(name)
+    @preset=name;values=PRESETS.fetch(name);self.renderer=values[:renderer]
+    values[:raster].each { |key,value| raster.assign(key,value) };values[:rt].each { |key,value| rt.assign(key,value) }
+  end
   def resolution=(size); self.width=size.fetch(0); self.height=size.fetch(1); end
   def raster; @raster ||= StudioGraphicsGroup.new(self,:raster); end
   def rt; @rt ||= StudioGraphicsGroup.new(self,:rt); end
@@ -495,7 +517,7 @@ escape=->(value){value.to_s.gsub(/[\\\t\n\r]/) { |c| {"\\"=>"\\\\", "\t"=>"\\t",
 # Editor breakpoints (F9): when a script reaches a marked line the worker reports its local and
 # instance variables (BREAK) and the engine pauses after this tick. Execution is not suspended
 # (the engine and Ruby exchange whole ticks); each breakpoint reports once per tick.
-breakpoints={};break_hits={};break_paths={}
+breakpoints={};break_hits={};break_paths={};script_paths={};config_path=nil
 normal_path=->(path){break_paths[path]||=File.expand_path(path.to_s).tr('\\','/').downcase}
 safe_inspect=->(value){begin;value.inspect[0,200];rescue StandardError;'?';end}
 tracer=TracePoint.new(:line) do |tp|
@@ -510,7 +532,7 @@ while (line=STDIN.gets)
   begin
     case command
     when 'RESET'
-      entities={};behaviours={};logs.clear;graphics=StudioGraphics.new;config=nil;physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input)
+      entities={};behaviours={};script_paths={};config_path=nil;logs.clear;graphics=StudioGraphics.new;config=nil;physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input)
     when 'SERVICES'
       state=StudioState.new(fields[0],fields[1]);state.load;gameplay=StudioGameplay.new(entities,physics,input,scene,state,ui,skeletal)
     when 'STATE_RESTORE'
@@ -543,7 +565,19 @@ while (line=STDIN.gets)
       input.assign(fields)
     when 'TEXT'
       input.text_assign(fields)
-    when 'BREAKPOINTS'
+    when 'RELOAD'
+      # Hot reload (editor save during Run): re-evaluate the file in the existing objects, so
+      # methods change and instance variables / state stay. Engine.rb also re-applies graphics.
+      target=normal_path.(fields[0]);reloaded=[]
+      begin
+        if config&&config_path&&normal_path.(config_path)==target
+          config.instance_eval(File.read(config_path,encoding:'BOM|UTF-8'),config_path,1);config.configure_graphics;reloaded<<File.basename(config_path)
+        end
+        behaviours.each { |id,behaviour| next unless script_paths[id]&&normal_path.(script_paths[id])==target;behaviour.instance_eval(File.read(script_paths[id],encoding:'UTF-8'),script_paths[id],1);reloaded<<"#{File.basename(script_paths[id])} (entity #{id})" }
+        logs<<"Hot reload: #{reloaded.empty? ? "#{File.basename(fields[0].to_s)} is not running" : reloaded.join(', ')}\n"
+      rescue SyntaxError,StandardError => error
+        logs<<"Hot reload failed (previous code kept): #{error.class}: #{error.message}\n"
+      end    when 'BREAKPOINTS'
       # BREAKPOINTS <path> <line,line,...> per file; an empty line list clears that file.
       lines=(fields[1]||'').split(',').map { |v| Integer(v) }.select(&:positive?)
       if lines.empty? then breakpoints.delete(normal_path.(fields[0])) else breakpoints[normal_path.(fields[0])]=lines end
@@ -561,7 +595,7 @@ while (line=STDIN.gets)
       PreviewGraphics.load(fields[0],graphics)
       graphics.preview_scope=fields[1]=='2' ? :rt : fields[1]=='1' ? :raster : nil
     when 'CONFIG'
-      path=fields[0]; config=StudioBehaviour.new(nil,graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay,net,sequencer)
+      path=fields[0]; config_path=path; config=StudioBehaviour.new(nil,graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay,net,sequencer)
       ui.root=File.dirname(File.dirname(File.expand_path(path)))
       config.instance_eval(File.read(path,encoding:'BOM|UTF-8'),path,1); config.configure_graphics; config.start
     when 'SCRIPT' 
@@ -569,7 +603,7 @@ while (line=STDIN.gets)
       behaviour=StudioBehaviour.new(entities.fetch(id),graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay,net,sequencer)
       behaviour.instance_eval(File.read(path,encoding:'UTF-8'),path,1)
       behaviour.start
-      behaviours[id]=behaviour
+      behaviours[id]=behaviour;script_paths[id]=path
     when 'CONTACT'
       a=Integer(fields[0]); b=Integer(fields[1]); config&.on_collision(a,b); behaviours[a]&.on_collision(b); behaviours[b]&.on_collision(a)
     when 'TICK'

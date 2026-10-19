@@ -1,0 +1,35 @@
+#pragma once
+#include <DirectXMath.h>
+#include <array>
+#include <filesystem>
+#include <vector>
+namespace e999 {
+// Precomputed (baked) diffuse lighting for the raster renderer: a grid of irradiance probes over
+// the scene bounds. Each probe stores, per colour channel, order-1 spherical-harmonic
+// coefficients (a, bx, by, bz) such that cosine-convolved radiance / pi = a + b . n, the same
+// quantity the raster irradiance cube map holds (diffuse = albedo x value). Probes are baked by
+// path tracing cube maps with the RT renderer (indirect + sky; the sun disk is clipped so the
+// raster sun light is not counted twice).
+struct BakedLighting {
+ static constexpr unsigned MaxProbesPerAxis=64;
+ DirectX::XMFLOAT3 minimum{},maximum{};unsigned nx=0,ny=0,nz=0;
+ std::vector<DirectX::XMFLOAT4> red,green,blue; // nx*ny*nz, x fastest
+ size_t Count()const{return size_t(nx)*ny*nz;}
+ DirectX::XMFLOAT3 Probe(unsigned x,unsigned y,unsigned z)const;
+ void Validate()const;
+ void Save(const std::filesystem::path& file)const; // E999LIGHT binary, version 1
+ static BakedLighting Load(const std::filesystem::path& file);
+ // Trilinear irradiance / pi for a world position and unit normal (tests / CPU checks).
+ DirectX::XMFLOAT3 Evaluate(const DirectX::XMFLOAT3& position,const DirectX::XMFLOAT3& normal)const;
+};
+// Grid that covers bounds with about `spacing` metres between probes (at least 2 and at most
+// MaxProbesPerAxis per axis, at most maxProbes in total).
+BakedLighting BakedLightingGrid(DirectX::XMFLOAT3 minimum,DirectX::XMFLOAT3 maximum,float spacing,unsigned maxProbes=4096);
+// SH L1 coefficients of a cube map capture: faces +X,-X,+Y,-Y,+Z,-Z (D3D cube orientation), each
+// size x size linear RGB, row 0 at the top. Texel luminance is clipped to `clip`.
+std::array<DirectX::XMFLOAT4,3> ProjectCubeToSh(const std::array<std::vector<DirectX::XMFLOAT3>,6>& faces,unsigned size,float clip=64);
+// Direction of a cube texel centre (same face order and orientation as ProjectCubeToSh).
+DirectX::XMFLOAT3 CubeTexelDirection(unsigned face,unsigned x,unsigned y,unsigned size);
+// Camera forward / up for each cube face.
+void CubeFaceBasis(unsigned face,DirectX::XMFLOAT3& forward,DirectX::XMFLOAT3& up);
+}

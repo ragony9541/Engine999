@@ -30,6 +30,10 @@ Texture2D<float4> emissiveTexture : register(t15);
 Texture2D<float4> occlusionTexture : register(t16);
 // C-9 height map (linear red channel, white = high, flag 16384); relief depth mapSettings.y in UV units.
 Texture2D<float4> heightTexture : register(t17);
+// Baked lighting (high preset): order-1 SH irradiance / pi per channel, (a, bx, by, bz).
+Texture3D<float4> bakedRed : register(t18);
+Texture3D<float4> bakedGreen : register(t19);
+Texture3D<float4> bakedBlue : register(t20);
 SamplerState albedoSampler : register(s1);
 TextureCube<float4> environmentMap : register(t5);
 TextureCube<float4> irradianceMap : register(t6);
@@ -84,7 +88,23 @@ cbuffer Lighting : register(b2)
     ProjectedDecal decals[16];
     float4 sunLight; // direction towards the sun (raster sky / default)
     float4 sunTint;  // sun colour (physical sky: sunset red, night 0)
+    float4 bakedMinimum;
+    float4 bakedMaximum; // w: baked lighting enabled
+    float4 bakedCells;
 };
+// Baked irradiance / pi inside the probe grid (false outside or when no bake is loaded).
+bool BakedIrradiance(float3 position, float3 normal, out float3 irradiance)
+{
+    irradiance = 0;
+    if (bakedMaximum.w < 0.5) return false;
+    float3 t = (position - bakedMinimum.xyz) / max(bakedMaximum.xyz - bakedMinimum.xyz, 1e-4);
+    if (any(t < -0.02) || any(t > 1.02)) return false;
+    float3 cells = max(bakedCells.xyz, 1);
+    float3 uvw = (saturate(t) * (cells - 1) + 0.5) / cells;
+    float4 basis = float4(1, normal);
+    irradiance = max(float3(dot(bakedRed.SampleLevel(environmentSampler, uvw, 0), basis), dot(bakedGreen.SampleLevel(environmentSampler, uvw, 0), basis), dot(bakedBlue.SampleLevel(environmentSampler, uvw, 0), basis)), 0);
+    return true;
+}
 
 float SampleLocalShadow(LocalLight light, float3 position, float3 normal, bool volume, bool softShadow)
 {
@@ -912,7 +932,14 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     }
     float3 indirectSpecular = radiance * (f0 * integratedBrdf.x + integratedBrdf.y);
     float3 environmentFresnel = f0 + (max(float3(1-roughness, 1-roughness, 1-roughness), f0) - f0) * pow(1-ndv, 5);
-    float3 indirectDiffuse = irradianceMap.SampleLevel(environmentSampler, n, 0).rgb
+    float3 irradiance = irradianceMap.SampleLevel(environmentSampler, n, 0).rgb, bakedLight;
+    float diffuseScale = cascadeOptions.y;
+    const bool baked = BakedIrradiance(input.worldPosition, n, bakedLight);
+    // Baked light also occludes the environment reflection: scale it by baked / environment irradiance
+    // (indoors the sky panorama is mostly hidden; outdoors the ratio stays near 1).
+    float specularOcclusion = 1;
+    if (baked) { const float3 lum = float3(0.2126, 0.7152, 0.0722); specularOcclusion = saturate(dot(bakedLight, lum) / max(dot(irradiance, lum) * cascadeOptions.y, 1e-4)); irradiance = bakedLight; diffuseScale = 1; }
+    float3 indirectDiffuse = irradiance
         * color.rgb * (1 - metallic) * (1 - environmentFresnel);
     if (subsurface.a > 0)
         indirectDiffuse += irradianceMap.SampleLevel(environmentSampler,-geometricNormal,0).rgb
@@ -921,7 +948,7 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     if ((flags & 8192u) != 0) ao *= lerp(1, occlusionTexture.Sample(albedoSampler, input.uv).r, mapSettings.x);
     float3 emission = max(emissive.rgb, 0);
     if ((flags & 4096u) != 0) emission *= emissiveTexture.Sample(albedoSampler, input.uv).rgb;
-    float3 ambient = (indirectDiffuse * cascadeOptions.y + indirectSpecular) * ao;
+    float3 ambient = (indirectDiffuse * diffuseScale + indirectSpecular * specularOcclusion) * ao;
     float3 result = ambient + direct + emission;
     if (cascadeOptions.x > 0)
     {

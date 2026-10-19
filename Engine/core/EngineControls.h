@@ -49,7 +49,12 @@ struct EngineControls {
  // Environment panorama for both renderers ("" = built-in; Assets/....hdr/.exr), brightness 0..10, rotation 0..360 degrees.
  std::string hdriMap;float hdriIntensity=1,hdriRotation=0;
  // Last script breakpoint hit: "<file>\t<line>\n<name = value lines>" (the editor shows and clears it); Run pauses.
- std::string scriptBreak;std::array<float,2> cursorCanvas{-1,-1};
+ std::string scriptBreak;
+ // Baked lighting (graphics.raster.baked_lighting): raster uses Lighting/<scene>.e999light when present.
+ // bakeLighting asks the editor preview to bake it (RT path tracer, progress in status.bakeProgress).
+ bool bakedLighting=false,bakeLighting=false;float bakeSpacing=2;
+ // Editor preview: full raster effects (true) or the old fast basic-lighting preview.
+ bool fullPreview=true;std::array<float,2> cursorCanvas{-1,-1};
  // XInput pads polled by the application; rumble (low, high 0..1) is set by scripts.
  std::array<GamepadState,GamepadInput::MaxPads> gamepads{};std::array<std::array<float,2>,GamepadInput::MaxPads> rumble{};
  std::uint64_t viewCamera=0;bool cameraScriptOwned=false;float gameFov=0;
@@ -70,7 +75,7 @@ struct EngineStatus {
  RendererMode renderer=RendererMode::Raster;
  std::uint64_t frames=0, appliedRevision=0;
  double simulationSeconds=0;
- unsigned audioVoices=0,gameUiNodes=0;bool physicsGpu=false;unsigned physicsActors=0;unsigned fluidEmitters=0,fluidBlocks=0,fluidColliders=0;bool rtNeuralShadingActive=false;
+ unsigned audioVoices=0,gameUiNodes=0;bool physicsGpu=false;unsigned physicsActors=0;unsigned fluidEmitters=0,fluidBlocks=0,fluidColliders=0;float bakeProgress=-1;bool bakedLightingActive=false;bool rtNeuralShadingActive=false;
  bool rasterBloomEnabled=true,rasterAoEnabled=false,rasterAutoExposure=false;
  float rasterBloomStrength=0;
  unsigned width=0,height=0,renderWidth=0,renderHeight=0;

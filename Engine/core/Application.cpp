@@ -38,6 +38,7 @@
 #include "Engine/renderer/scene/Camera.h"
 #include "Engine/renderer/scene/GalleryScene.h"
 #include "Engine/renderer/scene/SkyImage.h"
+#include "Engine/renderer/D3D12/D3D12LightBaker.h"
 #include "Engine/renderer/resources/HdrImage.h"
 #include <algorithm>
 #include <stdexcept>
@@ -335,6 +336,35 @@ namespace e999
                 pipeline->SetSun(defaultSun,{1,1,1});
             }
         };
+        // Baked lighting (graphics.raster.baked_lighting): Lighting/<scene>.e999light under the project,
+        // reloaded when the file changes; the editor bakes it on request a few probes per frame.
+        std::unique_ptr<D3D12LightBaker> baker;std::filesystem::path bakedFile;std::filesystem::file_time_type bakedTime{},bakedFailed{};
+        auto bakedPath=[&]{auto name=std::filesystem::u8path(host.authoring->sceneName.empty()?std::string("Scene"):host.authoring->sceneName).filename();name.replace_extension(".e999light");return host.authoring->assetRoot/"Lighting"/name;};
+        auto updateBakedLighting=[&]{
+            if(!host.authoring||!pipeline)return;
+            auto disable=[&]{if(pipeline->HasBakedLighting()){commandContext.WaitForGpu();pipeline->SetBakedLighting(device,nullptr);}};
+            if(!control.bakedLighting){disable();return;}
+            const auto file=bakedPath();std::error_code missing;const auto time=std::filesystem::last_write_time(file,missing);
+            if(missing){disable();return;}
+            if((pipeline->HasBakedLighting()&&file==bakedFile&&time==bakedTime)||time==bakedFailed)return;
+            try{const auto lighting=BakedLighting::Load(file);commandContext.WaitForGpu();pipeline->SetBakedLighting(device,&lighting);bakedFile=file;bakedTime=time;}
+            catch(const std::exception& error){bakedFailed=time;status.message="Baked lighting "+file.filename().u8string()+" unavailable: "+error.what();}
+        };
+        auto stepLightBake=[&]{
+            if(control.bakeLighting){control.bakeLighting=false;
+                if(!host.authoring)status.message="Light baking needs a project scene.";
+                else if(!status.rtSupported)status.message="Light baking needs a DXR 1.1 GPU (the result works on any GPU).";
+                else try{D3D12LightBaker::Settings settings;settings.spacing=std::clamp(control.bakeSpacing,.25f,16.f);
+                    if(control.rtSky){settings.sky.enabled=true;settings.sky.timeOfDay=control.rtTimeOfDay;settings.sky.azimuth=control.rtSunAzimuth;settings.sky.latitude=control.rtLatitude;settings.sky.haze=control.rtSkyHaze;settings.sky.sunIntensity=control.rtSunIntensity;settings.sky.clouds=control.rtClouds;}
+                    else{settings.hdri=projectHdri();settings.hdriIntensity=control.hdriIntensity;settings.hdriRotation=control.hdriRotation;}
+                    baker=std::make_unique<D3D12LightBaker>(device,commandContext,authored,settings);status.message="Baking lighting...";}
+                catch(const std::exception& error){baker.reset();status.message=std::string("Light baking failed: ")+error.what();}}
+            if(!baker){status.bakeProgress=-1;return;}
+            try{if(baker->Step(commandContext,25)){const auto file=bakedPath();baker->Result().Save(file);const auto& r=baker->Result();
+                    status.message="Baked lighting saved: Lighting/"+file.filename().u8string()+" ("+std::to_string(r.nx)+"x"+std::to_string(r.ny)+"x"+std::to_string(r.nz)+" probes)";baker.reset();bakedTime={};bakedFailed={};status.bakeProgress=1;return;}
+                status.bakeProgress=baker->Progress();}
+            catch(const std::exception& error){baker.reset();status.bakeProgress=-1;status.message=std::string("Light baking failed: ")+error.what();}
+        };
         // Loading screen while a worker thread compiles RT pipelines (cold driver cache: first launch
         // after a driver or game update). Messages keep flowing, so the window never shows as hung.
         auto waitWithLoadingScreen=[&](auto& job,const char* title){
@@ -510,7 +540,7 @@ namespace e999
                 pipeline->SetDecalsEnabled(control.decals); pipeline->SetOrderIndependentTransparency(control.transparency);
                 pipeline->SetLodEnabled(control.lod); pipeline->SetOcclusionCulling(control.culling);
                 pipeline->SetWindEnabled(control.wind); pipeline->SetSubsurfaceEnabled(control.transmission);
-                if(host.previewOnly){
+                if(host.previewOnly&&!control.fullPreview){
                     pipeline->SetBloomEnabled(false);pipeline->SetSsaoEnabled(false);pipeline->SetGtaoEnabled(false);pipeline->SetSsaoDebug(false);
                     pipeline->SetSsrEnabled(false);pipeline->SetTaaEnabled(false);pipeline->SetMotionDebug(false);pipeline->SetFogEnabled(false);
                     pipeline->SetVolumetricEnabled(false);pipeline->SetLocalVolumetricEnabled(false);pipeline->SetDynamicProbeEnabled(false);pipeline->SetLocalReflectionEnabled(false);
@@ -599,7 +629,7 @@ namespace e999
                 }
                 status.fluidEmitters=fluid?fluid->EmitterCount():0;status.fluidBlocks=fluid?fluid->ActiveBlocks():0;status.fluidColliders=fluid?fluid->ColliderCount():0;
             }
-            if(!rtMode&&pipeline)updateRasterSky();
+            if(!rtMode&&pipeline){updateRasterSky();updateBakedLighting();}stepLightBake();status.bakedLightingActive=!rtMode&&pipeline&&pipeline->HasBakedLighting();
             const Scene& activeScene=host.authoring?authored:featureMode?features:galleryMode?gallery:scene;
             if (featureMode) features.LightAt(0).position.x=-3+std::sin(angle)*2;
             probeTimer+=deltaTime;

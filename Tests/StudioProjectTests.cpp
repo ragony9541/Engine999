@@ -21,12 +21,13 @@ int main(){try{
  // Exercise the actual grouped template through the child-process bridge in both modes.
  for(bool useRt:{false,true})for(bool previewOnly:{false,true}){
   std::ifstream bundled(std::filesystem::path(executable).parent_path()/"Assets/Studio/Engine.rb");std::string text((std::istreambuf_iterator<char>(bundled)),{});if(text.empty())throw std::runtime_error("Bundled graphics template missing");
-  auto selection=text.find("graphics.use_rt = ");if(selection==std::string::npos)throw std::runtime_error("Grouped graphics template missing");selection+=18;const size_t current=text.compare(selection,4,"true")==0?4:text.compare(selection,5,"false")==0?5:0;if(!current)throw std::runtime_error("Grouped graphics template renderer value missing");text.replace(selection,current,useRt?"true":"false");
+  // The template picks the renderer through its quality preset (ultra = RT, high = raster).
+  auto selection=text.find("graphics.preset = :ultra");if(selection==std::string::npos)throw std::runtime_error("Graphics template preset line missing");text.replace(selection,24,useRt?"graphics.preset = :ultra":"graphics.preset = :high ");
   std::ofstream config(root/"Scripts/Engine.rb");config<<text;config.close();EngineControls actual;actual.bloom=false;actual.rtCharacter=false;actual.rtTextureFilter=3;actual.frameMultiplier=4;actual.dlssQuality=3;actual.halfFog=false;actual.rtExposure=2;output.clear();ruby.Start(root,roundtrip.session,&actual,previewOnly);begin=GetTickCount64();
   while(!ruby.Ready()&&GetTickCount64()-begin<4000){if(!ruby.Tick(roundtrip.session,0,output))throw std::runtime_error("Grouped graphics bridge failed: "+output);Sleep(1);}
   if(!ruby.Ready()||actual.renderer!=(useRt?RendererMode::RayTracing:RendererMode::Raster)||!actual.bloom||actual.renderWidth!=1920||actual.renderHeight!=1080)throw std::runtime_error("Grouped graphics selection failed");
   if(useRt){if(!actual.rtCharacter||actual.rtTextureFilter!=1||actual.frameMultiplier!=1||actual.dlssQuality!=2||actual.rtExposure!=1.5f)throw std::runtime_error("Grouped RT bridge failed");}
-  else if(!actual.halfFog||actual.exposure!=-.3f||actual.aoSamples!=16||actual.ssrSteps!=48||actual.normalStrength!=.6f)throw std::runtime_error("Grouped Raster bridge failed");
+  else if(actual.halfFog||!actual.bakedLighting||actual.exposure!=-.3f||actual.aoSamples!=32||actual.ssrSteps!=72||actual.normalStrength!=.6f)throw std::runtime_error("Grouped Raster bridge failed");
   ruby.Stop();std::filesystem::remove(root/"Scripts/Engine.rb");
  }
  {std::ofstream config(root/"Scripts/Engine.rb");config<<"def configure_graphics\n graphics.use_rt = false\n graphics.raster.bloom = false\n graphics.rt.bloom = true\n graphics.rt.exposure = 1.5\nend\n";}

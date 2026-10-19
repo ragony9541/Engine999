@@ -1,5 +1,6 @@
 #include "RasterShader.h"
 #include "D3D12Pipeline.h"
+#include "D3D12CommandContext.h"
 #include "Engine/renderer/scene/Visibility.h"
 #include "Engine/renderer/resources/Mesh.h"
 #include "Engine/renderer/resources/Texture.h"
@@ -39,7 +40,31 @@ namespace e999
         }
     }
 
-    void D3D12Pipeline::SetSun(const DirectX::XMFLOAT3& direction, const DirectX::XMFLOAT3& color)
+    void D3D12Pipeline::SetBakedLighting(const D3D12Device& device, const BakedLighting* lighting)
+    {
+        m_TextureDescriptorsReady = false; ResetTaaHistory();
+        if (!lighting) { m_BakedEnabled = false; for (auto& texture : m_Baked) texture.Reset(); return; }
+        lighting->Validate();
+        D3D12CommandContext context(device);
+        const std::vector<DirectX::XMFLOAT4>* channels[3] = { &lighting->red, &lighting->green, &lighting->blue };
+        for (unsigned c = 0; c < 3; ++c)
+        {
+            D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+            D3D12_RESOURCE_DESC desc{}; desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D; desc.Width = lighting->nx; desc.Height = lighting->ny; desc.DepthOrArraySize = UINT16(lighting->nz); desc.MipLevels = 1; desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; desc.SampleDesc.Count = 1;
+            Check(m_Device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(m_Baked[c].ReleaseAndGetAddressOf())), "Baked lighting volume allocation failed.");
+            std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(1); UINT64 bytes = 0; m_Device->GetCopyableFootprints(&desc, 0, 1, 0, footprints.data(), nullptr, nullptr, &bytes);
+            heap.Type = D3D12_HEAP_TYPE_UPLOAD; D3D12_RESOURCE_DESC buffer{}; buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; buffer.Width = bytes; buffer.Height = buffer.DepthOrArraySize = buffer.MipLevels = buffer.SampleDesc.Count = 1; buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            Microsoft::WRL::ComPtr<ID3D12Resource> upload; Check(m_Device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&upload)), "Baked lighting upload allocation failed.");
+            unsigned char* mapped = nullptr; D3D12_RANGE none{ 0, 0 }; Check(upload->Map(0, &none, reinterpret_cast<void**>(&mapped)), "Baked lighting upload map failed.");
+            const auto& footprint = footprints[0].Footprint;
+            for (unsigned z = 0; z < lighting->nz; ++z) for (unsigned y = 0; y < lighting->ny; ++y)
+                std::memcpy(mapped + footprints[0].Offset + (size_t(z) * footprint.Height + y) * footprint.RowPitch, channels[c]->data() + (size_t(z) * lighting->ny + y) * lighting->nx, size_t(lighting->nx) * sizeof(DirectX::XMFLOAT4));
+            upload->Unmap(0, nullptr);
+            context.UploadTexture(m_Baked[c].Get(), upload.Get(), footprints);
+            context.WaitForGpu();
+        }
+        m_BakedMinimum = lighting->minimum; m_BakedMaximum = lighting->maximum; m_BakedCells[0] = lighting->nx; m_BakedCells[1] = lighting->ny; m_BakedCells[2] = lighting->nz; m_BakedEnabled = true;
+    }    void D3D12Pipeline::SetSun(const DirectX::XMFLOAT3& direction, const DirectX::XMFLOAT3& color)
     {
         const float length = std::sqrt(direction.x*direction.x + direction.y*direction.y + direction.z*direction.z);
         if (!std::isfinite(length) || length < 1e-6f || !std::isfinite(color.x) || !std::isfinite(color.y) || !std::isfinite(color.z) || color.x < 0 || color.y < 0 || color.z < 0)
@@ -88,7 +113,7 @@ namespace e999
         range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         range.NumDescriptors = 1;
         range.BaseShaderRegister = 0;
-        D3D12_ROOT_PARAMETER parameters[10] = { parameter };
+        D3D12_ROOT_PARAMETER parameters[11] = { parameter };
         parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         parameters[1].DescriptorTable.NumDescriptorRanges = 1;
         parameters[1].DescriptorTable.pDescriptorRanges = &range;
@@ -160,7 +185,13 @@ namespace e999
         aoRange.NumDescriptors = 3;
         parameters[9] = parameters[1];
         parameters[9].DescriptorTable.pDescriptorRanges = &aoRange;
-        root.NumParameters = 10;
+        // Baked lighting (high preset): SH irradiance volumes t18..t20 (red, green, blue).
+        D3D12_DESCRIPTOR_RANGE bakedRange = range;
+        bakedRange.BaseShaderRegister = 18;
+        bakedRange.NumDescriptors = 3;
+        parameters[10] = parameters[1];
+        parameters[10].DescriptorTable.pDescriptorRanges = &bakedRange;
+        root.NumParameters = 11;
         root.pParameters = parameters;
         root.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
         Microsoft::WRL::ComPtr<ID3DBlob> serialized;
@@ -823,7 +854,7 @@ namespace e999
         environments.clear();
         environments.push_back(m_Environment);
         for (const auto& probe:m_ObjectProbes) if(probe) environments.push_back(*probe);
-        const UINT required = static_cast<UINT>(scene.GetObjects().size()) * MaterialDescriptors + 11 + static_cast<UINT>(m_ObjectProbes.size())*3;
+        m_BakedDescriptor = static_cast<UINT>(scene.GetObjects().size()) * MaterialDescriptors + 11 + static_cast<UINT>(m_ObjectProbes.size())*3; const UINT required = m_BakedDescriptor + 3;
         if (m_ShadowSrvHeap->GetDesc().NumDescriptors < required)
         {
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
@@ -901,6 +932,9 @@ namespace e999
             (probe ? *probe : m_Environment).CreateViews(m_Device.Get(),handle,m_SrvDescriptorSize);
             handle.ptr += static_cast<SIZE_T>(m_SrvDescriptorSize)*2;
         }
+        {auto baked=m_ShadowSrvHeap->GetCPUDescriptorHandleForHeapStart();baked.ptr+=static_cast<SIZE_T>(m_SrvDescriptorSize)*m_BakedDescriptor;
+         D3D12_SHADER_RESOURCE_VIEW_DESC volume{};volume.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;volume.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE3D;volume.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;volume.Texture3D.MipLevels=1;
+         for(auto& texture:m_Baked){m_Device->CreateShaderResourceView(m_BakedEnabled?texture.Get():nullptr,&volume,baked);baked.ptr+=m_SrvDescriptorSize;}}
         m_CachedTextures = std::move(descriptorTextures);
         m_CachedHdri = hdri;
         m_TextureDescriptorsReady = true;
@@ -1180,8 +1214,8 @@ namespace e999
         };
         struct GpuLight { XMFLOAT4 positionRange, colorIntensity, directionInner, outerType; };
         struct GpuDecal { XMFLOAT4X4 worldToDecal; XMFLOAT4 color,settings; };
-        struct LightConstants { XMFLOAT4 count; GpuLight lights[Scene::MaxRasterLights]; XMFLOAT4X4 matrices[LocalShadowSlices]; XMFLOAT4X4 cascades[4]; XMFLOAT4 splits; XMFLOAT4 options; XMFLOAT4 fogColorDensity; XMFLOAT4 fogHeight; XMFLOAT4 fogDistance; XMFLOAT4X4 frameViewProjection; XMFLOAT4 probePosition, probeMinimum, probeMaximum; XMFLOAT4 aoKernelOptions; XMFLOAT4 aoKernel[64]; XMFLOAT4 decalCount; GpuDecal decals[Scene::MaxDecals]; XMFLOAT4 sunLight, sunTint; } lightConstants{};
-        static_assert(sizeof(LightConstants) == 6672);
+        struct LightConstants { XMFLOAT4 count; GpuLight lights[Scene::MaxRasterLights]; XMFLOAT4X4 matrices[LocalShadowSlices]; XMFLOAT4X4 cascades[4]; XMFLOAT4 splits; XMFLOAT4 options; XMFLOAT4 fogColorDensity; XMFLOAT4 fogHeight; XMFLOAT4 fogDistance; XMFLOAT4X4 frameViewProjection; XMFLOAT4 probePosition, probeMinimum, probeMaximum; XMFLOAT4 aoKernelOptions; XMFLOAT4 aoKernel[64]; XMFLOAT4 decalCount; GpuDecal decals[Scene::MaxDecals]; XMFLOAT4 sunLight, sunTint, bakedMinimum, bakedMaximum, bakedCells; } lightConstants{};
+        static_assert(sizeof(LightConstants) == 6720);
         if (m_DecalsEnabled)
             for (const auto& decal:scene.GetDecals())
             {
@@ -1213,7 +1247,7 @@ namespace e999
         std::memcpy(lightConstants.aoKernel, aoKernel.data(), sizeof(lightConstants.aoKernel));
         std::memcpy(lightConstants.cascades, cascades, sizeof(cascades));
         lightConstants.splits = {splits[0], splits[1], splits[2], splits[3]};
-        lightConstants.options = {m_CascadeDebug ? 1.0f : 0.0f, m_EnvironmentIntensity, m_SunIntensity, m_Environment.IsLocalEnabled() ? 1.0f : 0.0f};lightConstants.sunLight={m_SunDirection.x,m_SunDirection.y,m_SunDirection.z,0};lightConstants.sunTint={m_SunColor.x,m_SunColor.y,m_SunColor.z,1};
+        lightConstants.options = {m_CascadeDebug ? 1.0f : 0.0f, m_EnvironmentIntensity, m_SunIntensity, m_Environment.IsLocalEnabled() ? 1.0f : 0.0f};lightConstants.sunLight={m_SunDirection.x,m_SunDirection.y,m_SunDirection.z,0};lightConstants.sunTint={m_SunColor.x,m_SunColor.y,m_SunColor.z,1};lightConstants.bakedMinimum={m_BakedMinimum.x,m_BakedMinimum.y,m_BakedMinimum.z,0};lightConstants.bakedMaximum={m_BakedMaximum.x,m_BakedMaximum.y,m_BakedMaximum.z,m_BakedEnabled?1.f:0.f};lightConstants.bakedCells={float(m_BakedCells[0]),float(m_BakedCells[1]),float(m_BakedCells[2]),0};
         lightConstants.probePosition={m_ProbePosition.x,m_ProbePosition.y,m_ProbePosition.z,0};
         lightConstants.aoKernelOptions = {m_PrecomputedSsaoKernel ? 1.0f : 0.0f,static_cast<float>(m_SsaoSamples),static_cast<float>(m_SsrSteps),m_GtaoEnabled ? 1.f : 0.f};
         if(m_GtaoEnabled)
@@ -1299,7 +1333,7 @@ namespace e999
         list->RSSetViewports(1, &shadowViewport);
         list->RSSetScissorRects(1, &shadowScissor);
         ID3D12DescriptorHeap* shadowHeaps[] = { m_ShadowSrvHeap.Get() };
-        list->SetDescriptorHeaps(1, shadowHeaps);
+        list->SetDescriptorHeaps(1, shadowHeaps);{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);}
         for (UINT cascade = 0; cascade < ((m_SunIntensity > 0 || m_CascadeDebug) ? 4u : 0u); ++cascade)
         {
             list->ClearDepthStencilView(shadowDsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
@@ -1488,7 +1522,7 @@ namespace e999
         list->SetGraphicsRootDescriptorTable(5, depthHandle);
         list->OMSetRenderTargets(1, &hdrRtv, FALSE, &dsv);
         ID3D12DescriptorHeap* heaps[] = { m_ShadowSrvHeap.Get() };
-        list->SetDescriptorHeaps(1, heaps);
+        list->SetDescriptorHeaps(1, heaps);{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);}
         list->SetGraphicsRootDescriptorTable(1, m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart());
         auto environmentHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
         environmentHandle.ptr += m_SrvDescriptorSize;
@@ -1614,7 +1648,7 @@ namespace e999
             srv.ptr+=m_SrvDescriptorSize; list->SetGraphicsRootDescriptorTable(2,srv);
             srv.ptr+=m_SrvDescriptorSize; list->SetGraphicsRootDescriptorTable(3,srv);
             list->OMSetRenderTargets(1,&hdrRtv,FALSE,nullptr); list->DrawInstanced(3,1,0,0);
-            list->SetDescriptorHeaps(1,heaps); list->SetGraphicsRootSignature(m_RootSignature.Get());
+            list->SetDescriptorHeaps(1,heaps); list->SetGraphicsRootSignature(m_RootSignature.Get());{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);}
             list->SetGraphicsRootConstantBufferView(6,m_LightConstants->GetGPUVirtualAddress());
             list->SetGraphicsRootDescriptorTable(1,m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart());
             list->SetGraphicsRootDescriptorTable(3,environmentHandle);
@@ -1789,7 +1823,7 @@ namespace e999
         {
             ID3D12DescriptorHeap* aoHeaps[] = {m_ShadowSrvHeap.Get()};
             list->SetDescriptorHeaps(1,aoHeaps);
-            list->SetGraphicsRootSignature(m_RootSignature.Get());
+            list->SetGraphicsRootSignature(m_RootSignature.Get());{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);}
             list->SetGraphicsRootDescriptorTable(9,aoHandle);
             list->SetPipelineState(m_AoDebugState.Get());
             list->DrawInstanced(3,1,0,0);

@@ -23,5 +23,13 @@ int main(){try{
  Need(control.scriptBreak.find("bonus = ")!=std::string::npos&&control.scriptBreak.find("@score = ")!=std::string::npos&&control.scriptBreak.find("dt = ")!=std::string::npos,"Breakpoint variables missing");
  control.scriptBreak.clear();control.paused=false;ruby.SetBreakpoints({});tick(1.0/60);tick(1.0/60);
  Need(control.scriptBreak.empty()&&!control.paused,"Cleared breakpoint still reported");
- ruby.Stop();std::cout<<"Script breakpoints: location, locals / instance variables, pause, clear passed.\n";return 0;
+ // Hot reload: the saved file replaces update in the running object; @score keeps its value.
+ {std::ofstream(script)<<"def start\n @score=0\nend\ndef update(dt)\n @score+=1000\n marker=@score\nend\n";} // line 6: marker=...
+ log.clear();ruby.ReloadScript(script);ruby.SetBreakpoints({{std::filesystem::absolute(script).lexically_normal(),{6}}});tick(1.0/60);
+ std::cout<<"reload log: "<<log<<"break: "<<control.scriptBreak<<'\n';
+ Need(log.find("Hot reload: Engine.rb")!=std::string::npos,"Hot reload was not reported");
+ const auto at=control.scriptBreak.find("@score = ");Need(at!=std::string::npos,"Reloaded code did not run");const int score=std::stoi(control.scriptBreak.substr(at+9));
+ Need(score>1000&&score<1100,"Hot reload lost the running state (score "+std::to_string(score)+")");
+ {std::ofstream(script)<<"def update(dt)\n  oops(\nend\n";}log.clear();ruby.ReloadScript(script);tick(1.0/60);Need(log.find("Hot reload failed")!=std::string::npos,"Syntax error was not reported");control.scriptBreak.clear();tick(1.0/60);Need(!control.scriptBreak.empty(),"Previous code was not kept after a failed reload");
+ ruby.Stop();std::cout<<"Script breakpoints (location, variables, pause, clear) and hot reload (state kept, syntax error keeps old code) passed.\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

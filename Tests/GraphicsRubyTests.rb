@@ -8,7 +8,7 @@ def need(ok,msg);raise msg unless ok;end
 template=File.read(root+'/Assets/Studio/Engine.rb',encoding:'UTF-8')
 # Every public graphics wire key must remain documented in the default script.
 covered=[]
-template.scan(/^\s*graphics\.(?:(raster|rt)\.)?(\w+)\s*=/).each do |scope,key|
+template.scan(/^\s*(?:#\s*)?graphics\.(?:(raster|rt)\.)?(\w+)\s*=/).each do |scope,key|
   key=key.to_sym
   if scope
     covered<<(scope=='rt' ? StudioGraphics::RT : StudioGraphics::RASTER).fetch(key)
@@ -24,7 +24,7 @@ comparison=app[app.index('static bool SameGraphics')...app.index('static bool Sa
 bridge.scan(/[bt]=&c\.(\w+)/).flatten.uniq.each { |field| need(comparison.include?("a.#{field}==b.#{field}"),"Preview sync lacks #{field}") }
 # Preview must match actual Ruby execution for both profiles without running game code.
 [false,true].each do |rt|
-  script=template.sub(/graphics\.use_rt = (true|false)/,"graphics.use_rt = #{rt}")
+  script=template.sub("graphics.preset = :ultra","graphics.preset = #{rt ? ':ultra' : ':high'}");need(script!=template||rt,'Template preset line missing')
   runtime=StudioGraphics.new;context=Object.new;context.define_singleton_method(:graphics){runtime}
   context.instance_eval(script);context.send(:configure_graphics)
   Tempfile.create(['graphics','.rb']) do |f|
@@ -62,4 +62,10 @@ f=StudioGraphics.new;f.raster.fluid=false;f.raster.fluid_cell_size=0.005;f.rt.fl
 out=f.drain;need(out[:fluid]==false&&out[:fluid_cell_size]==0.005,'Raster fluid profile failed')
 f.use_rt=true;out=f.drain;need(out[:fluid]==true&&out[:fluid_cell_size]==0.02,'RT fluid profile failed')
 rejected=false;begin;f.rt.fluid=1;rescue StandardError;rejected=true;end;need(rejected,'Non-boolean fluid switch accepted')
-puts 'Graphics template coverage, boolean toggles, renderer isolation, preview/runtime parity and history drain, fluid profiles passed.'
+# Presets: renderer, profile contents, later assignments override, invalid names rejected.
+p=StudioGraphics.new;p.preset=:ultra;out=p.drain;need(out[:renderer]==:rt&&out[:rt_restir_gi]==true&&out[:dlss_quality]==:quality&&out[:fluid_cell_size]==0.02,'Ultra preset wrong')
+p=StudioGraphics.new;p.preset=:high;p.raster.ssr=false;out=p.drain;need(out[:renderer]==:raster&&out[:gtao]==true&&out[:sun_scattering]==false&&out[:baked_lighting]==true&&out[:fluid]==false&&out[:ssr]==false&&!out.key?(:exposure),'High preset / override wrong')
+p=StudioGraphics.new;p.preset=:low;out=p.drain;need(out[:gtao]==false&&out[:ssr]==false&&out[:local_shadows]==false,'Low preset wrong')
+StudioGraphics::PRESETS.each_value { |preset| [[:raster,StudioGraphics::RASTER],[:rt,StudioGraphics::RT]].each { |scope,map| preset[scope].each_key { |key| need(map.key?(key),"Preset key #{key} unknown") } } }
+rejected=false;begin;StudioGraphics.new.preset=:extreme;rescue StandardError;rejected=true;end;need(rejected,'Unknown preset accepted')
+puts 'Graphics presets,Graphics template coverage, boolean toggles, renderer isolation, preview/runtime parity and history drain, fluid profiles passed.'
