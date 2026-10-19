@@ -15,7 +15,10 @@ int main(){try{
  {std::ofstream(script)<<"def start\n @score=0\nend\ndef update(dt)\n bonus=@score+5\n @score=bonus\nend\n";} // line 5: bonus=...
  AuthoringSession session;session.assetRoot=root;EngineControls control;RubyRunner ruby;ruby.ClearState();
  ruby.SetBreakpoints({{std::filesystem::absolute(script).lexically_normal(),{6}}});ruby.Start(root,session,&control);std::string log;
- auto tick=[&](double dt){const auto start=GetTickCount64();bool sent=false;while(GetTickCount64()-start<5000){if(!ruby.Tick(session,sent?0:dt,log))throw std::runtime_error(log);sent=true;if(ruby.Ready()&&!ruby.Pending())return;Sleep(1);}throw std::runtime_error("Ruby tick timed out: "+log);};
+ // A suspended breakpoint is resumed (continue) unless the test drives the debugger itself.
+ bool autoContinue=true;
+ auto tick=[&](double dt){const auto start=GetTickCount64();bool sent=false;while(GetTickCount64()-start<5000){if(!ruby.Tick(session,sent?0:dt,log))throw std::runtime_error(log);sent=true;if(ruby.Suspended()){if(!autoContinue)return;Need(control.paused,"Suspended breakpoint did not pause Run");ruby.Debug("continue");}if(ruby.Ready()&&!ruby.Pending())return;Sleep(1);}throw std::runtime_error("Ruby tick timed out: "+log);};
+ auto waitBreak=[&](const std::string& where){const auto start=GetTickCount64();while(GetTickCount64()-start<5000){if(!ruby.Tick(session,0,log))throw std::runtime_error(log);if(ruby.Suspended()&&control.scriptBreak.find(where)!=std::string::npos)return;Sleep(1);}throw std::runtime_error("Debugger did not stop at "+where+": "+control.scriptBreak);};
  tick(0);session.playing=true;tick(1.0/60);tick(1.0/60);
  std::cout<<"break: "<<control.scriptBreak<<'\n';
  Need(control.paused,"Breakpoint did not pause Run");
@@ -31,5 +34,11 @@ int main(){try{
  const auto at=control.scriptBreak.find("@score = ");Need(at!=std::string::npos,"Reloaded code did not run");const int score=std::stoi(control.scriptBreak.substr(at+9));
  Need(score>1000&&score<1100,"Hot reload lost the running state (score "+std::to_string(score)+")");
  {std::ofstream(script)<<"def update(dt)\n  oops(\nend\n";}log.clear();ruby.ReloadScript(script);tick(1.0/60);Need(log.find("Hot reload failed")!=std::string::npos,"Syntax error was not reported");control.scriptBreak.clear();tick(1.0/60);Need(!control.scriptBreak.empty(),"Previous code was not kept after a failed reload");
- ruby.Stop();std::cout<<"Script breakpoints (location, variables, pause, clear) and hot reload (state kept, syntax error keeps old code) passed.\n";return 0;
+ // Debugger: the script is held on line 5, step over reaches line 6 with the new local, continue finishes.
+ {std::ofstream(script)<<"def start\n @score=0\nend\ndef update(dt)\n bonus=@score+5\n @score=bonus\nend\n";}ruby.ReloadScript(script);control.scriptBreak.clear();ruby.SetBreakpoints({{std::filesystem::absolute(script).lexically_normal(),{5}}});
+ autoContinue=false;tick(1.0/60);waitBreak("Engine.rb\t5\n");Need(control.scriptBreak.find("bonus = nil")!=std::string::npos,"Line 5 should be held before bonus is assigned");
+ const auto held=GetTickCount64();Sleep(2500);std::string idle;Need(ruby.Tick(session,0,idle)&&ruby.Suspended()&&ruby.Pending(),"Suspended script timed out or resumed by itself");
+ control.scriptBreak.clear();ruby.Debug("next");waitBreak("Engine.rb\t6\n");Need(control.scriptBreak.find("bonus = ")!=std::string::npos&&control.scriptBreak.find("bonus = nil")==std::string::npos,"Step over did not run line 5");
+ ruby.SetBreakpoints({});control.scriptBreak.clear();ruby.Debug("continue");autoContinue=true;tick(0);tick(1.0/60);Need(!ruby.Suspended(),"Continue did not release the script");(void)held;
+ ruby.Stop();std::cout<<"Script breakpoints (location, variables, pause, clear), hot reload (state kept, syntax error keeps old code) and debugger (held line, no timeout, step over, continue) passed.\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

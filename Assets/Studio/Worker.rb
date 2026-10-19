@@ -515,23 +515,35 @@ entities={}; behaviours={}; logs=[]; graphics=StudioGraphics.new; config=nil; ph
 $stdout=StudioOutput.new(logs)
 escape=->(value){value.to_s.gsub(/[\\\t\n\r]/) { |c| {"\\"=>"\\\\", "\t"=>"\\t", "\n"=>"\\n", "\r"=>""}[c] }}
 # Editor breakpoints (F9): when a script reaches a marked line the worker reports its local and
-# instance variables (BREAK) and the engine pauses after this tick. Execution is not suspended
-# (the engine and Ruby exchange whole ticks); each breakpoint reports once per tick.
-breakpoints={};break_hits={};break_paths={};script_paths={};config_path=nil
+# instance variables (BREAK ... 1) and suspends on that line until the editor sends DEBUG continue /
+# next (step over) / step (into) / out. Stepping stops only in project scripts (Engine.rb and the
+# object scripts), never inside the engine services. Each breakpoint reports once per tick.
+breakpoints={};break_hits={};break_paths={};script_paths={};config_path=nil;debug_step=nil;debug_depth=0
 normal_path=->(path){break_paths[path]||=File.expand_path(path.to_s).tr('\\','/').downcase}
 safe_inspect=->(value){begin;value.inspect[0,200];rescue StandardError;'?';end}
+user_script=->(path){target=normal_path.(path);(config_path&&normal_path.(config_path)==target)||script_paths.each_value.any? { |s| normal_path.(s)==target }}
 tracer=TracePoint.new(:line) do |tp|
-  lines=breakpoints[normal_path.(tp.path)];next unless lines&&lines.include?(tp.lineno)
-  key=[tp.path,tp.lineno];next if break_hits[key];break_hits[key]=true
+  depth=caller_locations.size;lines=breakpoints[normal_path.(tp.path)];hit=lines&&lines.include?(tp.lineno)
+  stepping=debug_step&&user_script.(tp.path)&&(debug_step==:step||(debug_step==:next&&depth<=debug_depth)||(debug_step==:out&&depth<debug_depth))
+  next unless hit||stepping
+  unless stepping;key=[tp.path,tp.lineno];next if break_hits[key];break_hits[key]=true;end
   values=tp.binding.local_variables.first(40).map { |name| "#{name} = #{safe_inspect.(tp.binding.local_variable_get(name))}" }
   values+=tp.self.instance_variables.reject { |name| tp.self.instance_variable_get(name).class.name.to_s.start_with?('Studio') }.first(40).map { |name| "#{name} = #{safe_inspect.(tp.self.instance_variable_get(name))}" } # engine services omitted
-  protocol.puts("BREAK\t#{escape.call(tp.path)}\t#{tp.lineno}\t#{escape.call(values.join("\n"))}")
+  protocol.puts("BREAK\t#{escape.call(tp.path)}\t#{tp.lineno}\t#{escape.call(values.join("\n"))}\t1");protocol.flush
+  # Suspended: only debugger commands are expected while the engine waits for this tick.
+  debug_step=nil
+  while (command=STDIN.gets)
+    name,mode=command.chomp.split("\t");next unless name=='DEBUG'
+    debug_step={'next'=>:next,'step'=>:step,'out'=>:out}[mode];debug_depth=depth;break
+  end
+  tracer.disable if breakpoints.empty?&&!debug_step
 end
 while (line=STDIN.gets)
   command, *fields = line.chomp.split("\t")
   begin
     case command
     when 'RESET'
+      debug_step=nil
       entities={};behaviours={};script_paths={};config_path=nil;logs.clear;graphics=StudioGraphics.new;config=nil;physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input)
     when 'SERVICES'
       state=StudioState.new(fields[0],fields[1]);state.load;gameplay=StudioGameplay.new(entities,physics,input,scene,state,ui,skeletal)
@@ -577,11 +589,12 @@ while (line=STDIN.gets)
         logs<<"Hot reload: #{reloaded.empty? ? "#{File.basename(fields[0].to_s)} is not running" : reloaded.join(', ')}\n"
       rescue SyntaxError,StandardError => error
         logs<<"Hot reload failed (previous code kept): #{error.class}: #{error.message}\n"
-      end    when 'BREAKPOINTS'
+      end
+    when 'BREAKPOINTS'
       # BREAKPOINTS <path> <line,line,...> per file; an empty line list clears that file.
       lines=(fields[1]||'').split(',').map { |v| Integer(v) }.select(&:positive?)
       if lines.empty? then breakpoints.delete(normal_path.(fields[0])) else breakpoints[normal_path.(fields[0])]=lines end
-      if breakpoints.empty? then tracer.disable if tracer.enabled? else tracer.enable unless tracer.enabled? end
+      if breakpoints.empty?&&!debug_step then tracer.disable if tracer.enabled? else tracer.enable unless tracer.enabled? end
     when 'GAMEPAD'
       input.gamepad_assign(fields)
     when 'NET_STATE'

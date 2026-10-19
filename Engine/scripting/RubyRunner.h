@@ -19,6 +19,9 @@ public:
  void Stop();
  // Editor breakpoints: absolute script path -> 1-based lines (empty set clears); sent with the next tick.
  void SetBreakpoints(const std::map<std::filesystem::path,std::set<int>>& breakpoints);
+ // A breakpoint suspended the script on its line (the tick waits, no timeout); Debug resumes it.
+ bool Suspended()const{return m_Suspended;}
+ void Debug(const std::string& command);
  // Hot reload during Run: re-evaluates a saved script in its running objects (state kept); Engine.rb
  // also re-applies configure_graphics. Sent with the next tick; the result is logged.
  void ReloadScript(const std::filesystem::path& file);
@@ -37,7 +40,7 @@ private:
  void SendEntities(std::ostream&,const AuthoringSession&);
  HANDLE m_Process=nullptr,m_Input=nullptr,m_Output=nullptr,m_Job=nullptr;
  std::string m_StateJson;std::filesystem::path m_StateRoot;std::map<std::string,GameUiNode> m_UiStaging;
- std::string m_Buffer;bool m_Pending=false;
+ std::string m_Buffer;bool m_Pending=false,m_Suspended=false;
  ULONGLONG m_Sent=0;
  double m_Accumulated=0;
  std::array<bool,256> m_Pressed{};float m_MouseX=0,m_MouseY=0,m_Wheel=0;std::string m_Text,m_BreakpointPacket;std::map<std::filesystem::path,std::set<int>> m_Breakpoints;
