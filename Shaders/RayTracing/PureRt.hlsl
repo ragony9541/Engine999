@@ -293,14 +293,17 @@ float3 DiffuseBrdf(float3 n,float3 v,float3 l,float3 color,float metallic){float
 #define RT_LIGHT_SAMPLES 2
 #define RT_LIGHT_CANDIDATES 16
 float LightTarget(LightData l,float3 p){float3 d=l.positionRange.xyz-p;float distance2=dot(d,d),range=l.positionRange.w;if(l.colorIntensity.w<=0||distance2>=range*range)return 0;float fade=saturate(1-pow(sqrt(distance2)/range,4));return dot(l.colorIntensity.rgb,float3(.2126,.7152,.0722))*l.colorIntensity.w*fade*fade/max(distance2,.04);}
-uint LightLoopCount(){return uint(counts.x)<=RT_FULL_LIGHT_LOOP?uint(counts.x):RT_LIGHT_SAMPLES;}
+// Secondary path vertices (bounce >= 1) take one RIS-selected light instead of the full loop: their
+// contribution is already an indirect estimate, so per-light shadow rays there cost far more than they add.
+static bool rtIndirectLights=false;
+uint LightLoopCount(){const uint count=uint(counts.x);if(rtIndirectLights)return min(count,1u);return count<=RT_FULL_LIGHT_LOOP?count:RT_LIGHT_SAMPLES;}
 // Light index for loop iteration k and its estimator weight (exactly 1 in the full loop).
 uint LightLoopIndex(uint k,float3 p,inout uint seed,out float weight){
-    uint count=uint(counts.x);weight=1;if(count<=RT_FULL_LIGHT_LOOP)return k;
+    uint count=uint(counts.x);weight=1;if(count<=(rtIndirectLights?1u:uint(RT_FULL_LIGHT_LOOP)))return k;
     uint selected=0;float selectedTarget=0,sum=0;
     for(uint c=0;c<RT_LIGHT_CANDIDATES;++c){uint i=min(uint(Random(seed)*count),count-1);float target=LightTarget(lights[i],p);sum+=target;if(target>0&&Random(seed)*sum<target){selected=i;selectedTarget=target;}}
     // RIS: (1/M) sum(target/sourcePdf) / target(selected), source pdf 1/count, averaged over the samples.
-    weight=selectedTarget>0?sum*float(count)/(float(RT_LIGHT_CANDIDATES)*selectedTarget*float(RT_LIGHT_SAMPLES)):0;
+    weight=selectedTarget>0?sum*float(count)/(float(RT_LIGHT_CANDIDATES)*selectedTarget*float(LightLoopCount())):0;
     return selected;
 }
 #if E999_NEURAL_SHADER
@@ -433,7 +436,9 @@ float3 VolumeResidual(uint2 pixel,float3 residual){if(nrdOptions.x>.5){if(nrdOpt
 // Firefly control: indirect bounces at exposed luminance 1.5 (caustic-like paths from small bright lights and metals
 // converge far too slowly), primary direct light at 12 (above the Filmic
 // shoulder, so only rare extreme light samples - small bright emitters picked by ReSTIR - are cut).
-float3 ClampIndirect(float3 contribution,uint bounce){return ClampExposed(contribution,bounce==0?12:1.5);}
+// Direct light (bounce 0) stays unclamped: clamping it biases rare bright samples (RIS over many lights
+// lost ~3% energy, RtManyLightsTests). Isolated primary fireflies are removed in post (BasePostHdr).
+float3 ClampIndirect(float3 contribution,uint bounce){return bounce==0?contribution:ClampExposed(contribution,1.5);}
 float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal,out uint firstId,out float firstDistance,out float4 materialNormal,out float3 diffuseGuide,out float3 specularGuide,out float specularDistance,out float3 previousPosition,out float3 diffuseRadiance,out float3 specularRadiance,out float diffuseDistance,out float3 giDiffuseFraction) {
     giDiffuseFraction=-1;diffuseRadiance=0;specularRadiance=0;diffuseDistance=0;float3 primaryDiffuse=0,primarySpecularRadiance=0,primaryEmission=0,primaryDiffuseFraction=0;
     previousPosition=0;materialNormal=0;diffuseGuide=0;specularGuide=0;specularDistance=0;bool primarySpecular=false;
@@ -618,7 +623,7 @@ uint flags=(uint)o.uvMesh.w;
         float emissionWeight=1;/* flag 16384: emissive but not in the light list (particles) */if(!previousDelta&&lightingOptions.x>0&&any(o.emissionGlass.rgb>0)&&(flags&16384)==0)emissionWeight=PowerHeuristic(previousPdf,EmissivePdf(id,(q.CommittedPrimitiveIndex()+q.CommittedGeometryIndex()),previousSurface,p));
         float3 direct,directDiffuse=0,emissiveDiffuse=0,skyDiffuse=0;
         if(bounce==0&&diOptions.x>.5&&character==0){RAB_Surface surface=RAB_EmptySurface();surface.position=p;surface.depth=length(p-eye.xyz);surface.normal=n;surface.roughness=roughness;surface.color=color;surface.metallic=metallic;surface.view=-ray.Direction;surface.objectId=id+1;direct=DirectRtxdi(pixel,surface,previousPosition,directDiffuse);restirPrimaryUsed=true;}
-        else {direct=Direct(p,n,-ray.Direction,color,roughness,metallic,seed,directDiffuse);if(pathOptions.x>.5)direct+=DirectEmissive(p,n,-ray.Direction,color,roughness,metallic,seed,bounce+1<(uint)pathOptions.y,emissiveDiffuse);directDiffuse+=emissiveDiffuse;}
+        else {rtIndirectLights=bounce>0;direct=Direct(p,n,-ray.Direction,color,roughness,metallic,seed,directDiffuse);rtIndirectLights=false;if(pathOptions.x>.5)direct+=DirectEmissive(p,n,-ray.Direction,color,roughness,metallic,seed,bounce+1<(uint)pathOptions.y,emissiveDiffuse);directDiffuse+=emissiveDiffuse;}
         direct+=DirectSky(p,n,-ray.Direction,color,roughness,metallic,seed,bounce+1<(uint)pathOptions.y,skyDiffuse,pathOptions.x>.5);directDiffuse+=skyDiffuse;
         {float3 fireDiffuse;direct+=FluidFireDirect(p,n,-ray.Direction,color,roughness,metallic,seed,fireDiffuse);directDiffuse+=fireDiffuse;}
         bool skinWalk=skinOptions.x>.5&&character==1&&front&&o.materialOptions.x<.5&&pathOptions.x>.5;
