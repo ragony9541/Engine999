@@ -45,11 +45,18 @@ namespace e999
         std::size_t Pending() const;
         // Video-memory pressure: above 85% of the OS budget large textures (>= 1024 texels) arrive
         // without their top mip, above 95% without two (graceful quality loss instead of paging).
+        // Sustained > 95%: the largest resident texture is re-streamed one mip smaller every 30 pumps
+        // (Apply swaps it into materials); below 70% reduced textures return to full size the same way.
+        // Replaced textures stay referenced for 4 more pumps so in-flight frames never read freed memory.
         // Override (tests / settings): ratio >= 0 replaces the measured usage / budget.
         void SetPressureOverride(float ratio) { m_PressureOverride = ratio; }
+        // Resident textures currently held below their full size.
         std::size_t Reduced() const;
+        std::size_t Downgrades() const { return m_Downgrades; }
+        std::size_t Upgrades() const { return m_Upgrades; }
         float Pressure() const { return m_Pressure; }
-        // Fills every empty slot whose request is resident. Returns true when a slot changed.
+        // Points every slot with a resident request at the current resident texture (fills arrivals and
+        // swaps in re-streamed sizes). Returns true when a slot changed.
         bool Apply(Material& material) const;
 
     private:
@@ -57,6 +64,9 @@ namespace e999
         struct Uploading { TextureRequest request; std::shared_ptr<const Texture> texture; std::uint64_t fence; std::uint64_t generation; };
         void Run();
         unsigned Promote();
+        void Adjust();
+        // Queue a decode even when the request is resident (re-stream at another size). Caller holds m_Mutex.
+        bool Requeue(const TextureRequest& request);
         // Declared before m_Upload so the queue (which waits for in-flight copies) dies first.
         std::vector<Uploading> m_Uploading;
         std::unique_ptr<D3D12UploadQueue> m_Upload;
@@ -68,7 +78,11 @@ namespace e999
         std::map<TextureRequest, bool> m_InFlight;
         std::vector<std::thread> m_Workers;
         std::uint64_t m_Generation = 0;
-        unsigned m_Decoding = 0;std::size_t m_Reduced = 0;float m_PressureOverride = -1, m_Pressure = 0;
+        unsigned m_Decoding = 0;float m_PressureOverride = -1, m_Pressure = 0;
+        std::map<TextureRequest, unsigned> m_Drop, m_Dropped;   // requested / applied top-mip drops
+        struct Retired { std::shared_ptr<const Texture> texture; unsigned pumps; };
+        std::vector<Retired> m_Retired;
+        std::uint64_t m_Pumps = 0, m_NextAdjust = 0;std::size_t m_Downgrades = 0, m_Upgrades = 0;
         bool m_Stop = false;
     };
 }

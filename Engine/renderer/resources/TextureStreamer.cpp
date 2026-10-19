@@ -24,8 +24,26 @@ namespace e999
     {
         unsigned arrived=0;std::lock_guard lock(m_Mutex);
         for(size_t i=0;i<m_Uploading.size();){auto& upload=m_Uploading[i];if(!m_Upload->Completed(upload.fence)){++i;continue;}
-            if(upload.generation==m_Generation){m_Resident[upload.request]=upload.texture;++arrived;}m_InFlight.erase(upload.request);m_Uploading.erase(m_Uploading.begin()+i);}
+            if(upload.generation==m_Generation){auto& slot=m_Resident[upload.request];if(slot&&slot!=upload.texture)m_Retired.push_back({slot,4});slot=upload.texture;++arrived;}m_InFlight.erase(upload.request);m_Uploading.erase(m_Uploading.begin()+i);}
         return arrived;
+    }
+    bool TextureStreamer::Requeue(const TextureRequest& request)
+    {
+        if(!m_InFlight.emplace(request,true).second)return false;m_Queue.push_back(request);m_Wake.notify_one();return true;
+    }
+    void TextureStreamer::Adjust()
+    {
+        std::lock_guard lock(m_Mutex);
+        for(size_t i=0;i<m_Retired.size();)if(--m_Retired[i].pumps==0)m_Retired.erase(m_Retired.begin()+i);else ++i;
+        if(++m_Pumps<m_NextAdjust)return;
+        auto area=[](const std::shared_ptr<const Texture>& t){const auto d=t->GetResource()->GetDesc();return std::uint64_t(d.Width)*d.Height;};
+        if(m_Pressure>.95f){
+            const TextureRequest* largest=nullptr;std::uint64_t best=0;
+            for(auto& [request,texture]:m_Resident){if(!texture||m_InFlight.count(request)||m_Drop[request]>=2)continue;const auto d=texture->GetResource()->GetDesc();if(std::min<std::uint64_t>(d.Width,d.Height)<1024)continue;if(area(texture)>best){best=area(texture);largest=&request;}}
+            if(largest){const auto request=*largest;++m_Drop[request];if(Requeue(request)){++m_Downgrades;m_NextAdjust=m_Pumps+30;}}
+        }else if(m_Pressure<.7f){
+            for(auto& [request,drop]:m_Drop)if(drop&&!m_InFlight.count(request)&&m_Resident.count(request)){--drop;if(Requeue(request)){++m_Upgrades;m_NextAdjust=m_Pumps+30;}break;}
+        }
     }
     void TextureStreamer::Run()
     {
@@ -65,12 +83,13 @@ namespace e999
         if(!m_Upload)m_Upload=std::make_unique<D3D12UploadQueue>(device.GetDevice());
         unsigned arrived=Promote();std::vector<Uploading> staged;
         if(m_PressureOverride>=0)m_Pressure=m_PressureOverride;else{const auto memory=device.QueryVideoMemory();m_Pressure=memory.budget?float(double(memory.usage)/double(memory.budget)):0.f;}
-        const unsigned drop=m_Pressure>.95f?2u:m_Pressure>.85f?1u:0u;
+        const unsigned drop=m_Pressure>.95f?2u:m_Pressure>.85f?1u:0u;Adjust();
         while(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<budgetMilliseconds){
             Ready ready;
             {std::lock_guard lock(m_Mutex);if(m_Ready.empty())break;ready=std::move(m_Ready.front());m_Ready.erase(m_Ready.begin());}
             if(!ready.error.empty()){std::lock_guard lock(m_Mutex);m_InFlight.erase(ready.request);throw std::runtime_error("Texture streaming failed for "+ready.request.path.u8string()+": "+ready.error);}
-            if(drop&&Texture::DropTopMips(*ready.data,drop,512)){std::lock_guard lock(m_Mutex);++m_Reduced;}
+            {unsigned wanted=drop;{std::lock_guard lock(m_Mutex);auto found=m_Drop.find(ready.request);if(found!=m_Drop.end())wanted=found->second;}
+             const unsigned applied=wanted?Texture::DropTopMips(*ready.data,wanted,512):0;std::lock_guard lock(m_Mutex);m_Dropped[ready.request]=applied;if(!m_Drop.count(ready.request))m_Drop[ready.request]=applied;}
             staged.push_back({ready.request,Texture::Create(device,context,*ready.data,m_Upload.get()),0,ready.generation});
         }
         if(!staged.empty()){const auto fence=m_Upload->Submit();std::lock_guard lock(m_Mutex);for(auto& upload:staged){upload.fence=fence;m_Uploading.push_back(std::move(upload));}}
@@ -89,16 +108,16 @@ namespace e999
     {
         // In-flight copies still write their destinations; finish them before releasing.
         if(m_Upload)m_Upload->WaitIdle();
-        std::lock_guard lock(m_Mutex);++m_Generation;m_Queue.clear();m_Ready.clear();m_InFlight.clear();m_Resident.clear();m_Uploading.clear();
+        std::lock_guard lock(m_Mutex);++m_Generation;m_Queue.clear();m_Ready.clear();m_InFlight.clear();m_Resident.clear();m_Uploading.clear();m_Drop.clear();m_Dropped.clear();m_Retired.clear();
     }
     std::size_t TextureStreamer::Resident()const{std::lock_guard lock(m_Mutex);return m_Resident.size();}
     std::size_t TextureStreamer::Pending()const{std::lock_guard lock(m_Mutex);return m_InFlight.size();}
-    std::size_t TextureStreamer::Reduced()const{std::lock_guard lock(m_Mutex);return m_Reduced;}
+    std::size_t TextureStreamer::Reduced()const{std::lock_guard lock(m_Mutex);std::size_t n=0;for(auto& [request,dropped]:m_Dropped)n+=dropped>0&&m_Resident.count(request);return n;}
     bool TextureStreamer::Apply(Material& material)const
     {
         bool changed=false;
         for(unsigned slot=0;slot<Material::TextureSlots;++slot){auto& texture=material.TextureSlot(slot);const auto& request=material.textureRequests[slot];
-            if(texture||request.Empty())continue;if(auto resident=Find(request)){texture=resident;changed=true;}}
+            if(request.Empty())continue;if(auto resident=Find(request);resident&&resident!=texture){texture=resident;changed=true;}}
         return changed;
     }
 }

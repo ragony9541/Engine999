@@ -91,7 +91,14 @@ int main(){try{
      const TextureRequest request{folder/"t5.png",TextureColorSpace::SRGB,0};
      for(const float pressure:{.5f,.9f,.99f}){TextureStreamer pressured(1);pressured.SetPressureOverride(pressure);pressured.Request(request);pressured.Flush(device,context);auto texture=pressured.Find(request);Need(bool(texture),"Pressured texture missing");
       const auto width=texture->GetResource()->GetDesc().Width;const UINT64 expected=pressure>.95f?512:pressure>.85f?512:1024;Need(width==expected&&pressured.Reduced()==(pressure>.85f?1u:0u),"Video-memory pressure did not reduce the texture as expected");}
-     std::cout<<"video memory "<<(memory.usage>>20)<<" / "<<(memory.budget>>20)<<" MiB; pressure 0.9 / 0.99 streamed 1024 -> 512\n";}
+     std::cout<<"video memory "<<(memory.usage>>20)<<" / "<<(memory.budget>>20)<<" MiB; pressure 0.9 / 0.99 streamed 1024 -> 512\n";
+     // Sustained pressure re-streams a resident texture one mip smaller; relief brings it back.
+     TextureStreamer adaptive(1);adaptive.SetPressureOverride(.5f);const TextureRequest big{folder/"t6.png",TextureColorSpace::SRGB,0};adaptive.Request(big);adaptive.Flush(device,context);
+     Material material;material.textureRequests[0]=big;Need(adaptive.Apply(material)&&material.albedoTexture->GetResource()->GetDesc().Width==1024,"Adaptive texture did not arrive at full size");
+     auto settle=[&](float pressure){adaptive.SetPressureOverride(pressure);for(int i=0;i<40;++i)adaptive.Pump(device,context,1e9);adaptive.Flush(device,context);for(int i=0;i<8;++i)adaptive.Pump(device,context,1e9);};
+     settle(.99f);Need(adaptive.Downgrades()==1&&adaptive.Reduced()==1&&adaptive.Apply(material)&&material.albedoTexture->GetResource()->GetDesc().Width==512,"Sustained pressure did not downgrade the resident texture");
+     settle(.5f);Need(adaptive.Upgrades()==1&&adaptive.Reduced()==0&&adaptive.Apply(material)&&material.albedoTexture->GetResource()->GetDesc().Width==1024,"Relief did not restore the texture");
+     std::cout<<"resident texture 1024 -> 512 under sustained pressure, back to 1024 after relief\n";}
     context.WaitForGpu();for(UINT64 i=0;i<messages->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T size=0;messages->GetMessage(i,nullptr,&size);std::vector<unsigned char> storage(size);auto* message=reinterpret_cast<D3D12_MESSAGE*>(storage.data());messages->GetMessage(i,message,&size);if(message->Severity<=D3D12_MESSAGE_SEVERITY_ERROR)throw std::runtime_error(message->pDescription);}
     std::cout<<"Texture streaming request/pump budget, model slots, alpha sync path, failure path and clear passed.\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
