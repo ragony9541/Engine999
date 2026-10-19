@@ -19,4 +19,15 @@ bool DecodeOggVorbis(const std::vector<unsigned char>& bytes,int& channels,int& 
  if(frames<=0||!output||channels<=0){std::free(output);return false;}
  samples.assign(output,output+std::size_t(frames)*std::size_t(channels));std::free(output);return true;
 }
+OggVorbisStream::~OggVorbisStream(){if(m_Handle)stb_vorbis_close(static_cast<stb_vorbis*>(m_Handle));}
+bool OggVorbisStream::Open(std::vector<unsigned char> bytes){
+ if(m_Handle){stb_vorbis_close(static_cast<stb_vorbis*>(m_Handle));m_Handle=nullptr;}
+ if(bytes.empty()||bytes.size()>std::size_t(std::numeric_limits<int>::max()))return false;m_Bytes=std::move(bytes);
+ int error=0;auto* vorbis=stb_vorbis_open_memory(m_Bytes.data(),int(m_Bytes.size()),&error,nullptr);if(!vorbis)return false;
+ const auto info=stb_vorbis_get_info(vorbis);channels=info.channels;sampleRate=int(info.sample_rate);frames=stb_vorbis_stream_length_in_samples(vorbis);m_Handle=vorbis;return channels>0;
+}
+int OggVorbisStream::Read(std::int16_t* out,int count){
+ if(!m_Handle||count<=0)return 0;return stb_vorbis_get_samples_short_interleaved(static_cast<stb_vorbis*>(m_Handle),channels,out,count*channels);
+}
+void OggVorbisStream::Rewind(){if(m_Handle)stb_vorbis_seek_start(static_cast<stb_vorbis*>(m_Handle));}
 }

@@ -62,11 +62,39 @@ class StudioAudio
   def validate(volume,pitch,position)
     raise 'Audio volume 0..4, pitch 0.25..4, finite XYZ required' unless [volume,pitch,*position].all? { |v| v.is_a?(Numeric)&&v.finite? }&&volume.between?(0,4)&&pitch.between?(0.25,4)&&position.size==3&&position.all? { |v| v.abs<=1_000_000 }
   end
-  def play(path,volume:1,pitch:1,loop:false,position:nil)
-    xyz=position||[0,0,0];validate(volume,pitch,xyz)
+  # Mix buses: every sound plays on one (default :sfx); audio.volume(:music, 0.5) scales a whole bus.
+  # Reverb applies to :sfx and :voice only.
+  BUSES=%i[sfx music voice ui].freeze
+  def check_path(path)
     raise 'Audio path must be Assets/... .wav/.ogg/.mp3/.m4a/.wma' unless path.is_a?(String)&&path.start_with?('Assets/')&&path.downcase.end_with?('.wav','.ogg','.mp3','.m4a','.wma')&&!path.match?(/[\\\t\r\n:]/)&&!path.split('/').any? { |p| ['.','..',''].include?(p) }
-    raise "Audio handle limit is 64" if @voices.size>=64;@next+=1;@voices[@next]=[volume,pitch,xyz.dup];@commands<<['AUDIO','play',@next,path,volume,pitch,loop ? 1 : 0,position ? 1 : 0,*xyz];@next
   end
+  def check_seconds(value,name);raise "#{name} must be 0..30 seconds" unless value.is_a?(Numeric)&&value.finite?&&value.between?(0,30);end
+  def check_bus(bus);raise "Audio bus must be #{BUSES.map(&:inspect).join(' / ')}" unless BUSES.include?(bus);end
+  # stream: nil = automatic (the :music bus and large files stream from disk), true / false to force.
+  # fade_in: seconds from silence to volume. Decoding happens off the game thread; audio.preload(path)
+  # decodes a clip ahead of time so its first play starts without delay.
+  def play(path,volume:1,pitch:1,loop:false,position:nil,bus: :sfx,stream:nil,fade_in:0)
+    xyz=position||[0,0,0];validate(volume,pitch,xyz);check_path(path);check_seconds(fade_in,'fade_in');check_bus(bus)
+    raise 'Audio stream must be nil, true or false' unless [nil,true,false].include?(stream)
+    raise "Audio handle limit is 256" if @voices.size>=256;@next+=1;@voices[@next]=[volume,pitch,xyz.dup]
+    @commands<<['AUDIO','play',@next,path,volume,pitch,loop ? 1 : 0,position ? 1 : 0,*xyz,bus.to_s,stream.nil? ? 2 : (stream ? 1 : 0),fade_in];@next
+  end
+  # Background music on the :music bus (streamed): crossfades from the current track over fade seconds.
+  def music(path,volume:1,fade:1.0,loop:true)
+    check_seconds(fade,'Music fade');stop(@music,fade:fade) if @music&&@voices.key?(@music)
+    @music=play(path,volume:volume,loop:loop,bus: :music,stream:true,fade_in:fade)
+  end
+  def stop_music(fade:1.0);stop(@music,fade:fade) if @music&&@voices.key?(@music);@music=nil;end
+  # Fade a sound to volume (0..4) over seconds; stop: true ends it when the fade completes.
+  def fade(id,volume,seconds:1.0,stop:false)
+    @voices.fetch(id);raise 'Fade volume must be 0..4' unless volume.is_a?(Numeric)&&volume.finite?&&volume.between?(0,4);check_seconds(seconds,'Fade')
+    @commands<<['AUDIO','fade',id,'-',volume,seconds,stop ? 1 : 0,0,0,0,0]
+  end
+  def volume(bus,value)
+    check_bus(bus);raise 'Bus volume must be 0..4' unless value.is_a?(Numeric)&&value.finite?&&value.between?(0,4)
+    @commands<<['AUDIO','bus',0,bus.to_s,value,1,0,0,0,0,0];value
+  end
+  def preload(path);check_path(path);@commands<<['AUDIO','preload',0,path,1,1,0,0,0,0,0];path;end
   def update(id,volume:nil,pitch:nil,position:nil)
     previous=@voices.fetch(id);values=[volume||previous[0],pitch||previous[1],position||previous[2]];validate(*values);@voices[id]=values
     @commands<<['AUDIO','update',id,'-',values[0],values[1],0,0,*values[2]]
@@ -76,7 +104,11 @@ class StudioAudio
   def seconds(id);@meters.fetch(id,[0,0])[1];end
   def playing?(id);@voices.key?(id);end
   def finished(id);@voices.delete(id);@meters.delete(id);end
-  def stop(id);@voices.delete(id);@commands<<['AUDIO','stop',id,'-',1,1,0,0,0,0,0];end
+  # fade: seconds to fade out before stopping (playing? stays true until it has faded).
+  def stop(id,fade:0)
+    return self.fade(id,0,seconds:fade,stop:true) if fade.is_a?(Numeric)&&fade>0&&@voices.key?(id)
+    @voices.delete(id);@commands<<['AUDIO','stop',id,'-',1,1,0,0,0,0,0]
+  end
   def stop_all;@voices.clear;@commands<<['AUDIO','stop_all',0,'-',1,1,0,0,0,0,0];end
   # Room reverb on every sound: audio.reverb(:hall, mix: 0.35). Presets :off :room :hall :cave
   # :forest :underwater (I3DL2), mix 0..1 (wet level).

@@ -34,26 +34,51 @@ Run 시작 때 default 슬롯을 자동으로 읽는다. 다른 슬롯은 start�
 
 ```ruby
 def start
-  @music = audio.play('Assets/Audio/music.wav', loop: true, volume: 0.3)
+  @music = audio.music('Assets/Audio/music.ogg', volume: 0.3, fade: 1.5) # :music 버스, 스트리밍, 교차 페이드
   @emitter = audio.play('Assets/Audio/motor.wav', loop: true,
                         position: entity.world_position, volume: 0.7)
+  audio.preload('Assets/Audio/hit.wav')   # 첫 재생 지연 없이 미리 디코드
+  audio.volume(:music, 0.6)               # 버스 볼륨 0..4
 end
 
 def update(dt)
   audio.update(@emitter, position: entity.world_position) if entity
 end
+
+def on_boss
+  audio.music('Assets/Audio/boss.ogg', fade: 2.0)  # 이전 곡은 2초에 걸쳐 사라지고 새 곡이 들어옴
+  audio.stop(@emitter, fade: 0.5)                  # 0.5초 페이드 아웃 후 정지
+end
 ```
 
-`audio.play`는 재생 ID를 반환한다. `volume: 0..4`, `pitch: 0.25..4`, `loop: true/false`, 선택적 `position: [x,y,z]`를 받는다. `audio.update(id, volume:, pitch:, position:)`, `audio.stop(id)`, `audio.stop_all`을 지원한다. XAudio2가 최대 64개 음원을 동시에 재생하고 종료 음원을 정리한다. Pause는 재생도 멈춘다. Stop/장면 전환은 해당 실행의 음원을 해제한다.
+`audio.play(path, volume: 0..4, pitch: 0.25..4, loop:, position: [x,y,z], bus: :sfx, stream: nil, fade_in: 0..30)`은 재생 ID를 반환한다. 그 밖에 다음을 지원한다.
+
+| API | 동작 |
+|---|---|
+| `audio.update(id, volume:, pitch:, position:)` | 재생 중 값 변경 |
+| `audio.stop(id, fade: 0)` | 정지. `fade`초에 걸쳐 줄인 뒤 정지(그동안 `playing?`은 true) |
+| `audio.stop_all` | 모두 정지 |
+| `audio.fade(id, volume, seconds: 1, stop: false)` | 목표 볼륨으로 서서히 변경, `stop: true`면 끝에서 정지 |
+| `audio.music(path, volume:, fade: 1, loop: true)` / `audio.stop_music(fade:)` | 배경음. :music 버스·스트리밍, 이전 곡과 교차 페이드 |
+| `audio.volume(bus, 0..4)` | 버스 볼륨. 버스는 `:sfx`(기본) / `:music` / `:voice` / `:ui`. 잔향은 :sfx·:voice에만 |
+| `audio.preload(path)` | 작업 스레드에서 미리 디코드해 캐시 |
+
+**처리 방식(2026-10-20 오디오 라인)**
+
+- **디코드:** 게임 스레드가 아닌 오디오 작업 스레드에서 한다(4 MiB 이하 WAV는 즉시). 같은 파일은 한 번만 디코드해 모든 재생이 공유하고, 캐시는 256 MiB를 넘으면 재생 중이 아닌 오래된 클립부터 비운다.
+- **스트리밍:** `stream: true`, `:music` 버스, 또는 큰 파일(압축 2 MiB 초과·WAV 16 MiB 초과)은 디스크에서 0.25초 버퍼 4개로 흘려보내 메모리가 파일 길이와 무관하다. 반복 재생은 끝에서 이어 붙는다. WAV·OGG·MP3/AAC/WMA 모두 된다.
+- **음원 수:** 핸들은 256개, 실제 동시 재생은 64개다. 넘으면 가장 작게 들리는 소리(배경음 제외)를 멈추고 그 ID를 종료로 알린다. 새 소리가 더 작으면 새 소리를 건너뛴다. 예외는 내지 않는다.
+- **위치 음향:** X3DAudio로 출력 장치의 스피커 배치(스테레오~7.1)에 맞춰 나누고, 1 m 안쪽은 넓게 퍼지며, 음원·청자 속도로 도플러 효과가 난다. 거리 감쇠 곡선은 기존과 같다.
+
+Pause는 재생도 멈춘다. Stop/장면 전환은 해당 실행의 음원을 해제한다.
 
 파일은 프로젝트 Assets 아래에 둔다.
 
-- **`.wav`**: mono/stereo PCM 8/16/24/32 bit 또는 float32, 8~192 kHz, 파일당 64 MiB까지.
-- **`.mp3` / `.m4a`(AAC) / `.wma`**: Windows Media Foundation으로 16-bit PCM으로 디코드한다. 파일 256 MiB, 디코드 결과 512 MiB, mono/stereo까지.
-- **`.ogg`(Vorbis)**: stb_vorbis 1.22로 16-bit PCM으로 디코드한다. 한계는 위와 같고 8..192 kHz다. Opus는 지원하지 않는다.
+- **`.wav`**: mono/stereo PCM 8/16/24/32 bit 또는 float32, 8~192 kHz. 전체 디코드는 파일당 64 MiB까지, 스트리밍은 크기 제한이 없다.
+- **`.mp3` / `.m4a`(AAC) / `.wma`**: Windows Media Foundation으로 16-bit PCM으로 디코드한다. 파일 256 MiB, 전체 디코드 결과 512 MiB(스트리밍은 제한 없음), mono/stereo까지.
+- **`.ogg`(Vorbis)**: stb_vorbis 1.22로 16-bit PCM으로 디코드한다. 파일 256 MiB, 8..192 kHz다. Opus는 지원하지 않는다.
 
-공간 음원은 mono이며 카메라와의 거리 감쇠와 좌우 방향을 반영한다. Assets Import에서 오디오를 고르면 `Assets/Audio`에 복사한다. (2026-10-19) 공간 음원 사이에 물리 충돌체가 있으면 소리가 작아지고 고음이 깎인다(`audio.occlusion = false`로 끔, 청자에서 음원 0.6 m 앞까지 구 스윕, 약 0.15초에 걸쳐 변함). 청자 뒤쪽 소리는 고음이 조금 줄어든다. `audio.reverb(:room / :hall / :cave / :forest / :underwater / :off, mix: 0..1)`은 모든 소리에 XAudio2 I3DL2 잔향을 건다. HRTF(Windows Sonic)는 아직 없다.
-
+공간 음원은 mono다. Assets Import에서 오디오를 고르면 `Assets/Audio`에 복사한다. (2026-10-19) 공간 음원 사이에 물리 충돌체가 있으면 소리가 작아지고 고음이 깎인다(`audio.occlusion = false`로 끔, 청자에서 음원 0.6 m 앞까지 구 스윕, 약 0.15초에 걸쳐 변함). 청자 뒤쪽 소리는 고음이 조금 줄어든다. `audio.reverb(:room / :hall / :cave / :forest / :underwater / :off, mix: 0..1)`은 :sfx·:voice 버스 소리에 XAudio2 I3DL2 잔향을 건다. HRTF(Windows Sonic)는 아직 없다.
 ## 파티클
 
 NVIDIA PhysX 5.9 GPU PBD 파티클이다. 씬의 강체와 충돌하고, 유체는 밀도 제약으로 물처럼 퍼진다. CUDA GPU가 없으면 CPU 탄도 운동으로 대체한다(살아 있는 입자 4096개 이하에서 레이캐스트 충돌).
