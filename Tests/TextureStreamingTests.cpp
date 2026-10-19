@@ -86,6 +86,12 @@ int main(){try{
      for(int i=0;i<2000&&authored.PendingModels();++i){std::this_thread::sleep_for(std::chrono::milliseconds(5));authored.Update(device,context,session,cube,cube);}
      authored.Update(device,context,session,cube,cube);Need(authored.PendingModels()==0&&authored.Get().GetObjects().size()==3,"Asynchronously read model did not join the scene");
      std::cout<<"async model: add frame "<<addMs<<" ms, joined with "<<authored.Get().GetObjects().size()<<" objects\n";}
+    // Video-memory pressure: near the budget a 1024 texture arrives at 512 (one fewer mip), far below it in full.
+    {const auto memory=device.QueryVideoMemory();Need(memory.budget>0&&memory.usage>0&&memory.usage<memory.budget,"Video memory budget query failed");
+     const TextureRequest request{folder/"t5.png",TextureColorSpace::SRGB,0};
+     for(const float pressure:{.5f,.9f,.99f}){TextureStreamer pressured(1);pressured.SetPressureOverride(pressure);pressured.Request(request);pressured.Flush(device,context);auto texture=pressured.Find(request);Need(bool(texture),"Pressured texture missing");
+      const auto width=texture->GetResource()->GetDesc().Width;const UINT64 expected=pressure>.95f?512:pressure>.85f?512:1024;Need(width==expected&&pressured.Reduced()==(pressure>.85f?1u:0u),"Video-memory pressure did not reduce the texture as expected");}
+     std::cout<<"video memory "<<(memory.usage>>20)<<" / "<<(memory.budget>>20)<<" MiB; pressure 0.9 / 0.99 streamed 1024 -> 512\n";}
     context.WaitForGpu();for(UINT64 i=0;i<messages->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T size=0;messages->GetMessage(i,nullptr,&size);std::vector<unsigned char> storage(size);auto* message=reinterpret_cast<D3D12_MESSAGE*>(storage.data());messages->GetMessage(i,message,&size);if(message->Severity<=D3D12_MESSAGE_SEVERITY_ERROR)throw std::runtime_error(message->pDescription);}
     std::cout<<"Texture streaming request/pump budget, model slots, alpha sync path, failure path and clear passed.\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

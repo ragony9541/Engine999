@@ -86,6 +86,7 @@ bool AuthoredScene::ApplyModelReads(const D3D12Device& device,D3D12CommandContex
 }
 TextureStreamer& AuthoredScene::Streamer(){if(!m_Streamer)m_Streamer=std::make_shared<TextureStreamer>();return *m_Streamer;}
 // Fills arrived textures into the live scene, the bindings and the cached models (rebuilds copy them).
+std::size_t AuthoredScene::TexturesReduced()const{return m_Streamer?m_Streamer->Reduced():0;}
 bool AuthoredScene::ApplyStreamed(){bool changed=false;for(size_t i=0;i<m_Scene.GetObjects().size();++i)changed|=m_Streamer->Apply(m_Scene.ObjectAt(i).material);for(auto& binding:m_Bindings)m_Streamer->Apply(binding.material);for(auto& model:m_Models)for(size_t i=0;i<model.second.GetObjects().size();++i)m_Streamer->Apply(model.second.ObjectAt(i).material);return changed;}
 const AuthoredScene::BakedGraph& AuthoredScene::Graph(const D3D12Device& device,D3D12CommandContext& context,const std::filesystem::path& path){
  const auto time=std::filesystem::last_write_time(path);auto& entry=m_Graphs[path];if(entry.textures!=decltype(entry.textures){}&&entry.time==time)return entry;

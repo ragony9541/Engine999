@@ -43,6 +43,12 @@ namespace e999
         void Clear();
         std::size_t Resident() const;
         std::size_t Pending() const;
+        // Video-memory pressure: above 85% of the OS budget large textures (>= 1024 texels) arrive
+        // without their top mip, above 95% without two (graceful quality loss instead of paging).
+        // Override (tests / settings): ratio >= 0 replaces the measured usage / budget.
+        void SetPressureOverride(float ratio) { m_PressureOverride = ratio; }
+        std::size_t Reduced() const;
+        float Pressure() const { return m_Pressure; }
         // Fills every empty slot whose request is resident. Returns true when a slot changed.
         bool Apply(Material& material) const;
 
@@ -62,7 +68,7 @@ namespace e999
         std::map<TextureRequest, bool> m_InFlight;
         std::vector<std::thread> m_Workers;
         std::uint64_t m_Generation = 0;
-        unsigned m_Decoding = 0;
+        unsigned m_Decoding = 0;std::size_t m_Reduced = 0;float m_PressureOverride = -1, m_Pressure = 0;
         bool m_Stop = false;
     };
 }

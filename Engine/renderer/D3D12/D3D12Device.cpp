@@ -11,6 +11,12 @@
 
 namespace e999
 {
+    D3D12Device::VideoMemory D3D12Device::QueryVideoMemory() const
+    {
+        Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter;DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        if(!m_Adapter||FAILED(m_Adapter.As(&adapter))||FAILED(adapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info)))return {};
+        return {info.CurrentUsage,info.Budget};
+    }
     D3D12Device::~D3D12Device(){crash::RegisterDevice(nullptr);if(m_Dlss)m_Dlss->Shutdown();}
     D3D12Device::D3D12Device(bool enableDlss):D3D12Device(enableDlss,false,false){}
 

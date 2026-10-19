@@ -659,9 +659,10 @@ namespace e999
             status.preserveAspect=control.preserveAspect;status.selectedBoundsId=0;status.selectedGizmoAxesValid=false;
             if(host.authoring&&host.authoring->selected){DirectX::XMFLOAT3 center;float radius;if(authoredBuilder.Bounds(host.authoring->selected,center,radius)){status.selectedBoundsId=host.authoring->selected;status.selectedBoundsRevision=host.authoring->revision;status.selectedBoundsCenter={center.x,center.y,center.z};status.selectedGizmoAxesValid=authoredBuilder.GizmoAxes(host.authoring->selected,status.selectedGizmoAxes);}}
             status.cameraPosition={eye.x,eye.y,eye.z};status.cameraForward={facing.x,facing.y,facing.z};auto cameraUp=camera.GetUp();status.cameraUp={cameraUp.x,cameraUp.y,cameraUp.z};status.cameraFov=camera.GetFov();for(int a=0;a<4;++a)for(int b=0;b<4;++b)status.viewProjection[a*4+b]=viewProjection.m[a][b];
+            {const auto memory=device.QueryVideoMemory();status.vramUsageMiB=unsigned(memory.usage>>20);status.vramBudgetMiB=unsigned(memory.budget>>20);status.texturesReduced=authoredBuilder.TexturesReduced();}
             status.rasterResourcesCreated=bool(pipeline);status.rasterBloomEnabled=pipeline&&pipeline->IsBloomEnabled();status.rasterBloomStrength=pipeline?pipeline->GetBloomStrength():0;status.rasterAoEnabled=pipeline&&pipeline->IsSsaoEnabled();status.rasterAutoExposure=pipeline&&pipeline->IsAutoExposureEnabled();
             status.frameMilliseconds=Time::DeltaTime()*1000;
-            status.gpuPassMilliseconds=rtMode?std::array<double,12>{}:pipeline->GetGpuTimes();
+            if(rtMode){status.gpuPassMilliseconds={};const auto& sections=rtRenderer->GetPassMilliseconds();std::copy(sections.begin(),sections.end(),status.gpuPassMilliseconds.begin());}else status.gpuPassMilliseconds=pipeline->GetGpuTimes();
             status.gpuMilliseconds=rtMode?rtRenderer->GetGpuMilliseconds():std::accumulate(status.gpuPassMilliseconds.begin(),status.gpuPassMilliseconds.end(),0.0);
             status.gpuTimingValid=control.gpuProfiling&&status.gpuMilliseconds>0;
             if(host.frameReady)host.frameReady(status);

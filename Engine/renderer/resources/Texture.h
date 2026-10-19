@@ -38,6 +38,9 @@ namespace e999
         // With a copy queue the upload is asynchronous: bind only after its Submit fence completes.
         static std::shared_ptr<TextureData> Decode(const std::filesystem::path& path, TextureColorSpace colorSpace, float alphaCutoff);
         static std::shared_ptr<Texture> Create(const D3D12Device& device, D3D12CommandContext& context, const TextureData& data, D3D12UploadQueue* queue = nullptr);
+        // Removes up to count top mips while the new top stays >= minimum texels (and BC7 4x4 aligned);
+        // textures with an .ntc companion keep their size. Returns how many levels were dropped.
+        static unsigned DropTopMips(TextureData& data, unsigned count, unsigned minimum = 512);
 
     private:
         Texture()=default;

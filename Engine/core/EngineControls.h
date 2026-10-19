@@ -79,6 +79,8 @@ struct EngineStatus {
  double simulationSeconds=0;
  unsigned audioVoices=0,gameUiNodes=0;bool physicsGpu=false;unsigned physicsActors=0;unsigned fluidEmitters=0,fluidBlocks=0,fluidColliders=0;float bakeProgress=-1;bool bakedLightingActive=false;bool rtNeuralShadingActive=false;
  bool rasterBloomEnabled=true,rasterAoEnabled=false,rasterAutoExposure=false;
+ // Dedicated video memory used / OS budget (MiB) and textures streamed with fewer mips under pressure.
+ unsigned vramUsageMiB=0,vramBudgetMiB=0;std::size_t texturesReduced=0;
  float rasterBloomStrength=0;
  unsigned width=0,height=0,renderWidth=0,renderHeight=0;
  double frameMilliseconds=0,gpuMilliseconds=0;std::array<double,12> gpuPassMilliseconds{};bool gpuTimingValid=false;

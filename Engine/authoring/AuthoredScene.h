@@ -17,6 +17,8 @@ public:
  // Alpha-tested albedo is always loaded synchronously (OMM baking reads it).
  void SetTextureStreaming(bool enabled){m_Streaming=enabled;}
  void SetStreamingBudget(double milliseconds){m_StreamBudget=milliseconds;}
+ // Textures that arrived with fewer mips because video memory was near its budget.
+ std::size_t TexturesReduced()const;
  // Waits for every queued texture and applies it (loading screens, tests). True if any arrived.
  bool FlushTextures(const D3D12Device&,D3D12CommandContext&);
  std::size_t PendingTextures()const;

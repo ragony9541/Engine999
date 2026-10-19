@@ -49,6 +49,10 @@ namespace e999
         {
             return m_Device.Get();
         }
+        // Local (dedicated) video memory this process uses and the OS budget for it, in bytes;
+        // {0, 0} when the adapter cannot report it.
+        struct VideoMemory { std::uint64_t usage = 0, budget = 0; };
+        VideoMemory QueryVideoMemory() const;
 
     private:
         std::unique_ptr<D3D12Dlss> m_Dlss;bool m_NeuralPreview=false;std::string m_NeuralMessage;

@@ -144,6 +144,19 @@ namespace e999
         return data;
     }
 
+    unsigned Texture::DropTopMips(TextureData& data,unsigned count,unsigned minimum)
+    {
+        auto companion=data.path;companion+=L".ntc";if(!count||std::filesystem::is_regular_file(companion))return 0;
+        if(data.cooked.GetImageCount()){
+            const auto meta=data.cooked.GetMetadata();unsigned drop=0;
+            while(drop<count&&drop+1<meta.mipLevels){const size_t w=std::max<size_t>(1,meta.width>>(drop+1)),h=std::max<size_t>(1,meta.height>>(drop+1));if(std::min(w,h)<minimum||w%4||h%4)break;++drop;}
+            if(!drop)return 0;DirectX::ScratchImage smaller;
+            if(FAILED(smaller.Initialize2D(meta.format,std::max<size_t>(1,meta.width>>drop),std::max<size_t>(1,meta.height>>drop),1,meta.mipLevels-drop)))return 0;
+            for(size_t mip=0;mip<meta.mipLevels-drop;++mip){const auto* source=data.cooked.GetImage(mip+drop,0,0);const auto* target=smaller.GetImage(mip,0,0);if(!source||!target||source->slicePitch!=target->slicePitch)return 0;std::memcpy(target->pixels,source->pixels,source->slicePitch);}
+            data.cooked=std::move(smaller);return drop;}
+        unsigned drop=0;while(drop<count&&drop+1<data.levels.size()&&std::min(data.levels[drop+1].width,data.levels[drop+1].height)>=minimum)++drop;
+        data.levels.erase(data.levels.begin(),data.levels.begin()+drop);return drop;
+    }
     std::shared_ptr<Texture> Texture::Create(const D3D12Device& device,D3D12CommandContext& context,const TextureData& data,D3D12UploadQueue* queue)
     {
         std::shared_ptr<Texture> texture(new Texture());

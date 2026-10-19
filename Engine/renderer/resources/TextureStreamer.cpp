@@ -64,10 +64,13 @@ namespace e999
         const auto start=std::chrono::steady_clock::now();
         if(!m_Upload)m_Upload=std::make_unique<D3D12UploadQueue>(device.GetDevice());
         unsigned arrived=Promote();std::vector<Uploading> staged;
+        if(m_PressureOverride>=0)m_Pressure=m_PressureOverride;else{const auto memory=device.QueryVideoMemory();m_Pressure=memory.budget?float(double(memory.usage)/double(memory.budget)):0.f;}
+        const unsigned drop=m_Pressure>.95f?2u:m_Pressure>.85f?1u:0u;
         while(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<budgetMilliseconds){
             Ready ready;
             {std::lock_guard lock(m_Mutex);if(m_Ready.empty())break;ready=std::move(m_Ready.front());m_Ready.erase(m_Ready.begin());}
             if(!ready.error.empty()){std::lock_guard lock(m_Mutex);m_InFlight.erase(ready.request);throw std::runtime_error("Texture streaming failed for "+ready.request.path.u8string()+": "+ready.error);}
+            if(drop&&Texture::DropTopMips(*ready.data,drop,512)){std::lock_guard lock(m_Mutex);++m_Reduced;}
             staged.push_back({ready.request,Texture::Create(device,context,*ready.data,m_Upload.get()),0,ready.generation});
         }
         if(!staged.empty()){const auto fence=m_Upload->Submit();std::lock_guard lock(m_Mutex);for(auto& upload:staged){upload.fence=fence;m_Uploading.push_back(std::move(upload));}}
@@ -90,6 +93,7 @@ namespace e999
     }
     std::size_t TextureStreamer::Resident()const{std::lock_guard lock(m_Mutex);return m_Resident.size();}
     std::size_t TextureStreamer::Pending()const{std::lock_guard lock(m_Mutex);return m_InFlight.size();}
+    std::size_t TextureStreamer::Reduced()const{std::lock_guard lock(m_Mutex);return m_Reduced;}
     bool TextureStreamer::Apply(Material& material)const
     {
         bool changed=false;
