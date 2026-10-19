@@ -458,12 +458,13 @@ end
 
 ### Graphics 패널
 
-**View → Graphics** 패널은 Viewport 옆에 붙어 있으며 값을 바꾸면 미리보기와 실행 중인 게임에 **저장 없이 즉시** 적용됩니다.
+**View → Graphics** 패널은 Viewport 옆에 붙어 있고 DLSS 패널과 같은 탭 묶음입니다. 값을 바꾸면 미리보기와 실행 중인 게임에 **저장 없이 즉시** 적용됩니다.
 
 - **Preset / Apply preset**: 선택한 프리셋 줄을 Engine.rb의 `configure_graphics`에 쓰거나 바꿉니다(실행 중이면 바로 다시 읽음).
 - **Preview: Final quality**: 편집 미리보기를 게임과 같은 최종 품질로 그립니다.
 - Raster / Sky 항목: 반사·AO·블룸·안개·빛줄기·로컬 그림자·노출·환경광·태양광·물리 하늘·HDRI.
-- **Save raster / sky settings to Engine.rb**: 지금 값을 `graphics.raster.*` 줄로 저장합니다. 저장하지 않은 값은 프로젝트를 다시 열면 Engine.rb 값으로 돌아갑니다.
+- Ray tracing 항목: GI·반사 횟수(1..8)·ReSTIR DI/GI·SHaRC·Ray Reconstruction·NRD·누적·고급 유리·볼륨·RT 노출(-10..10 EV)·태양/하늘 밝기(0..100). RT 미리보기나 RT Run에서 보입니다(편집 미리보기 렌더러는 DLSS 패널의 Viewport preview). **All RT / DLSS options…**는 나머지 모든 RT 옵션이 있는 DLSS 패널을 엽니다.
+- **Save raster / sky settings to Engine.rb**, **Save RT settings to Engine.rb**: 지금 값을 `graphics.raster.*` / `graphics.rt.*` 줄로 `configure_graphics` 끝에 저장합니다. 저장한 줄은 프리셋보다 우선하므로, 나중에 프리셋만으로 바꾸려면 그 줄을 지우세요. 저장하지 않은 값은 프로젝트를 다시 열면 Engine.rb 값으로 돌아갑니다.
 
 ### 구운 조명(Baked lighting)
 

@@ -10,6 +10,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QSpinBox>
 #include <QSignalBlocker>
 #include <algorithm>
 #include <cmath>
@@ -84,6 +85,29 @@ QDockWidget* CreateGraphicsDock(QWidget* parent,ProjectDocument& project,EngineC
  form->addRow("Probe spacing (m)",spin("graphicsBakeSpacing",.25,16,2,.25,controls.bakeSpacing));
  auto* bake=new QPushButton("Bake lighting",host);bake->setObjectName("graphicsBake");auto* bakeStatus=new QLabel("Not baked",host);bakeStatus->setObjectName("graphicsBakeStatus");bakeStatus->setWordWrap(true);
  form->addRow(bake);form->addRow(bakeStatus);QObject::connect(bake,&QPushButton::clicked,dock,[&controls]{controls.bakeLighting=true;controls.Changed();});
+ // Ray tracing (Ultra): the main real-time lighting / denoising switches. The DLSS dock keeps every RT option.
+ auto* rt=new QLabel("<b>Ray tracing</b> (ultra preset, RT preview / Run)",host);form->addRow(rt);
+ form->addRow("Global illumination",check("graphicsRtGi","Path-traced indirect light",controls.rtGi));
+ auto* bounces=new QSpinBox(host);bounces->setObjectName("graphicsRtBounces");bounces->setRange(1,8);bounces->setValue(int(controls.rtBounces));form->addRow("Bounces",bounces);
+ QObject::connect(bounces,qOverload<int>(&QSpinBox::valueChanged),dock,[&controls](int value){controls.rtBounces=unsigned(value);controls.Changed();});
+ form->addRow("ReSTIR DI",check("graphicsRtReStirDi","Many-light direct sampling",controls.rtReStirDi));
+ form->addRow("ReSTIR GI",check("graphicsRtReStirGi","Indirect light reuse",controls.rtReStirGi));
+ form->addRow("SHaRC",check("graphicsRtSharc","Radiance cache for extra bounces",controls.rtSharc));
+ form->addRow("Ray Reconstruction",check("graphicsRtRr","DLSS RR denoiser (cleanest; RTX GPUs)",controls.rtRayReconstruction));
+ form->addRow("NRD",check("graphicsRtNrd","NRD RELAX denoiser when RR is off",controls.rtNrd));
+ form->addRow("Accumulation",check("graphicsRtAccumulation","Converge a still camera",controls.rtAccumulation));
+ form->addRow("Advanced glass",check("graphicsRtGlass","Refraction / absorption",controls.rtAdvancedGlass));
+ form->addRow("Volumes",check("graphicsRtVolume","Heterogeneous fog volumes",controls.rtAdvancedVolume));
+ form->addRow("RT exposure (EV)",spin("graphicsRtExposure",-10,10,2,.1,controls.rtExposure));form->addRow("Sun / sky brightness",spin("graphicsRtSunIntensity",0,100,2,.1,controls.rtSunIntensity));
+ auto* all=new QPushButton("All RT / DLSS options…",host);all->setObjectName("graphicsRtAll");form->addRow(all);
+ QObject::connect(all,&QPushButton::clicked,dock,[parent]{if(auto* other=parent->findChild<QDockWidget*>("dlssDock")){other->show();other->raise();}});
+ auto* saveRt=new QPushButton("Save RT settings to Engine.rb",host);saveRt->setObjectName("graphicsSaveRt");form->addRow(saveRt);
+ QObject::connect(saveRt,&QPushButton::clicked,dock,[&controls,edit]{
+  auto b=[](bool v){return QString(v?"true":"false");};auto f=[](float v){return QString::number(double(v),'g',6);};
+  const QList<QPair<QString,QString>> values{{"gi",b(controls.rtGi)},{"bounces",QString::number(controls.rtBounces)},{"restir_di",b(controls.rtReStirDi)},{"restir_gi",b(controls.rtReStirGi)},{"sharc",b(controls.rtSharc)},
+   {"ray_reconstruction",b(controls.rtRayReconstruction)},{"nrd",b(controls.rtNrd)},{"accumulation",b(controls.rtAccumulation)},{"advanced_glass",b(controls.rtAdvancedGlass)},{"advanced_volume",b(controls.rtAdvancedVolume)},
+   {"exposure",f(controls.rtExposure)},{"sun_intensity",f(controls.rtSunIntensity)}};
+  edit([values](QString source){return WriteGraphicsLines(source,"rt",values);},"RT settings saved to Engine.rb.");});
  auto* save=new QPushButton("Save raster / sky settings to Engine.rb",host);save->setObjectName("graphicsSave");form->addRow(save);
  QObject::connect(save,&QPushButton::clicked,dock,[&controls,edit]{
   auto b=[](bool v){return QString(v?"true":"false");};auto f=[](float v){return QString::number(double(v),'g',6);};
@@ -99,6 +123,10 @@ void UpdateGraphicsDock(QDockWidget* dock,const EngineStatus& status,const Engin
  auto box=[&](const char* name,bool value){if(auto* widget=dock->findChild<QCheckBox*>(name);widget&&widget->isChecked()!=value){const QSignalBlocker block(widget);widget->setChecked(value);}};
  auto number=[&](const char* name,float value){if(auto* widget=dock->findChild<QDoubleSpinBox*>(name);widget&&!widget->hasFocus()&&std::abs(widget->value()-value)>1e-6){const QSignalBlocker block(widget);widget->setValue(value);}};
  box("graphicsFullPreview",controls.fullPreview);box("graphicsSsr",controls.ssr);box("graphicsGtao",controls.gtao);box("graphicsBloom",controls.bloom);box("graphicsFog",controls.fog);box("graphicsSunScattering",controls.sunScattering);
+ box("graphicsRtGi",controls.rtGi);box("graphicsRtReStirDi",controls.rtReStirDi);box("graphicsRtReStirGi",controls.rtReStirGi);box("graphicsRtSharc",controls.rtSharc);box("graphicsRtRr",controls.rtRayReconstruction);
+ box("graphicsRtNrd",controls.rtNrd);box("graphicsRtAccumulation",controls.rtAccumulation);box("graphicsRtGlass",controls.rtAdvancedGlass);box("graphicsRtVolume",controls.rtAdvancedVolume);
+ number("graphicsRtExposure",controls.rtExposure);number("graphicsRtSunIntensity",controls.rtSunIntensity);
+ if(auto* widget=dock->findChild<QSpinBox*>("graphicsRtBounces");widget&&!widget->hasFocus()&&widget->value()!=int(controls.rtBounces)){const QSignalBlocker block(widget);widget->setValue(int(controls.rtBounces));}
  box("graphicsLocalShadows",controls.localShadows);box("graphicsSky",controls.rtSky);box("graphicsHdri",controls.hdri);box("graphicsBakedLighting",controls.bakedLighting);
  number("graphicsBloomStrength",controls.bloomStrength);number("graphicsFogDensity",controls.fogDensity);number("graphicsExposure",controls.exposure);number("graphicsBakedExposure",controls.bakedExposure);number("graphicsEnvironment",controls.environment);number("graphicsSun",controls.sun);
  number("graphicsTimeOfDay",controls.rtTimeOfDay);number("graphicsClouds",controls.rtClouds);number("graphicsHaze",controls.rtSkyHaze);number("graphicsHdriIntensity",controls.hdriIntensity);number("graphicsHdriRotation",controls.hdriRotation);number("graphicsBakeSpacing",controls.bakeSpacing);
