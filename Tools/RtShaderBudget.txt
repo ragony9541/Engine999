@@ -10,16 +10,16 @@
 # ShadowTransmittance, fire light): main variants +11%; re-based to current + 5% after timing a cold
 # PSO build (see ProjectStatus).
 PureRt.cso 862416
-PureRtBloom.cso 9379
+PureRtBloom.cso 9937
 PureRtDenoise.cso 6422
 PureRtGiSpatial.cso 91653
 PureRtHistorySurface.cso 45197
-PureRtMotionBlur.cso 12226
+PureRtMotionBlur.cso 13322
 PureRtNrcComposite.cso 9472
 PureRtNrcQuery.cso 867578
 PureRtNrcSer.cso 930498
 PureRtNrcUpdate.cso 554232
-PureRtNrdComposite.cso 5755
+PureRtNrdComposite.cso 7700
 PureRtNtc.cso 1481007
 PureRtPtFinal.cso 318512
 PureRtPtInitial.cso 132800
@@ -32,8 +32,8 @@ PureRtSharcQuery.cso 865574
 PureRtSharcResolve.cso 8156
 PureRtSharcSer.cso 926894
 PureRtSharcUpdate.cso 541456
-PureRtTone.cso 10941
-PureRtExposure.cso 9563
+PureRtTone.cso 11504
+PureRtExposure.cso 10118
 RtClusterPack.cso 4329
 RtHairResolve.cso 4587
 RtHistoryProbe.cso 4154
@@ -44,3 +44,5 @@ PureRtLobes.cso 883013
 PureRtNeural.cso 937400
 # 2026-10-19: post-process firefly removal (8-neighbour clamp in BasePostHdr) grew the small Bloom /
 # MotionBlur / Tone / Exposure shaders by a few KB (PSO cost negligible); re-based to current + 5%.
+# Same day: second-rank bright/dark speck clamp in BasePostHdr; re-based again to current + 5%.
+# Same day: NRD composite clamps undenoised residual specks (3x3 second rank); NrdComposite re-based to current + 5%.

@@ -827,11 +827,15 @@ void GiSpatialMain(uint3 dispatch:SV_DispatchThreadID){
     }else RTXDI_StoreGIReservoir(result,buffers,pixel,side);
 }
 float3 RawPostHdr(uint2 pixel){[branch]if(frameJitter.z>.5)return upscaledImage[pixel].rgb;[branch]if(pathOptions.z>.5)return filteredImage[pixel].rgb;return radianceImage[pixel].rgb;}
-// Firefly removal: a pixel far brighter than all 8 neighbours (an isolated sparse light sample)
-// is scaled down to 1.5x their maximum; highlights and thin lines that cover several pixels are untouched.
-float3 BasePostHdr(uint2 pixel){float3 color=RawPostHdr(pixel);const float l=dot(color,float3(.2126,.7152,.0722));if(l<=1e-4)return color;int2 limit=int2(counts.zw)-1;float neighbour=0;
- [unroll]for(int y=-1;y<=1;++y)[unroll]for(int x=-1;x<=1;++x)if(x!=0||y!=0)neighbour=max(neighbour,dot(RawPostHdr(uint2(clamp(int2(pixel)+int2(x,y),0,limit))),float3(.2126,.7152,.0722)));
- const float cap=neighbour*1.5+1e-3;return l>cap?color*(cap/l):color;}
+// Firefly removal: a pixel far brighter than its 8 neighbours (an isolated sparse light sample)
+// is scaled down to 1.5x the second brightest of them. One noisy neighbour no longer shields a speck,
+// while highlights and thin lines always have at least two bright neighbours and are untouched.
+// Dark specks (a lone low fog / sky sample while moving) are lifted the same way to 1/1.5 of the
+// second darkest neighbour; one-pixel dark lines such as tile seams keep two dark neighbours.
+float3 BasePostHdr(uint2 pixel){float3 color=RawPostHdr(pixel);const float l=dot(color,float3(.2126,.7152,.0722));int2 limit=int2(counts.zw)-1;float first=0,second=0,low=1e30,secondLow=1e30;
+ [unroll]for(int y=-1;y<=1;++y)[unroll]for(int x=-1;x<=1;++x)if(x!=0||y!=0){const float n=dot(RawPostHdr(uint2(clamp(int2(pixel)+int2(x,y),0,limit))),float3(.2126,.7152,.0722));second=max(second,min(first,n));first=max(first,n);secondLow=min(secondLow,max(low,n));low=min(low,n);}
+ const float cap=second*1.5+1e-4;if(l>cap)return color*(cap/max(l,1e-8));
+ const float floorValue=secondLow/1.5;if(l<floorValue&&floorValue>1e-4)return l>1e-6?color*(floorValue/l):floorValue.xxx;return color;}
 float3 PostHdr(uint2 pixel){if(motionOptions.x>0)return motionBlurImage[pixel].rgb;return BasePostHdr(pixel);}
 float3 MotionColorAt(float2 pixel){float2 fraction=frac(pixel);int2 p=int2(floor(pixel)),limit=int2(counts.zw)-1;return lerp(lerp(RawPostHdr(clamp(p,0,limit)),RawPostHdr(clamp(p+int2(1,0),0,limit)),fraction.x),lerp(RawPostHdr(clamp(p+int2(0,1),0,limit)),RawPostHdr(clamp(p+1,0,limit)),fraction.x),fraction.y);}
 [numthreads(8,8,1)]void MotionBlurMain(uint3 thread:SV_DispatchThreadID){uint2 pixel=thread.xy;if(any(pixel>=uint2(counts.zw)))return;int2 input=clamp(int2((float2(pixel)+.5)*parameters.xy/counts.zw),0,int2(parameters.xy)-1);float2 velocity=motionImage[input]*counts.zw*motionOptions.x;float magnitude=length(velocity);velocity*=min(1,motionOptions.y/max(magnitude,1e-6));if(magnitude<.5){motionBlurImage[pixel]=float4(BasePostHdr(pixel),1);return;}float centerDepth=depthImage[input];float3 sum=BasePostHdr(pixel);float total=1;uint samples=min(16u,max(4u,uint(ceil(min(magnitude,motionOptions.y)))));for(uint i=0;i<samples;++i){float t=(float(i)+.5)/float(samples)-.5;float2 samplePixel=float2(pixel)+velocity*t;int2 guide=clamp(int2((samplePixel+.5)*parameters.xy/counts.zw),0,int2(parameters.xy)-1);float depth=depthImage[guide];float weight=exp(-abs(depth-centerDepth)*2000)*(.5+.5*(1-abs(t)*2));sum+=MotionColorAt(samplePixel)*weight;total+=weight;}motionBlurImage[pixel]=float4(sum/total,1);}
@@ -899,7 +903,12 @@ void DenoiseMain(uint3 dispatch:SV_DispatchThreadID){
  filteredImage[pixel]=float4(result/max(total,1e-6),1);
 }
 
-[numthreads(8,8,1)]void NrdCompositeMain(uint3 thread:SV_DispatchThreadID){uint2 pixel=thread.xy;if(any(pixel>=uint2(parameters.xy)))return;float4 residual=nrdResidual[pixel];/* Non-opaque pixels (glass, sky) carry their full, progressively averaged colour in the residual. */float3 color=residual.rgb;if(residual.w>.5)color=nrdOutDiffuse[pixel].rgb*rrDiffuseAlbedo[pixel].rgb+nrdOutSpecular[pixel].rgb*rrSpecularAlbedo[pixel].rgb+residual.rgb;/* A still camera averages the composite progressively (the undenoised residual converges too). */if(parameters.w>0)color=lerp(color,filteredImage[pixel].rgb,parameters.w);filteredImage[pixel]=float4(max(color,0),1);}
+[numthreads(8,8,1)]void NrdCompositeMain(uint3 thread:SV_DispatchThreadID){uint2 pixel=thread.xy;if(any(pixel>=uint2(parameters.xy)))return;float4 residual=nrdResidual[pixel];
+/* The residual (fog in-scatter, sky, glass, emission) is not denoised by NRD: clamp a lone sample to 1.15x (opaque) / 1.05x (sky, glass) the second
+   brightest / darkest neighbour of the same kind (opaque vs. not); light strips and edges span several pixels and stay. */
+{int2 limit=int2(parameters.xy)-1;float first=0,second=0,low=1e30,secondLow=1e30;uint same=0;const float l=dot(residual.rgb,float3(.2126,.7152,.0722));
+ [unroll]for(int y=-1;y<=1;++y)[unroll]for(int x=-1;x<=1;++x)if(x!=0||y!=0){const float4 q=nrdResidual[uint2(clamp(int2(pixel)+int2(x,y),0,limit))];if((q.w>.5)!=(residual.w>.5))continue;++same;const float n=dot(q.rgb,float3(.2126,.7152,.0722));second=max(second,min(first,n));first=max(first,n);secondLow=min(secondLow,max(low,n));low=min(low,n);}
+ if(same>=4){/* Sky / glass are smooth: tighter. */const float k=residual.w>.5?1.15:1.05,hi=second*k+1e-5,lo=secondLow/k;if(l>hi)residual.rgb*=hi/l;else if(l<lo)residual.rgb=l>1e-6?residual.rgb*(lo/l):lo.xxx;}}/* Non-opaque pixels (glass, sky) carry their full, progressively averaged colour in the residual. */float3 color=residual.rgb;if(residual.w>.5)color=nrdOutDiffuse[pixel].rgb*rrDiffuseAlbedo[pixel].rgb+nrdOutSpecular[pixel].rgb*rrSpecularAlbedo[pixel].rgb+residual.rgb;/* A still camera averages the composite progressively (the undenoised residual converges too). */if(parameters.w>0)color=lerp(color,filteredImage[pixel].rgb,parameters.w);filteredImage[pixel]=float4(max(color,0),1);}
 
 #ifdef E999_RESTIR_PT_SHADER
 #include "RtxdiPtBridge.hlsli"
