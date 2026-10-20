@@ -92,6 +92,16 @@ cbuffer Lighting : register(b2)
     float4 bakedMaximum; // w: baked lighting enabled
     float4 bakedCells;
 };
+// Non-negative L1 reconstruction (Geomerics): the linear a + b.n rings below zero where normal maps
+// turn away from a strong directional term (black speckles on ceilings and walls); this matches it for
+// weak gradients and stays positive for strong ones.
+float BakedChannel(float4 sh, float3 normal)
+{
+    const float l0 = max(sh.x, 0), length1 = length(sh.yzw) * 0.5;
+    if (l0 <= 1e-8 || length1 <= 1e-8 * l0) return l0;
+    const float ratio = min(length1 / l0, 0.999), q = 0.5 * (1 + dot(sh.yzw * (0.5 / length1), normal)), p = 1 + 2 * ratio, a = (1 - ratio) / (1 + ratio);
+    return l0 * (a + (1 - a) * (p + 1) * pow(saturate(q), p));
+}
 // Baked irradiance / pi inside the probe grid (false outside or when no bake is loaded).
 bool BakedIrradiance(float3 position, float3 normal, out float3 irradiance)
 {
@@ -103,8 +113,7 @@ bool BakedIrradiance(float3 position, float3 normal, out float3 irradiance)
     float3 p = (position - bakedMinimum.xyz) / max(bakedMaximum.xyz - bakedMinimum.xyz, 1e-4) * max(cells - 1, 1e-4);
     if (any(p < -1) || any(p > cells)) return false;
     float3 uvw = (clamp(p, 0, cells - 1) + 0.5) / cells;
-    float4 basis = float4(1, normal);
-    irradiance = max(float3(dot(bakedRed.SampleLevel(environmentSampler, uvw, 0), basis), dot(bakedGreen.SampleLevel(environmentSampler, uvw, 0), basis), dot(bakedBlue.SampleLevel(environmentSampler, uvw, 0), basis)), 0);
+    irradiance = float3(BakedChannel(bakedRed.SampleLevel(environmentSampler, uvw, 0), normal), BakedChannel(bakedGreen.SampleLevel(environmentSampler, uvw, 0), normal), BakedChannel(bakedBlue.SampleLevel(environmentSampler, uvw, 0), normal));
     return true;
 }
 
@@ -920,6 +929,13 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     }
     float3 radiance = environmentMap.SampleLevel(environmentSampler, environmentDirection, roughness * (mipCount - 1)).rgb
         * (cascadeOptions.w > 0.5 ? 1 : cascadeOptions.y);
+    float3 irradiance = irradianceMap.SampleLevel(environmentSampler, n, 0).rgb, bakedLight;
+    float diffuseScale = cascadeOptions.y;
+    const bool baked = BakedIrradiance(input.worldPosition, n, bakedLight);
+    // Baked light also occludes the environment reflection: scale it by baked / environment irradiance
+    // (indoors the sky panorama is mostly hidden; outdoors the ratio stays near 1). The SSR pass must
+    // replace this occluded reflection, not the full panorama, or misses turn black.
+    if (baked) { const float3 lum = float3(0.2126, 0.7152, 0.0722); radiance *= saturate(dot(bakedLight, lum) / max(dot(irradiance, lum) * cascadeOptions.y, 1e-4)); irradiance = bakedLight; diffuseScale = 1; }
     float3 baseRadiance = radiance;
     if (reflectionPass)
     {
@@ -934,13 +950,6 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     }
     float3 indirectSpecular = radiance * (f0 * integratedBrdf.x + integratedBrdf.y);
     float3 environmentFresnel = f0 + (max(float3(1-roughness, 1-roughness, 1-roughness), f0) - f0) * pow(1-ndv, 5);
-    float3 irradiance = irradianceMap.SampleLevel(environmentSampler, n, 0).rgb, bakedLight;
-    float diffuseScale = cascadeOptions.y;
-    const bool baked = BakedIrradiance(input.worldPosition, n, bakedLight);
-    // Baked light also occludes the environment reflection: scale it by baked / environment irradiance
-    // (indoors the sky panorama is mostly hidden; outdoors the ratio stays near 1).
-    float specularOcclusion = 1;
-    if (baked) { const float3 lum = float3(0.2126, 0.7152, 0.0722); specularOcclusion = saturate(dot(bakedLight, lum) / max(dot(irradiance, lum) * cascadeOptions.y, 1e-4)); irradiance = bakedLight; diffuseScale = 1; }
     float3 indirectDiffuse = irradiance
         * color.rgb * (1 - metallic) * (1 - environmentFresnel);
     if (subsurface.a > 0)
@@ -950,7 +959,7 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     if ((flags & 8192u) != 0) ao *= lerp(1, occlusionTexture.Sample(albedoSampler, input.uv).r, mapSettings.x);
     float3 emission = max(emissive.rgb, 0);
     if ((flags & 4096u) != 0) emission *= emissiveTexture.Sample(albedoSampler, input.uv).rgb;
-    float3 ambient = (indirectDiffuse * diffuseScale + indirectSpecular * specularOcclusion) * ao;
+    float3 ambient = (indirectDiffuse * diffuseScale + indirectSpecular) * ao;
     float3 result = ambient + direct + emission;
     if (cascadeOptions.x > 0)
     {

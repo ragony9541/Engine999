@@ -16,7 +16,11 @@
 #include "Engine/renderer/resources/Mesh.h"
 #include <DirectXTex.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdlib>
+#include <functional>
+#include <sstream>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -53,14 +57,27 @@ int wmain(int argc,wchar_t** argv){try{
   std::wcout<<L"loaded "<<std::filesystem::path(argv[i]).filename().wstring()<<L": "<<part.GetObjects().size()<<L" objects, "<<partTriangles<<L" triangles, "<<Ms(start)/1000<<L" s\n";}
  context.WaitForGpu();const double loadSeconds=Ms(loadStart)/1000;
  // Bounds of the whole level (object AABBs in world space).
- XMVECTOR low=XMVectorReplicate(1e30f),high=XMVectorReplicate(-1e30f);
+ // Ground: the lowest of the wide flat objects (under 2 m tall, at least half the widest one), so props
+ // or basements below the street do not put the camera underground and roofs are not taken for floors.
+ XMVECTOR low=XMVectorReplicate(1e30f),high=XMVectorReplicate(-1e30f);std::vector<std::pair<float,float>> flats;
  for(auto& object:level.GetObjects()){if(!object.mesh)continue;const auto matrix=object.transform.GetMatrix();const auto world=XMLoadFloat4x4(&matrix);const auto a=object.mesh->GetMinimum(),b=object.mesh->GetMaximum();
-  for(int c=0;c<8;++c){const auto corner=XMVector3TransformCoord(XMVectorSet(c&1?b.x:a.x,c&2?b.y:a.y,c&4?b.z:a.z,1),world);low=XMVectorMin(low,corner);high=XMVectorMax(high,corner);}}
+  XMVECTOR objectLow=XMVectorReplicate(1e30f),objectHigh=XMVectorReplicate(-1e30f);
+  for(int c=0;c<8;++c){const auto corner=XMVector3TransformCoord(XMVectorSet(c&1?b.x:a.x,c&2?b.y:a.y,c&4?b.z:a.z,1),world);objectLow=XMVectorMin(objectLow,corner);objectHigh=XMVectorMax(objectHigh,corner);}
+  low=XMVectorMin(low,objectLow);high=XMVectorMax(high,objectHigh);XMFLOAT3 l,h;XMStoreFloat3(&l,objectLow);XMStoreFloat3(&h,objectHigh);const float area=(h.x-l.x)*(h.z-l.z);
+  if(h.y-l.y<2)flats.push_back({area,h.y});}
+ float groundArea=0,ground=0;for(auto& [area,y]:flats)groundArea=std::max(groundArea,area);bool hasGround=false;
+ for(auto& [area,y]:flats)if(area>=groundArea*.5f&&(!hasGround||y<ground)){ground=y;hasGround=true;}
  XMFLOAT3 minimum,maximum;XMStoreFloat3(&minimum,low);XMStoreFloat3(&maximum,high);const XMFLOAT3 size{maximum.x-minimum.x,maximum.y-minimum.y,maximum.z-minimum.z};
  std::cout<<"level: "<<level.GetObjects().size()<<" objects, "<<triangles<<" triangles, bounds "<<size.x<<" x "<<size.y<<" x "<<size.z<<" m, load "<<loadSeconds<<" s\n";
- // Camera: walk along the longest horizontal axis at eye height (1.8 m above the lowest point), looking along it.
- const bool alongX=size.x>=size.z;const XMFLOAT3 centre{(minimum.x+maximum.x)/2,minimum.y+std::min(1.8f,size.y*.3f),(minimum.z+maximum.z)/2};
- auto place=[&](Camera& camera,float t){const float s=(t-.5f)*.7f;XMFLOAT3 eye=centre,target=centre;if(alongX){eye.x+=s*size.x;target.x=eye.x+size.x*.25f;}else{eye.z+=s*size.z;target.z=eye.z+size.z*.25f;}target.y=eye.y+.3f;camera.LookAt(eye,target);};
+ // Camera: walk along the longest horizontal axis at eye height (1.8 m above the ground), looking along it.
+ const float floorY=hasGround&&groundArea>size.x*size.z*.05f?ground:minimum.y;
+ const bool alongX=size.x>=size.z;const XMFLOAT3 centre{(minimum.x+maximum.x)/2,floorY+std::min(1.8f,size.y*.3f),(minimum.z+maximum.z)/2};
+ std::function<void(Camera&,float)> place=[&](Camera& camera,float t){const float s=(t-.5f)*.7f;XMFLOAT3 eye=centre,target=centre;if(alongX){eye.x+=s*size.x;target.x=eye.x+size.x*.25f;}else{eye.z+=s*size.z;target.z=eye.z+size.z*.25f;}target.y=eye.y+.3f;camera.LookAt(eye,target);};
+ // E999_BENCH_CAMERA="ex ey ez tx ty tz" replaces the automatic walk: the eye moves 30% of the way towards the target.
+ std::array<float,6> fixedCamera{};bool hasCamera=false;if(const char* text=std::getenv("E999_BENCH_CAMERA")){std::istringstream in(text);for(auto& v:fixedCamera)in>>v;hasCamera=!in.fail();}
+ if(hasCamera)place=[&](Camera& camera,float t){const XMFLOAT3 from{fixedCamera[0],fixedCamera[1],fixedCamera[2]},to{fixedCamera[3],fixedCamera[4],fixedCamera[5]};const float s=t*.3f;
+  camera.LookAt({from.x+(to.x-from.x)*s,from.y+(to.y-from.y)*s,from.z+(to.z-from.z)*s},to);};
+ std::cout<<"bounds min "<<minimum.x<<' '<<minimum.y<<' '<<minimum.z<<" max "<<maximum.x<<' '<<maximum.y<<' '<<maximum.z<<", ground "<<floorY<<(hasCamera?", fixed camera":"")<<"\n";
  D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;desc.Width=Width;desc.Height=Height;desc.DepthOrArraySize=desc.MipLevels=desc.SampleDesc.Count=1;desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET|D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
  ComPtr<ID3D12Resource> target;Check(device.GetDevice()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&target)));
  D3D12_DESCRIPTOR_HEAP_DESC h{};h.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;h.NumDescriptors=1;ComPtr<ID3D12DescriptorHeap> rtvs;Check(device.GetDevice()->CreateDescriptorHeap(&h,IID_PPV_ARGS(&rtvs)));auto rtv=rtvs->GetCPUDescriptorHandleForHeapStart();D3D12_RENDER_TARGET_VIEW_DESC view{};view.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;view.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2D;device.GetDevice()->CreateRenderTargetView(target.Get(),&view,rtv);
@@ -75,9 +92,12 @@ int wmain(int argc,wchar_t** argv){try{
  // Raster High.
  {D3D12Pipeline pipeline(device,Width,Height);pipeline.SetGpuProfiling(true);pipeline.SetTaaEnabled(true);pipeline.SetBloomEnabled(true);pipeline.SetGtaoEnabled(true);pipeline.SetSsaoEnabled(false);pipeline.SetSsaoSamples(32);pipeline.SetSsrEnabled(true);pipeline.SetSsrSteps(72);
   pipeline.SetFogEnabled(true);pipeline.SetFogDensity(.0008f);pipeline.SetFogDistance(6,6);pipeline.SetSceneLighting(.6f,3);pipeline.SetSun(sunDirection,{1,.95f,.88f});pipeline.SetAutoExposureEnabled(true);
+  // E999_BENCH_OFF="fog,ssr,gtao,taa,bloom" turns raster effects off (artifact hunting).
+  if(const char* off=std::getenv("E999_BENCH_OFF")){const std::string o=off;if(o.find("fog")!=o.npos)pipeline.SetFogEnabled(false);if(o.find("ssr")!=o.npos)pipeline.SetSsrEnabled(false);if(o.find("gtao")!=o.npos)pipeline.SetGtaoEnabled(false);
+   if(o.find("taa")!=o.npos)pipeline.SetTaaEnabled(false);if(o.find("bloom")!=o.npos)pipeline.SetBloomEnabled(false);}
   for(int pass=0;pass<2;++pass){
    if(pass==1){if(device.GetRaytracingTier()<D3D12_RAYTRACING_TIER_1_1)break;const auto start=Clock::now();D3D12LightBaker::Settings settings;settings.spacing=std::max(1.f,std::max(size.x,size.z)/24);settings.maxProbes=8192;settings.sky.enabled=true;settings.sky.timeOfDay=15;settings.sky.azimuth=30;
-    D3D12LightBaker baker(device,context,level,settings);while(!baker.Step(context,1000)){}context.WaitForGpu();const auto& r=baker.Result();pipeline.SetBakedLighting(device,&r);
+    D3D12LightBaker baker(device,context,level,settings);while(!baker.Step(context,1000)){}context.WaitForGpu();const auto& r=baker.Result();if(!std::getenv("E999_BENCH_NOAPPLY"))pipeline.SetBakedLighting(device,&r);
     {std::vector<float> l0;for(size_t p=0;p<r.Count();++p)l0.push_back(.2126f*r.red[p].x+.7152f*r.green[p].x+.0722f*r.blue[p].x);std::sort(l0.begin(),l0.end());const float median=l0[l0.size()/2];
      std::cout<<"probe irradiance/pi L0: p10 "<<l0[l0.size()/10]<<" median "<<median<<" p90 "<<l0[l0.size()*9/10]<<", below 2% of median: "<<std::count_if(l0.begin(),l0.end(),[&](float v){return v<median*.02f;})<<" / "<<l0.size()<<'\n';}
      std::cout<<"buried probes repaired: "<<baker.BuriedProbes()<<"\n";std::cout<<"light bake: "<<r.nx<<'x'<<r.ny<<'x'<<r.nz<<" probes (spacing "<<settings.spacing<<" m) in "<<Ms(start)/1000<<" s\n";}
