@@ -31,9 +31,10 @@ int wmain(int argc,wchar_t** argv){try{
  // User data inside the folder is never part of the manifest.
  Write(install/"Projects/MyGame.e999project","user project");
  // Reinstall (newer kit): the old files are replaced, the user's file stays.
- Write(root/"kit/Editor.exe","editor v2");Build(argv[1],files,setup);
+ Write(root/"kit/Editor.exe","editor v2");files.pop_back();Build(argv[1],files,setup);
  Check(Run(setup,L"--silent --no-register --dir \""+install.wstring()+L"\"")==0,"Reinstall failed.");
  Check(Text(install/"Editor.exe")=="editor v2"&&Text(install/"Projects/MyGame.e999project")=="user project","Reinstall lost the update or the user's file.");
+ Check(!std::filesystem::exists(install/L"Docs/설명.md")&&Text(install/"Assets/Studio/Worker.rb")=="worker","Update did not delete a removed file or lost an unchanged one.");
  Check(Run(install/"Uninstall.exe",L"--uninstall --silent --no-register")==0,"Uninstall failed.");
  for(int i=0;i<100&&std::filesystem::exists(install/"Uninstall.exe");++i)Sleep(100);
  Check(!std::filesystem::exists(install/"Editor.exe")&&!std::filesystem::exists(install/"Assets")&&!std::filesystem::exists(install/"Docs")&&!std::filesystem::exists(install/"EngineStudio.install"),"Uninstall left installed files.");

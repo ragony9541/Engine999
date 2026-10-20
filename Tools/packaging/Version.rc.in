@@ -11,6 +11,8 @@ BEGIN
  BEGIN
   BLOCK "040904B0"
   BEGIN
+   VALUE "CompanyName", "Ragony\0"
+   VALUE "LegalCopyright", "Copyright (C) 2026 Ragony\0"
    VALUE "FileDescription", "Engine 999 / Engine Studio\0"
    VALUE "FileVersion", "@PROJECT_VERSION@\0"
    VALUE "ProductName", "Engine 999\0"

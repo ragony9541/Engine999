@@ -1536,6 +1536,7 @@ endif()
 
 target_sources(GameLauncher PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/Version.rc")
 target_sources(GameExporter PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/Version.rc")
+target_sources(EditorSetup PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/Version.rc")
 set_property(SOURCE Editor/qt/QtMain.cpp APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Engine/core/BuildVersion.h")
 
 add_executable(EyeConverter Tools/AnatomicalEye/main.cpp Tools/AnatomicalEye/EyeModel.cpp)
