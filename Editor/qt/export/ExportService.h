@@ -6,6 +6,8 @@ class ExportService {
 public:
  static ExportReport Game(const std::filesystem::path& runtime,const std::filesystem::path& project,const std::filesystem::path& output,const package::Progress& progress={});
  static ExportReport EditorKit(const std::filesystem::path& runtime,const std::filesystem::path& output,const package::Progress& progress={});
+ // Single-file per-user installer: EditorSetup.exe stub + the editor kit package.
+ static ExportReport EditorInstaller(const std::filesystem::path& runtime,const std::filesystem::path& output,const package::Progress& progress={});
  static ExportReport EditorZip(const std::filesystem::path& runtime,const std::filesystem::path& output,const package::Progress& progress={});
 };
 }

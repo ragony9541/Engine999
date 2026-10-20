@@ -749,6 +749,14 @@ EXE 하나로 배포하지만 첫 실행은 `%TEMP%/Engine999/Games/<패키지 �
 
 **Project → Export editor development kit…**로 `EngineStudio.zip`을 만듭니다. 친구는 전체 압축을 풀고 Editor.exe를 실행합니다. Qt/Ruby/엔진/런타임/셰이더/예제/Docs가 포함되며 개발 SDK 설치는 필요하지 않습니다.
 
+같은 창에서 파일 형식을 **Installer (*.exe)**로 고르면 설치 프로그램 하나(`EngineStudioSetup.exe`)를 만듭니다.
+
+- 관리자 권한 없이 사용자별로 설치합니다(기본 `%LOCALAPPDATA%\Programs\Engine Studio`, 설치할 때 "아니요"를 누르면 다른 폴더 선택).
+- 시작 메뉴 바로 가기, `.e999project` 더블클릭으로 에디터 열기, Windows **설치된 앱** 목록의 제거 항목을 등록합니다.
+- 다시 설치하면 이전 설치 파일만 교체하고, 제거는 설치 목록(`EngineStudio.install`)에 있는 파일만 지웁니다. 같은 폴더에 둔 프로젝트·사용자 파일은 남습니다.
+- 명령줄: `EngineStudioSetup.exe --silent --dir <폴더>`(무인 설치), `Uninstall.exe --uninstall --silent`(무인 제거), `--no-register`(바로 가기·레지스트리 생략). 실패 이유는 `%TEMP%\EngineStudioSetup.log`에 남습니다.
+- Steam 배포는 Steamworks 앱 ID와 SDK가 필요해 아직 연결하지 않았습니다.
+
 **현재 게임 프로젝트는 에디터 ZIP에 포함하지 않습니다.** 프로젝트 폴더를 별도로 전달하고 그 안의 `.e999project`를 열도록 안내하세요.
 
 내보내기는 진행률과 취소를 제공합니다. 실패/취소하면 기존 완성 출력과 원본 프로젝트를 보존합니다. Debug 배포는 사용하지 않고 Release 런타임을 선택하세요.

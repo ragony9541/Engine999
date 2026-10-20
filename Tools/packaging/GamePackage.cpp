@@ -35,9 +35,14 @@ std::uint64_t Position(std::istream& s){auto p=s.tellg();Require(p>=0,"Package o
 Digest HashRange(std::istream& s,std::uint64_t start,std::uint64_t length){s.clear();s.seekg(std::streamoff(start));Hash hash;std::vector<char> buffer(Chunk);while(length){auto n=std::size_t(std::min<std::uint64_t>(length,Chunk));Bytes(s,buffer.data(),n);hash.Add(buffer.data(),n);length-=n;}return hash.Finish();}
 std::wstring Key(const std::string& name){auto key=Wide(name);for(auto& c:key)c=wchar_t(towupper(c));return key;}
 void Tick(const Progress& progress,std::size_t done,std::size_t total,const std::string& name){if(progress&&!progress(done,total,name))throw std::runtime_error("Export cancelled.");}
+// Creates every missing folder; each component is checked through its extended-length (\\?\) name, so
+// destinations deeper than MAX_PATH work and no component may be a link or junction.
 void Directory(const std::filesystem::path& directory){
- auto absolute=std::filesystem::absolute(directory).lexically_normal();auto path=absolute.root_path();
- for(auto& part:absolute.relative_path()){path/=part;auto attributes=GetFileAttributesW(path.c_str());if(attributes==INVALID_FILE_ATTRIBUTES){std::filesystem::create_directory(path);attributes=GetFileAttributesW(path.c_str());}Require(attributes!=INVALID_FILE_ATTRIBUTES&&(attributes&FILE_ATTRIBUTE_DIRECTORY)&&!(attributes&FILE_ATTRIBUTE_REPARSE_POINT),"Package destination contains a link or junction.");}
+ auto text=directory.wstring();if(text.rfind(L"\\\\?\\",0)==0)text.erase(0,4);
+ auto absolute=std::filesystem::absolute(std::filesystem::path(text)).lexically_normal();auto path=absolute.root_path();
+ for(auto& part:absolute.relative_path()){if(part.empty())continue;path/=part;const auto extended=L"\\\\?\\"+path.wstring();auto attributes=GetFileAttributesW(extended.c_str());
+  if(attributes==INVALID_FILE_ATTRIBUTES){if(!CreateDirectoryW(extended.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS)throw std::runtime_error("Cannot create folder "+Utf8(path)+".");attributes=GetFileAttributesW(extended.c_str());}
+  Require(attributes!=INVALID_FILE_ATTRIBUTES&&(attributes&FILE_ATTRIBUTE_DIRECTORY)&&!(attributes&FILE_ATTRIBUTE_REPARSE_POINT),"Package destination contains a link or junction.");}
 }
 bool Matches(const std::filesystem::path& file,const Entry& entry){
  auto attributes=GetFileAttributesW(file.c_str());if(attributes==INVALID_FILE_ATTRIBUTES)return false;
@@ -78,13 +83,15 @@ Index Read(const std::filesystem::path& package){
  }
  Require(Position(stream)==limit,"Unexpected archive data.");return index;
 }
-void Extract(const Index& index,const std::filesystem::path& directory,const Progress& progress){
- Directory(directory);Codec codec(false);std::ifstream stream(index.file,std::ios::binary);Require(bool(stream),"Cannot reopen game package.");std::vector<char> raw(Chunk),packed(Chunk+65536);
- for(std::size_t i=0;i<index.entries.size();++i){auto& entry=index.entries[i];Require(SafeName(entry.name),"Unsafe archive path.");Tick(progress,i,index.entries.size(),entry.name);auto destination=directory/std::filesystem::path(Wide(entry.name));Directory(destination.parent_path());if(Matches(destination,entry))continue;wchar_t temporary[MAX_PATH]{};Require(GetTempFileNameW(destination.parent_path().c_str(),L"e99",0,temporary),"Cannot create extracted file (check disk space).");
+// Extended-length (\\?\) form: deep Ruby library paths exceed MAX_PATH below long install / cache folders.
+static std::filesystem::path Extended(const std::filesystem::path& p){auto text=std::filesystem::absolute(p).lexically_normal().make_preferred().wstring();return text.rfind(L"\\\\?\\",0)==0?std::filesystem::path(text):std::filesystem::path(L"\\\\?\\"+text);}
+void Extract(const Index& index,const std::filesystem::path& target,const Progress& progress){
+ const auto directory=Extended(target);Directory(directory);Codec codec(false);std::ifstream stream(index.file,std::ios::binary);Require(bool(stream),"Cannot reopen game package.");std::vector<char> raw(Chunk),packed(Chunk+65536);
+ for(std::size_t i=0;i<index.entries.size();++i){auto& entry=index.entries[i];Require(SafeName(entry.name),"Unsafe archive path.");Tick(progress,i,index.entries.size(),entry.name);auto destination=directory/std::filesystem::path(Wide(entry.name)).make_preferred();Directory(destination.parent_path());if(Matches(destination,entry))continue;const std::wstring temporary=destination.wstring()+L".e99part";
   try {std::ofstream output(temporary,std::ios::binary|std::ios::trunc);Require(bool(output),"Cannot extract game file.");stream.clear();stream.seekg(std::streamoff(entry.offset));Hash hash;auto remaining=entry.size;
    while(remaining){Tick(progress,i,index.entries.size(),entry.name);auto n=Value<std::uint32_t>(stream),p=Value<std::uint32_t>(stream),mode=Value<std::uint32_t>(stream);Require(n&&n<=Chunk&&n<=remaining&&p&&p<=packed.size()&&mode<=1&&(mode||p==n),"Invalid extraction chunk.");Bytes(stream,packed.data(),p);if(mode){SIZE_T result=0;Require(Decompress(codec.decompressor,packed.data(),p,raw.data(),n,&result)&&result==n,"Game decompression failed.");}else std::copy_n(packed.data(),n,raw.data());hash.Add(raw.data(),n);Bytes(output,raw.data(),n);remaining-=n;}
-   Require(hash.Finish()==entry.hash,"Extracted game file checksum failed.");output.close();Require(bool(output),"Extracted file write failed.");Require(MoveFileExW(temporary,destination.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH),"Cannot repair game cache. Close other copies of the game and retry.");
-  }catch(...){DeleteFileW(temporary);throw;}
+   Require(hash.Finish()==entry.hash,"Extracted game file checksum failed.");output.close();Require(bool(output),"Extracted file write failed.");/* Antivirus scanners briefly lock freshly written executables: retry sharing / access errors for ~5 s. */bool moved=false;for(int attempt=0;attempt<50&&!moved;++attempt){moved=MoveFileExW(temporary.c_str(),destination.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;if(!moved){const DWORD error=GetLastError();if(error!=ERROR_ACCESS_DENIED&&error!=ERROR_SHARING_VIOLATION&&error!=ERROR_LOCK_VIOLATION)break;Sleep(100);}}if(!moved)throw std::runtime_error("Cannot write "+entry.name+" (Windows error "+std::to_string(GetLastError())+"). Close other copies of the game and retry.");
+  }catch(...){DeleteFileW(temporary.c_str());throw;}
  }
  Tick(progress,index.entries.size(),index.entries.size(),"Ready");
 }
