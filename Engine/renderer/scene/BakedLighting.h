@@ -22,6 +22,11 @@ struct BakedLighting {
  // Trilinear irradiance / pi for a world position and unit normal (tests / CPU checks).
  DirectX::XMFLOAT3 Evaluate(const DirectX::XMFLOAT3& position,const DirectX::XMFLOAT3& normal)const;
 };
+// Probes inside walls / pillars see only back faces and come out black; trilinear sampling then darkens
+// every surface next to them. A probe below 3% of the brightest of its 26 neighbours is treated as
+// buried and replaced by the average of its valid neighbours (repeated so buried clusters fill from
+// their edges). Genuinely dark areas have dark neighbours and stay unchanged. Returns the count.
+unsigned RepairBuriedProbes(BakedLighting& lighting);
 // Grid that covers bounds with about `spacing` metres between probes (at least 2 and at most
 // MaxProbesPerAxis per axis, at most maxProbes in total).
 BakedLighting BakedLightingGrid(DirectX::XMFLOAT3 minimum,DirectX::XMFLOAT3 maximum,float spacing,unsigned maxProbes=4096);

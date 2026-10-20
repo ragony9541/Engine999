@@ -61,6 +61,7 @@ bool D3D12LightBaker::Step(D3D12CommandContext& context,double budget){
   for(unsigned frame=0;frame<m_Settings.frames;++frame)context.RenderRt(m_Target.Get(),*m_Renderer,m_Scene,camera.GetViewProjection(1),camera.GetPosition(),true); // ReadFace waits once
   ReadFace(context,m_Faces[face]);++m_Next;
   if(face==5){const auto sh=ProjectCubeToSh(m_Faces,m_Settings.faceSize,m_Settings.clip);m_Lighting.red[probe]=sh[0];m_Lighting.green[probe]=sh[1];m_Lighting.blue[probe]=sh[2];}
+  if(Done())m_Buried=RepairBuriedProbes(m_Lighting);
   if(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()>=budget)break;
  }
  return Done();

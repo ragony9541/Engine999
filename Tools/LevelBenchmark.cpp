@@ -1,0 +1,105 @@
+// Large-level benchmark (diagnostic tool, not a CTest): loads one or more E999 models into one scene
+// (e.g. Intel Sponza + curtains + ivy, Amazon Lumberyard Bistro), frames a camera from the scene
+// bounds and measures load time, raster High (GTAO / SSR / TAA / bloom + light bake) and RT Ultra
+// (ReSTIR DI / GI, 3 bounces, physical sky, DLSS Ray Reconstruction when available), still and moving,
+// with GPU section timings and video memory. Writes PNG captures and timings.csv.
+//   LevelBenchmark <output folder> <width> <height> <model.E999> [more models...]
+#include "Engine/assets/ModelLoader.h"
+#include "Engine/renderer/D3D12/D3D12Pipeline.h"
+#include "Engine/renderer/D3D12/D3D12RtRenderer.h"
+#include "Engine/renderer/D3D12/D3D12CommandContext.h"
+#include "Engine/renderer/D3D12/D3D12Dlss.h"
+#include "Engine/renderer/D3D12/D3D12LightBaker.h"
+#include "Engine/renderer/D3D12/D3D12DisplayScaler.h"
+#include "Engine/renderer/scene/Camera.h"
+#include "Engine/world/Scene.h"
+#include "Engine/renderer/resources/Mesh.h"
+#include <DirectXTex.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <numeric>
+#include <stdexcept>
+#include <string>
+using namespace e999;
+using namespace DirectX;
+using Microsoft::WRL::ComPtr;
+using Clock=std::chrono::steady_clock;
+static void Check(HRESULT hr){if(FAILED(hr))throw std::runtime_error("Level benchmark D3D12 operation failed");}
+static double Ms(Clock::time_point start){return std::chrono::duration<double,std::milli>(Clock::now()-start).count();}
+static std::vector<unsigned char> Pixels(const D3D12Device& device,D3D12CommandContext& context,ID3D12Resource* target){
+ context.WaitForGpu();auto desc=target->GetDesc();D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};UINT64 bytes=0;device.GetDevice()->GetCopyableFootprints(&desc,0,1,0,&footprint,nullptr,nullptr,&bytes);
+ D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_READBACK;D3D12_RESOURCE_DESC buffer{};buffer.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;buffer.Width=bytes;buffer.Height=buffer.DepthOrArraySize=buffer.MipLevels=1;buffer.SampleDesc.Count=1;buffer.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+ ComPtr<ID3D12Resource> readback;Check(device.GetDevice()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&buffer,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&readback)));
+ context.ExecuteCompute([&](ID3D12GraphicsCommandList* list){D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;b.Transition={target,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_SOURCE};list->ResourceBarrier(1,&b);
+  D3D12_TEXTURE_COPY_LOCATION from{},to{};from.pResource=target;from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;to.pResource=readback.Get();to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;to.PlacedFootprint=footprint;list->CopyTextureRegion(&to,0,0,0,&from,nullptr);std::swap(b.Transition.StateBefore,b.Transition.StateAfter);list->ResourceBarrier(1,&b);});
+ void* data=nullptr;D3D12_RANGE range{0,SIZE_T(bytes)};Check(readback->Map(0,&range,&data));const size_t row=size_t(desc.Width)*4;std::vector<unsigned char> pixels(row*desc.Height);
+ for(UINT y=0;y<desc.Height;++y)std::memcpy(pixels.data()+y*row,static_cast<unsigned char*>(data)+footprint.Offset+y*footprint.Footprint.RowPitch,row);D3D12_RANGE none{0,0};readback->Unmap(0,&none);return pixels;
+}
+static void Save(const std::filesystem::path& file,const std::vector<unsigned char>& rgba,UINT w,UINT h){DirectX::Image image{w,h,DXGI_FORMAT_R8G8B8A8_UNORM,size_t(w)*4,size_t(w)*4*h,const_cast<uint8_t*>(rgba.data())};
+ Check(DirectX::SaveToWICFile(image,DirectX::WIC_FLAGS_FORCE_SRGB,DirectX::GetWICCodec(DirectX::WIC_CODEC_PNG),file.c_str()));}
+int wmain(int argc,wchar_t** argv){try{
+ std::cout.setf(std::ios::unitbuf);if(argc<5)throw std::runtime_error("LevelBenchmark <output folder> <width> <height> <model.E999> [more models...]");
+ const std::filesystem::path out=argv[1];std::filesystem::create_directories(out);const UINT Width=UINT(std::stoul(argv[2])),Height=UINT(std::stoul(argv[3]));
+ CoInitializeEx(nullptr,COINIT_MULTITHREADED);D3D12Device device(true);D3D12CommandContext context(device);
+ // Load: every model's parts become render objects of one scene.
+ Scene level;std::size_t triangles=0;const auto loadStart=Clock::now();
+ for(int i=4;i<argc;++i){const auto start=Clock::now();Scene part=ModelLoader::Load(device,context,argv[i]);std::size_t partTriangles=0;
+  for(auto& object:part.GetObjects()){partTriangles+=object.mesh?object.mesh->GetIndexCount()/3:0;level.Add(object);}triangles+=partTriangles;
+  std::wcout<<L"loaded "<<std::filesystem::path(argv[i]).filename().wstring()<<L": "<<part.GetObjects().size()<<L" objects, "<<partTriangles<<L" triangles, "<<Ms(start)/1000<<L" s\n";}
+ context.WaitForGpu();const double loadSeconds=Ms(loadStart)/1000;
+ // Bounds of the whole level (object AABBs in world space).
+ XMVECTOR low=XMVectorReplicate(1e30f),high=XMVectorReplicate(-1e30f);
+ for(auto& object:level.GetObjects()){if(!object.mesh)continue;const auto matrix=object.transform.GetMatrix();const auto world=XMLoadFloat4x4(&matrix);const auto a=object.mesh->GetMinimum(),b=object.mesh->GetMaximum();
+  for(int c=0;c<8;++c){const auto corner=XMVector3TransformCoord(XMVectorSet(c&1?b.x:a.x,c&2?b.y:a.y,c&4?b.z:a.z,1),world);low=XMVectorMin(low,corner);high=XMVectorMax(high,corner);}}
+ XMFLOAT3 minimum,maximum;XMStoreFloat3(&minimum,low);XMStoreFloat3(&maximum,high);const XMFLOAT3 size{maximum.x-minimum.x,maximum.y-minimum.y,maximum.z-minimum.z};
+ std::cout<<"level: "<<level.GetObjects().size()<<" objects, "<<triangles<<" triangles, bounds "<<size.x<<" x "<<size.y<<" x "<<size.z<<" m, load "<<loadSeconds<<" s\n";
+ // Camera: walk along the longest horizontal axis at eye height (1.8 m above the lowest point), looking along it.
+ const bool alongX=size.x>=size.z;const XMFLOAT3 centre{(minimum.x+maximum.x)/2,minimum.y+std::min(1.8f,size.y*.3f),(minimum.z+maximum.z)/2};
+ auto place=[&](Camera& camera,float t){const float s=(t-.5f)*.7f;XMFLOAT3 eye=centre,target=centre;if(alongX){eye.x+=s*size.x;target.x=eye.x+size.x*.25f;}else{eye.z+=s*size.z;target.z=eye.z+size.z*.25f;}target.y=eye.y+.3f;camera.LookAt(eye,target);};
+ D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;desc.Width=Width;desc.Height=Height;desc.DepthOrArraySize=desc.MipLevels=desc.SampleDesc.Count=1;desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET|D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+ ComPtr<ID3D12Resource> target;Check(device.GetDevice()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&target)));
+ D3D12_DESCRIPTOR_HEAP_DESC h{};h.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;h.NumDescriptors=1;ComPtr<ID3D12DescriptorHeap> rtvs;Check(device.GetDevice()->CreateDescriptorHeap(&h,IID_PPV_ARGS(&rtvs)));auto rtv=rtvs->GetCPUDescriptorHandleForHeapStart();D3D12_RENDER_TARGET_VIEW_DESC view{};view.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;view.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2D;device.GetDevice()->CreateRenderTargetView(target.Get(),&view,rtv);
+ const float aspect=float(Width)/Height;const float clear[4]={0,0,0,1};const UINT warmup=60,count=240;
+ std::ofstream csv(out/"timings.csv");csv<<"renderer,scenario,frames,frame_mean_ms,frame_slow1pct_ms,gpu_mean_ms,vram_mib,detail\n";
+ auto vram=[&]{return unsigned(device.QueryVideoMemory().usage>>20);};
+ auto report=[&](const char* renderer,const char* scenario,std::vector<double>& frames,std::vector<double>& gpu,const std::string& detail){std::sort(frames.begin(),frames.end());const size_t tail=std::max<size_t>(1,frames.size()/100);
+  const double mean=std::accumulate(frames.begin(),frames.end(),0.0)/frames.size(),slow=std::accumulate(frames.end()-tail,frames.end(),0.0)/tail,gpuMean=std::accumulate(gpu.begin(),gpu.end(),0.0)/gpu.size();
+  csv<<renderer<<','<<scenario<<','<<frames.size()<<','<<mean<<','<<slow<<','<<gpuMean<<','<<vram()<<','<<detail<<'\n';csv.flush();
+  std::cout<<renderer<<' '<<scenario<<": frame "<<mean<<" ms (1% "<<slow<<"), GPU "<<gpuMean<<" ms, VRAM "<<vram()<<" MiB "<<detail<<'\n';};
+ const XMFLOAT3 sunDirection=SunDirection(15,30,40);
+ // Raster High.
+ {D3D12Pipeline pipeline(device,Width,Height);pipeline.SetGpuProfiling(true);pipeline.SetTaaEnabled(true);pipeline.SetBloomEnabled(true);pipeline.SetGtaoEnabled(true);pipeline.SetSsaoEnabled(false);pipeline.SetSsaoSamples(32);pipeline.SetSsrEnabled(true);pipeline.SetSsrSteps(72);
+  pipeline.SetFogEnabled(true);pipeline.SetFogDensity(.0008f);pipeline.SetFogDistance(6,6);pipeline.SetSceneLighting(.6f,3);pipeline.SetSun(sunDirection,{1,.95f,.88f});pipeline.SetAutoExposureEnabled(true);
+  for(int pass=0;pass<2;++pass){
+   if(pass==1){if(device.GetRaytracingTier()<D3D12_RAYTRACING_TIER_1_1)break;const auto start=Clock::now();D3D12LightBaker::Settings settings;settings.spacing=std::max(1.f,std::max(size.x,size.z)/24);settings.maxProbes=8192;settings.sky.enabled=true;settings.sky.timeOfDay=15;settings.sky.azimuth=30;
+    D3D12LightBaker baker(device,context,level,settings);while(!baker.Step(context,1000)){}context.WaitForGpu();const auto& r=baker.Result();pipeline.SetBakedLighting(device,&r);
+    {std::vector<float> l0;for(size_t p=0;p<r.Count();++p)l0.push_back(.2126f*r.red[p].x+.7152f*r.green[p].x+.0722f*r.blue[p].x);std::sort(l0.begin(),l0.end());const float median=l0[l0.size()/2];
+     std::cout<<"probe irradiance/pi L0: p10 "<<l0[l0.size()/10]<<" median "<<median<<" p90 "<<l0[l0.size()*9/10]<<", below 2% of median: "<<std::count_if(l0.begin(),l0.end(),[&](float v){return v<median*.02f;})<<" / "<<l0.size()<<'\n';}
+     std::cout<<"buried probes repaired: "<<baker.BuriedProbes()<<"\n";std::cout<<"light bake: "<<r.nx<<'x'<<r.ny<<'x'<<r.nz<<" probes (spacing "<<settings.spacing<<" m) in "<<Ms(start)/1000<<" s\n";}
+   for(const bool moving:{false,true}){Camera camera;camera.SetFov(60);place(camera,.25f);pipeline.ResetTaaHistory();std::vector<double> frames,gpu;
+    for(UINT f=0;f<warmup+count;++f){if(moving)place(camera,.25f+.5f*float(f)/(warmup+count));pipeline.SetExposureDeltaTime(1.f/60);const auto start=Clock::now();context.RenderScene(target.Get(),rtv,clear,pipeline,level,camera.GetViewProjection(aspect),camera.GetPosition());
+     if(f>=warmup){frames.push_back(Ms(start));const auto& t=pipeline.GetGpuTimes();gpu.push_back(std::accumulate(t.begin(),t.end(),0.0));}}
+    const auto name=std::string(pass?"raster-baked":"raster")+(moving?"-moving":"-still");Save(out/(name+".png"),Pixels(device,context,target.Get()),Width,Height);report(pass?"raster-high-baked":"raster-high",moving?"moving":"still",frames,gpu,"");}
+   // Diagnostic: fixed exposure (the editor default for baked lighting, 1.5 EV) instead of auto exposure.
+   {pipeline.SetExposureEV(1.5f);Camera camera;camera.SetFov(60);place(camera,.25f);pipeline.ResetTaaHistory();for(UINT f=0;f<60;++f)context.RenderScene(target.Get(),rtv,clear,pipeline,level,camera.GetViewProjection(aspect),camera.GetPosition());
+    Save(out/(std::string(pass?"raster-baked":"raster")+"-ev15.png"),Pixels(device,context,target.Get()),Width,Height);pipeline.SetAutoExposureEnabled(true);}}}
+ // RT Ultra.
+ if(device.GetRaytracingTier()>=D3D12_RAYTRACING_TIER_1_1){
+  const auto prepare=Clock::now();D3D12RtRenderer renderer(device);renderer.Resize(Width,Height);renderer.SetPathOptions(true,3,true);renderer.SetReStirEnabled(device,context,true);renderer.SetReStirGiEnabled(context,true);renderer.SetBloom(true,.09f);renderer.SetFog(true,.0008f,6);
+  AtmosphereSettings sky;sky.enabled=true;sky.timeOfDay=15;sky.azimuth=30;renderer.SetAtmosphere(context,sky);renderer.SetAutoExposure(true,1.5f);
+  const bool rr=device.Dlss()&&device.Dlss()->RayReconstructionSupported();if(rr)renderer.SetDlssOptions(device,context,2,0,1,true);else renderer.SetNrdEnabled(context,true);
+  renderer.Prepare(device,context,level);context.WaitForGpu();std::cout<<"RT prepare (BLAS/TLAS, tables): "<<Ms(prepare)/1000<<" s, "<<(rr?"DLSS RR Quality":"NRD")<<'\n';
+  D3D12DisplayScaler display(device);display.Resize(Width,Height,Width,Height);
+  for(const bool moving:{false,true}){Camera camera;camera.SetFov(60);place(camera,.25f);std::vector<double> frames,gpu;std::array<double,D3D12RtRenderer::RtTimingMarks-1> sections{};
+   for(UINT f=0;f<warmup+count;++f){if(moving)place(camera,.25f+.5f*float(f)/(warmup+count));const auto start=Clock::now();if(device.Dlss())device.Dlss()->Begin(f);
+    context.RenderRt(display.Source(),renderer,level,camera.GetViewProjection(aspect),camera.GetPosition(),true,&display,target.Get());if(device.Dlss()){device.Dlss()->Present(false);device.Dlss()->Present(true);}
+    if(f>=warmup){frames.push_back(Ms(start));gpu.push_back(renderer.GetGpuMilliseconds());for(size_t s=0;s<sections.size();++s)sections[s]+=renderer.GetPassMilliseconds()[s];}}
+   std::string detail="trace "+std::to_string(sections[2]/count)+" / dlss "+std::to_string(sections[6]/count)+" / setup "+std::to_string(sections[0]/count)+" ms";
+   Save(out/(std::string("rt-ultra-")+(moving?"moving":"still")+".png"),Pixels(device,context,target.Get()),Width,Height);report("rt-ultra",moving?"moving":"still",frames,gpu,detail);}}
+ std::cout<<"done\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

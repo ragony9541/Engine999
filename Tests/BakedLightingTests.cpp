@@ -39,7 +39,10 @@ int main(){try{
      for(size_t i=0;i<grid.Count();++i){grid.red[i]={float(i),.1f,.2f,.3f};grid.green[i]={1,0,0,0};grid.blue[i]={2,0,0,0};}
      wchar_t temp[MAX_PATH]{};GetTempPathW(MAX_PATH,temp);const auto file=std::filesystem::path(temp)/(L"e999-baked-"+std::to_wstring(GetCurrentProcessId())+L".e999light");grid.Save(file);const auto loaded=BakedLighting::Load(file);std::filesystem::remove(file);
      Need(loaded.nx==6&&loaded.red[7].x==7&&loaded.blue[3].x==2,"Baked lighting file round trip failed");
-     const auto value=loaded.Evaluate(loaded.Probe(1,0,0),{0,1,0});Need(std::abs(value.y-1)<1e-4f&&std::abs(value.z-2)<1e-4f,"CPU evaluation wrong");}
+     const auto value=loaded.Evaluate(loaded.Probe(1,0,0),{0,1,0});Need(std::abs(value.y-1)<1e-4f&&std::abs(value.z-2)<1e-4f,"CPU evaluation wrong");
+     // Buried probes: a black probe inside a lit grid takes its neighbours' light; lit probes stay.
+     auto lit=BakedLightingGrid({0,0,0},{4,4,4},2);for(size_t i=0;i<lit.Count();++i)lit.red[i]=lit.green[i]=lit.blue[i]={1,0,0,0};const size_t centre=1+3*(1+3*1);lit.red[centre]=lit.green[centre]=lit.blue[centre]={0,0,0,0};
+     const unsigned repaired=RepairBuriedProbes(lit);Need(repaired==1&&std::abs(lit.red[centre].x-1)<1e-4f&&lit.red[0].x==1,"Buried probe repair wrong");}
     ComPtr<ID3D12Debug> debug;Check(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)));debug->EnableDebugLayer();
     D3D12Device device;ComPtr<ID3D12InfoQueue> messages;Check(device.GetDevice()->QueryInterface(IID_PPV_ARGS(&messages)));D3D12CommandContext context(device);
     auto cube=std::make_shared<Mesh>(device,context,std::vector<MeshVertex>(CubeMesh::Vertices.begin(),CubeMesh::Vertices.end()),std::vector<std::uint16_t>(CubeMesh::Indices.begin(),CubeMesh::Indices.end()));

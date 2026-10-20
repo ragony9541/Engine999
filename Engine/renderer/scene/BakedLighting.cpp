@@ -67,6 +67,20 @@ DirectX::XMFLOAT3 BakedLighting::Evaluate(const DirectX::XMFLOAT3& p,const Direc
   result.x+=w*eval(red[k]);result.y+=w*eval(green[k]);result.z+=w*eval(blue[k]);}
  return result;
 }
+unsigned RepairBuriedProbes(BakedLighting& l){
+ const size_t count=l.Count();if(count<2)return 0;auto index=[&](int x,int y,int z){return size_t(x)+size_t(l.nx)*(size_t(y)+size_t(l.ny)*size_t(z));};
+ auto luminance=[&](size_t i){return .2126f*l.red[i].x+.7152f*l.green[i].x+.0722f*l.blue[i].x;};
+ std::vector<char> valid(count,1);unsigned buried=0;
+ for(int z=0;z<int(l.nz);++z)for(int y=0;y<int(l.ny);++y)for(int x=0;x<int(l.nx);++x){float brightest=0;
+  for(int dz=-1;dz<=1;++dz)for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx){const int px=x+dx,py=y+dy,pz=z+dz;if((!dx&&!dy&&!dz)||px<0||py<0||pz<0||px>=int(l.nx)||py>=int(l.ny)||pz>=int(l.nz))continue;brightest=std::max(brightest,luminance(index(px,py,pz)));}
+  if(brightest>0&&luminance(index(x,y,z))<brightest*.03f){valid[index(x,y,z)]=0;++buried;}}
+ for(unsigned pass=0;pass<8;++pass){bool changed=false;auto next=valid;
+  for(int z=0;z<int(l.nz);++z)for(int y=0;y<int(l.ny);++y)for(int x=0;x<int(l.nx);++x){const size_t i=index(x,y,z);if(valid[i])continue;DirectX::XMFLOAT4 r{},g{},b{};float weight=0;
+   for(int dz=-1;dz<=1;++dz)for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx){const int px=x+dx,py=y+dy,pz=z+dz;if(px<0||py<0||pz<0||px>=int(l.nx)||py>=int(l.ny)||pz>=int(l.nz))continue;const size_t j=index(px,py,pz);if(!valid[j])continue;
+    const float w=1.f/float(std::abs(dx)+std::abs(dy)+std::abs(dz));auto add=[&](DirectX::XMFLOAT4& to,const DirectX::XMFLOAT4& v){to.x+=v.x*w;to.y+=v.y*w;to.z+=v.z*w;to.w+=v.w*w;};add(r,l.red[j]);add(g,l.green[j]);add(b,l.blue[j]);weight+=w;}
+   if(weight>0){auto scale=[&](DirectX::XMFLOAT4 v){return DirectX::XMFLOAT4{v.x/weight,v.y/weight,v.z/weight,v.w/weight};};l.red[i]=scale(r);l.green[i]=scale(g);l.blue[i]=scale(b);next[i]=1;changed=true;}}
+  valid=std::move(next);if(!changed)break;}
+ return buried;}
 BakedLighting BakedLightingGrid(DirectX::XMFLOAT3 minimum,DirectX::XMFLOAT3 maximum,float spacing,unsigned maxProbes){
  Need(std::isfinite(spacing)&&spacing>0&&maxProbes>=8,"Baked lighting spacing must be positive.");
  BakedLighting grid;grid.minimum=minimum;grid.maximum=maximum;

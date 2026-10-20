@@ -30,6 +30,8 @@ public:
  bool Step(D3D12CommandContext& context,double budgetMilliseconds);
  float Progress()const;bool Done()const{return m_Next>=m_Lighting.Count()*6;}
  const BakedLighting& Result()const{return m_Lighting;}
+ // Probes found inside geometry and filled from their neighbours (RepairBuriedProbes).
+ unsigned BuriedProbes()const{return m_Buried;}
  // Scene bounds used for the probe grid (objects' world AABBs, slightly expanded).
  static void SceneBounds(const Scene& scene,DirectX::XMFLOAT3& minimum,DirectX::XMFLOAT3& maximum);
 private:
@@ -37,5 +39,6 @@ private:
  Microsoft::WRL::ComPtr<ID3D12Resource> m_Target,m_Readback;BakedLighting m_Lighting;size_t m_Next=0;
  std::array<std::vector<DirectX::XMFLOAT3>,6> m_Faces;
  void ReadFace(D3D12CommandContext& context,std::vector<DirectX::XMFLOAT3>& face);
+ unsigned m_Buried=0;
 };
 }

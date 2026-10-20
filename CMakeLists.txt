@@ -1488,6 +1488,11 @@ set_tests_properties(SkyEnvironmentTests PROPERTIES TIMEOUT 600 LABELS gpu RUN_S
 add_executable(NoiseProbe Tests/NoiseProbe.cpp)
 target_link_libraries(NoiseProbe PRIVATE EngineRuntime DirectXTex d3dcompiler)
 add_dependencies(NoiseProbe CubeShader DxrShaders DlssRuntime)
+# Large-level benchmark (Tools/LevelBenchmark.cpp): free test levels converted to E999 (out/testassets).
+add_executable(LevelBenchmark Tools/LevelBenchmark.cpp)
+target_link_libraries(LevelBenchmark PRIVATE EngineRuntime DirectXTex d3dcompiler)
+target_compile_definitions(LevelBenchmark PRIVATE UNICODE _UNICODE)
+add_dependencies(LevelBenchmark CubeShader DxrShaders DlssRuntime)
 add_executable(BakedLightingTests Tests/BakedLightingTests.cpp)
 target_link_libraries(BakedLightingTests PRIVATE EngineRuntime d3dcompiler)
 add_dependencies(BakedLightingTests CubeShader DxrShaders)

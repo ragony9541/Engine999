@@ -33,7 +33,8 @@ namespace e999
             std::ifstream file(path, std::ios::binary | std::ios::ate);
             Require(static_cast<bool>(file), "Cannot open input GLB.");
             const auto size = file.tellg();
-            Require(size >= 20 && size <= 128 * 1024 * 1024, "Input must be a GLB of at most 128 MiB.");
+            // Large levels (Bistro ~1 GB, Sponza ~0.6 GB with 2K textures) are accepted up to the E999 file limit.
+            Require(size >= 20 && size <= 2047ll * 1024 * 1024, "Input must be a GLB of at most 2047 MiB.");
             std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
             file.seekg(0); file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
             Require(static_cast<bool>(file), "Cannot read input GLB.");
@@ -74,6 +75,14 @@ namespace e999
         {
             XMFLOAT3 a; XMStoreFloat3(&a, v); return {a.x, a.y, a.z};
         }
+        // Real levels contain zero-area triangles and zero normals: those take a fallback and are counted.
+        std::size_t repairedVectors = 0;
+        XMVECTOR NormalizeOr(FXMVECTOR v, FXMVECTOR fallback)
+        {
+            const float length = XMVectorGetX(XMVector3LengthSq(v));
+            if (std::isfinite(length) && length > 1e-16f) return XMVector3Normalize(v);
+            ++repairedVectors; return fallback;
+        }
         XMVECTOR Normalize(FXMVECTOR v)
         {
             const float length = XMVectorGetX(XMVector3LengthSq(v));
@@ -89,6 +98,8 @@ namespace e999
             std::map<std::pair<const cgltf_image*, int>, std::string> imagePaths;
             std::map<const cgltf_material*, std::uint32_t> materials;
             std::string textureFolder;
+            // Decoded textures are written here at once (not kept in memory) and moved into place at the end.
+            fs::path spill;
             std::size_t outputBytes = 32, imageBytes = 0;std::map<const cgltf_node*,unsigned> boneIndices;
 
             std::string Texture(const cgltf_texture_view& view, int channel)
@@ -113,7 +124,6 @@ namespace e999
                 const auto* data = cgltf_buffer_view_data(image.buffer_view);
                 auto decoded = DecodeImage(data, image.buffer_view->size);
                 imageBytes += decoded.pixels.size();
-                Require(imageBytes <= 512 * 1024 * 1024, "Decoded texture budget exceeds 512 MiB.");
                 if (channel >= 0)
                     for (std::size_t i = 0; i < decoded.pixels.size(); i += 4)
                     {
@@ -123,7 +133,7 @@ namespace e999
                     }
                 const auto name = "texture_" + std::to_string(images.size()) + ".png";
                 const auto relative = textureFolder + "/" + name;
-                images.push_back({name, std::move(decoded)});
+                SavePng(spill / name, decoded);images.push_back({name, {}});
                 imagePaths.emplace(key, relative);
                 return relative;
             }
@@ -136,12 +146,14 @@ namespace e999
                 if (source)
                 {
                     const auto& s = *source;
-                    Require(s.alpha_mode != cgltf_alpha_mode_blend, "Alpha BLEND materials are not supported; use OPAQUE or MASK.");
-                    Require(!s.has_pbr_specular_glossiness && !s.has_transmission && !s.has_volume
-                        && !s.has_specular && !s.has_iridescence && !s.has_diffuse_transmission
-                        && !s.has_anisotropy && !s.has_dispersion && !s.unlit && s.extensions_count == 0,
-                        "Unsupported material extension. Export a basic metallic-roughness material.");
-                    if (s.has_ior) Require(s.ior.ior == 1.5f, "Custom material IOR is not supported by the opaque renderer.");
+                    // No translucent E999 material: BLEND becomes an alpha test at 0.5 (foliage, decals, cloth edges).
+                    if (s.alpha_mode == cgltf_alpha_mode_blend) result.warnings.push_back("Alpha BLEND materials were converted to MASK (cutoff 0.5).");
+                    // Spec-gloss changes what the base colour means; other optional extensions are layered on top of
+                    // metallic-roughness and are dropped (with a warning) so real levels import.
+                    Require(!s.has_pbr_specular_glossiness, "KHR_materials_pbrSpecularGlossiness is unsupported; export metallic-roughness.");
+                    if (s.has_transmission || s.has_volume || s.has_specular || s.has_iridescence || s.has_diffuse_transmission || s.has_anisotropy || s.has_dispersion || s.unlit || s.extensions_count)
+                        result.warnings.push_back("Material extensions (specular / transmission / volume / iridescence / anisotropy / dispersion / unlit) were ignored; the metallic-roughness base is used.");
+                    if (s.has_ior && s.ior.ior != 1.5f) result.warnings.push_back("Custom material IOR was ignored (opaque materials use 1.5).");
                     // Clear coat / sheen factors (RT). Their textures are not imported yet.
                     if (s.has_clearcoat)
                     {
@@ -172,8 +184,8 @@ namespace e999
                     }
                     m.normalTexture = Texture(s.normal_texture, -1);
                     if (s.normal_texture.texture) m.normalStrength = s.normal_texture.scale;
-                    m.alphaMasked = s.alpha_mode == cgltf_alpha_mode_mask;
-                    m.alphaCutoff = s.alpha_cutoff; m.doubleSided = s.double_sided != 0;
+                    m.alphaMasked = s.alpha_mode == cgltf_alpha_mode_mask || s.alpha_mode == cgltf_alpha_mode_blend;
+                    m.alphaCutoff = s.alpha_mode == cgltf_alpha_mode_blend ? 0.5f : s.alpha_cutoff; m.doubleSided = s.double_sided != 0;
                     if (!m.alphaMasked) m.baseColor[3] = 1;
                 }
                 Require(asset.materials.size() < 65536, "Too many materials.");
@@ -234,7 +246,7 @@ namespace e999
                     for (std::size_t i = 0; i < indexCount; i += 3)
                     {
                         auto a = mesh.vertices[mesh.indices[i]], b = mesh.vertices[mesh.indices[i+1]], c = mesh.vertices[mesh.indices[i+2]];
-                        const auto n = Store(Normalize(XMVector3Cross(Vec(b.position) - Vec(a.position), Vec(c.position) - Vec(a.position))));
+                        const auto n = Store(NormalizeOr(XMVector3Cross(Vec(b.position) - Vec(a.position), Vec(c.position) - Vec(a.position)), XMVectorSet(0,1,0,0)));
                         a.normal = b.normal = c.normal = n;
                         flat.push_back(a); flat.push_back(b); flat.push_back(c);
                     }
@@ -252,13 +264,14 @@ namespace e999
                 for (auto& v : mesh.vertices)
                 {
                     v.position = Store(XMVector3TransformCoord(Vec(v.position), transform));
-                    const auto normal = Normalize(XMVector3TransformNormal(Vec(v.normal), normalMatrix));
+                    const auto normal = NormalizeOr(XMVector3TransformNormal(Vec(v.normal), normalMatrix), XMVectorSet(0,1,0,0));
                     v.normal = Store(normal);
                     XMVECTOR tangent;
                     if (uvTangents && v.tangent[3] != 0)
                     {
                         tangent = XMVector3TransformNormal(XMVectorSet(v.tangent[0],v.tangent[1],v.tangent[2],0), transform);
-                        tangent = Normalize(tangent - normal * XMVector3Dot(tangent, normal));
+                        const auto axis = std::abs(XMVectorGetY(normal)) < .99f ? XMVectorSet(0,1,0,0) : XMVectorSet(1,0,0,0);
+                        tangent = NormalizeOr(tangent - normal * XMVector3Dot(tangent, normal), XMVector3Normalize(XMVector3Cross(axis, normal)));
                         v.tangent[3] *= determinant < 0 ? -1.0f : 1.0f;
                     }
                     else
@@ -316,7 +329,7 @@ namespace e999
                     for (const auto& image : importer.images)
                     {
                         const auto target = stagedTextures / image.name;
-                        stagedFiles.push_back(target); SavePng(target, image.image);
+                        stagedFiles.push_back(target); fs::rename(importer.spill / image.name, target);
                     }
                     e999::RenameWithRetry(stagedTextures, textures); movedTextures = true;
                 }
@@ -336,7 +349,7 @@ namespace e999
     }
     ConversionResult ConvertGlb(const std::filesystem::path& input, const std::filesystem::path& outputPath)
     {
-        auto bytes = Read(input);
+        repairedVectors = 0;auto bytes = Read(input);
         Require(U32(bytes.data()) == 0x46546c67 && U32(bytes.data()+4) == 2 && U32(bytes.data()+8) == bytes.size(), "Invalid GLB 2.0 header/length.");
         const auto output = fs::absolute(outputPath).lexically_normal();
         auto extension = output.extension().wstring();
@@ -359,10 +372,17 @@ namespace e999
             Require(!data->buffer_views[i].has_meshopt_compression, "Meshopt compression is unsupported.");
         Require(cgltf_validate(data.get()) == cgltf_result_success, "GLB structure/accessor validation failed.");
         Importer importer;
+        // Levels exported with node animation (no skin, no morphs) and more than 128 nodes import as
+        // static geometry: their animation is dropped with a warning.
+        bool morphs=false;for(cgltf_size i=0;i<data->meshes_count;++i)for(cgltf_size j=0;j<data->meshes[i].primitives_count;++j)morphs=morphs||data->meshes[i].primitives[j].targets_count>0;
+        const bool staticLevel=!data->skins_count&&!morphs&&data->animations_count&&data->nodes_count>128;struct RestoreAnimations{cgltf_data* data;cgltf_size count;~RestoreAnimations(){data->animations_count=count;}} restore{data.get(),data->animations_count};/* cgltf_free needs the real count */
+        if(staticLevel){importer.result.warnings.push_back("Node animation ignored: imported as static level geometry.");data->animations_count=0;}
         bool animated=data->skins_count||data->animations_count;for(cgltf_size i=0;i<data->meshes_count;++i)for(cgltf_size j=0;j<data->meshes[i].primitives_count;++j)animated=animated||data->meshes[i].primitives[j].targets_count>0;if(animated){Require(data->nodes_count<=128,"Skeleton asset supports at most 128 nodes including helpers.");std::set<const cgltf_node*> visiting;std::function<void(const cgltf_node*)> bone=[&](const cgltf_node* node){if(importer.boneIndices.count(node))return;Require(visiting.insert(node).second,"Cyclic rig hierarchy.");if(node->parent)bone(node->parent);AssetBone b;b.name=node->name?node->name:"Bone";b.parent=node->parent?int(importer.boneIndices.at(node->parent)):-1;float values[16];cgltf_node_transform_local(node,values);XMFLOAT4X4 source;std::memcpy(&source,values,64);auto h=XMMatrixScaling(1,1,-1);XMVECTOR scale,rotation,position;Require(XMMatrixDecompose(&scale,&rotation,&position,h*XMLoadFloat4x4(&source)*h),"Bone matrix cannot be decomposed.");b.position=Store(position);b.scale=Store(scale);XMFLOAT4 q;XMStoreFloat4(&q,rotation);b.rotation={q.x,q.y,q.z,q.w};float worldValues[16];cgltf_node_transform_world(node,worldValues);XMFLOAT4X4 world,identity;std::memcpy(&world,worldValues,64);XMStoreFloat4x4(&identity,XMMatrixInverse(nullptr,h*XMLoadFloat4x4(&world)*h));std::memcpy(b.inverseBind.data(),&identity,64);importer.boneIndices[node]=unsigned(importer.asset.bones.size());importer.asset.bones.push_back(b);visiting.erase(node);};for(cgltf_size i=0;i<data->nodes_count;++i)bone(&data->nodes[i]);if(data->skins_count){auto& skin=data->skins[0];for(cgltf_size j=0;j<skin.joints_count;++j){float values[16];if(skin.inverse_bind_matrices){Require(cgltf_accessor_read_float(skin.inverse_bind_matrices,j,values,16),"Cannot read inverse bind matrix.");}else {XMFLOAT4X4 identity;XMStoreFloat4x4(&identity,XMMatrixIdentity());std::memcpy(values,&identity,64);}XMFLOAT4X4 source,target;std::memcpy(&source,values,64);auto h=XMMatrixScaling(1,1,-1);XMStoreFloat4x4(&target,h*XMLoadFloat4x4(&source)*h);std::memcpy(importer.asset.bones[importer.boneIndices.at(skin.joints[j])].inverseBind.data(),&target,64);}}
         for(cgltf_size i=0;i<data->animations_count;++i){const auto& source=data->animations[i];AssetClip clip;clip.name=source.name?source.name:"Clip_"+std::to_string(i);for(cgltf_size j=0;j<source.channels_count;++j){const auto& channel=source.channels[j];const auto& sampler=*channel.sampler;Require(sampler.interpolation!=cgltf_interpolation_type_cubic_spline,"Export LINEAR or STEP animation (bake cubic curves).");AssetTrack track;track.bone=importer.boneIndices.at(channel.target_node);track.channel=channel.target_path==cgltf_animation_path_type_translation?0:channel.target_path==cgltf_animation_path_type_rotation?1:channel.target_path==cgltf_animation_path_type_scale?2:3;track.step=sampler.interpolation==cgltf_interpolation_type_step;Require(track.channel!=3||(channel.target_node->mesh&&channel.target_node->mesh->primitives_count),"Morph animation requires a mesh node.");unsigned components=track.channel==3?unsigned(channel.target_node->mesh->primitives[0].targets_count):1;Require(components>0&&components<=MaxMorphTargets&&sampler.input->count*components==sampler.output->count&&sampler.input->count<=10000,"Invalid animation sampler.");for(cgltf_size k=0;k<sampler.input->count;++k){AssetKey key;Require(cgltf_accessor_read_float(sampler.input,k,&key.time,1),"Cannot decode key time.");if(track.channel==3){for(unsigned m=0;m<components;++m)Require(cgltf_accessor_read_float(sampler.output,k*components+m,&key.value[m],1),"Cannot decode morph weight.");}else Require(cgltf_accessor_read_float(sampler.output,k,key.value.data(),track.channel==1?4:3),"Cannot decode animation key.");if(track.channel==0)key.value[2]*=-1;else if(track.channel==1){key.value[0]*=-1;key.value[1]*=-1;}clip.duration=std::max(clip.duration,key.time);track.keys.push_back(key);}clip.tracks.push_back(std::move(track));}clip.duration=std::max(clip.duration,1.f/60);importer.asset.clips.push_back(std::move(clip));}}
         else Require(data->animations_count==0,"Animation-only GLB requires an embedded skin/model.");
         importer.textureFolder = output.stem().u8string() + "_textures";
+        {std::random_device random;fs::create_directories(output.parent_path());for(int i=0;i<32&&importer.spill.empty();++i){auto candidate=output.parent_path()/(".e999-spill-"+std::to_string(random()));if(fs::create_directory(candidate))importer.spill=candidate;}Require(!importer.spill.empty(),"Cannot create texture spill folder.");}
+        struct Spill{fs::path path;~Spill(){std::error_code ignored;fs::remove_all(path,ignored);}} spill{importer.spill};
         std::set<const cgltf_node*> seen;
         std::function<void(const cgltf_node*, const XMMATRIX&, unsigned)> visit;
         visit = [&](const cgltf_node* node, const XMMATRIX& parent, unsigned depth)
@@ -394,6 +414,7 @@ namespace e999
         importer.result.materials = importer.asset.materials.size();
         importer.result.objects = importer.asset.objects.size();
         auto& warnings = importer.result.warnings;
+        if (repairedVectors) warnings.push_back(std::to_string(repairedVectors) + " degenerate normals / tangents were replaced.");
         std::sort(warnings.begin(), warnings.end()); warnings.erase(std::unique(warnings.begin(), warnings.end()), warnings.end());
         return importer.result;
     }
