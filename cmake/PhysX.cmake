@@ -77,6 +77,27 @@ foreach(target PhysXGpu)
  set_property(TARGET ${target} PROPERTY CUDA_RUNTIME_LIBRARY None)
  target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/WX->)
 endforeach()
+# Game GPU code set: the SDK's "reduced" list still builds SASS + PTX for seven architectures
+# (75, 80, 86, 89, 90, 100, 120; ~290 MB). Ship machine code for the consumer generations
+# (Turing 75, Ampere 86, Ada 89, Blackwell 120) and one PTX (compute_75 from
+# CMAKE_CUDA_ARCHITECTURES) that the driver JIT-compiles once for any other GPU >= 7.5 (A100, H100,
+# future parts), so every PhysX-capable GPU still runs. Only nvcc code-generation options change.
+set(E999_PHYSX_GPU_CODE "--generate-code=arch=compute_86,code=sm_86;--generate-code=arch=compute_89,code=sm_89;--generate-code=arch=compute_120,code=sm_120")
+foreach(target PhysXCommonGpu PhysXSolverGpu PhysXBroadphaseGpu PhysXSimulationControllerGpu PhysXNarrowphaseGpu PhysXArticulationGpu)
+ if(TARGET ${target})
+  get_target_property(options ${target} COMPILE_OPTIONS)
+  set(kept "")
+  foreach(option IN LISTS options)
+   # The SDK list ends with ';', so its generator expression leaves a lone ">" item.
+   if(option MATCHES "generate-code" OR option STREQUAL ">")
+    continue()
+   endif()
+   list(APPEND kept "${option}")
+  endforeach()
+  list(APPEND kept "$<$<COMPILE_LANGUAGE:CUDA>:${E999_PHYSX_GPU_CODE}>")
+  set_property(TARGET ${target} PROPERTY COMPILE_OPTIONS "${kept}")
+ endif()
+endforeach()
 # PhysX declares /WX for its tested toolchains. Our newer MSVC may add warnings.
 foreach(target PhysX PhysXCommon PhysXFoundation PhysXExtensions PhysXCooking PhysXPvdSDK)
  if(TARGET ${target})
