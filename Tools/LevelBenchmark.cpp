@@ -25,6 +25,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
@@ -96,20 +97,24 @@ int wmain(int argc,wchar_t** argv){try{
   if(const char* off=std::getenv("E999_BENCH_OFF")){const std::string o=off;if(o.find("fog")!=o.npos)pipeline.SetFogEnabled(false);if(o.find("ssr")!=o.npos)pipeline.SetSsrEnabled(false);if(o.find("gtao")!=o.npos)pipeline.SetGtaoEnabled(false);
    if(o.find("taa")!=o.npos)pipeline.SetTaaEnabled(false);if(o.find("bloom")!=o.npos)pipeline.SetBloomEnabled(false);}
   for(int pass=0;pass<2;++pass){
-   if(pass==1){if(device.GetRaytracingTier()<D3D12_RAYTRACING_TIER_1_1)break;const auto start=Clock::now();D3D12LightBaker::Settings settings;settings.spacing=std::max(1.f,std::max(size.x,size.z)/24);settings.maxProbes=8192;settings.sky.enabled=true;settings.sky.timeOfDay=15;settings.sky.azimuth=30;
+   // E999_BENCH_QUICK=1: raster without bake or RT (optimisation loops).
+   if(pass==1){if(device.GetRaytracingTier()<D3D12_RAYTRACING_TIER_1_1||std::getenv("E999_BENCH_QUICK"))break;const auto start=Clock::now();D3D12LightBaker::Settings settings;settings.spacing=std::max(1.f,std::max(size.x,size.z)/24);settings.maxProbes=8192;settings.sky.enabled=true;settings.sky.timeOfDay=15;settings.sky.azimuth=30;
     D3D12LightBaker baker(device,context,level,settings);while(!baker.Step(context,1000)){}context.WaitForGpu();const auto& r=baker.Result();if(!std::getenv("E999_BENCH_NOAPPLY"))pipeline.SetBakedLighting(device,&r);
     {std::vector<float> l0;for(size_t p=0;p<r.Count();++p)l0.push_back(.2126f*r.red[p].x+.7152f*r.green[p].x+.0722f*r.blue[p].x);std::sort(l0.begin(),l0.end());const float median=l0[l0.size()/2];
      std::cout<<"probe irradiance/pi L0: p10 "<<l0[l0.size()/10]<<" median "<<median<<" p90 "<<l0[l0.size()*9/10]<<", below 2% of median: "<<std::count_if(l0.begin(),l0.end(),[&](float v){return v<median*.02f;})<<" / "<<l0.size()<<'\n';}
      std::cout<<"buried probes repaired: "<<baker.BuriedProbes()<<"\n";std::cout<<"light bake: "<<r.nx<<'x'<<r.ny<<'x'<<r.nz<<" probes (spacing "<<settings.spacing<<" m) in "<<Ms(start)/1000<<" s\n";}
    for(const bool moving:{false,true}){Camera camera;camera.SetFov(60);place(camera,.25f);pipeline.ResetTaaHistory();std::vector<double> frames,gpu;
+    std::array<double,12> passes{};
     for(UINT f=0;f<warmup+count;++f){if(moving)place(camera,.25f+.5f*float(f)/(warmup+count));pipeline.SetExposureDeltaTime(1.f/60);const auto start=Clock::now();context.RenderScene(target.Get(),rtv,clear,pipeline,level,camera.GetViewProjection(aspect),camera.GetPosition());
-     if(f>=warmup){frames.push_back(Ms(start));const auto& t=pipeline.GetGpuTimes();gpu.push_back(std::accumulate(t.begin(),t.end(),0.0));}}
-    const auto name=std::string(pass?"raster-baked":"raster")+(moving?"-moving":"-still");Save(out/(name+".png"),Pixels(device,context,target.Get()),Width,Height);report(pass?"raster-high-baked":"raster-high",moving?"moving":"still",frames,gpu,"");}
+     if(f>=warmup){frames.push_back(Ms(start));const auto& t=pipeline.GetGpuTimes();gpu.push_back(std::accumulate(t.begin(),t.end(),0.0));for(size_t i=0;i<t.size();++i)passes[i]+=t[i]/count;}}
+    static const char* passNames[]={"csm","local","motion","ao","opaque","ssr","glass","fog","taa","exposure","bloom","tone"};std::ostringstream detail;detail<<std::fixed<<std::setprecision(2);
+    for(size_t i=0;i<passes.size();++i)if(passes[i]>=.05)detail<<passNames[i]<<' '<<passes[i]<<' ';detail<<"draws "<<pipeline.GetDrawCount();
+    const auto name=std::string(pass?"raster-baked":"raster")+(moving?"-moving":"-still");Save(out/(name+".png"),Pixels(device,context,target.Get()),Width,Height);report(pass?"raster-high-baked":"raster-high",moving?"moving":"still",frames,gpu,detail.str());}
    // Diagnostic: fixed exposure (the editor default for baked lighting, 1.5 EV) instead of auto exposure.
    {pipeline.SetExposureEV(1.5f);Camera camera;camera.SetFov(60);place(camera,.25f);pipeline.ResetTaaHistory();for(UINT f=0;f<60;++f)context.RenderScene(target.Get(),rtv,clear,pipeline,level,camera.GetViewProjection(aspect),camera.GetPosition());
     Save(out/(std::string(pass?"raster-baked":"raster")+"-ev15.png"),Pixels(device,context,target.Get()),Width,Height);pipeline.SetAutoExposureEnabled(true);}}}
  // RT Ultra.
- if(device.GetRaytracingTier()>=D3D12_RAYTRACING_TIER_1_1){
+ if(device.GetRaytracingTier()>=D3D12_RAYTRACING_TIER_1_1&&!std::getenv("E999_BENCH_QUICK")){
   const auto prepare=Clock::now();D3D12RtRenderer renderer(device);renderer.Resize(Width,Height);renderer.SetPathOptions(true,3,true);renderer.SetReStirEnabled(device,context,true);renderer.SetReStirGiEnabled(context,true);renderer.SetBloom(true,.09f);renderer.SetFog(true,.0008f,6);
   AtmosphereSettings sky;sky.enabled=true;sky.timeOfDay=15;sky.azimuth=30;renderer.SetAtmosphere(context,sky);renderer.SetAutoExposure(true,1.5f);
   const bool rr=device.Dlss()&&device.Dlss()->RayReconstructionSupported();if(rr)renderer.SetDlssOptions(device,context,2,0,1,true);else renderer.SetNrdEnabled(context,true);

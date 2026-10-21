@@ -23,6 +23,10 @@ namespace e999
     static_assert(sizeof(MeshVertex) == 96, "RT shaders read vertex attributes at fixed byte offsets (tangent at 80).");
 
     struct MorphVertex {float position[MaxMorphTargets][3]{},normal[MaxMorphTargets][3]{};};
+    // Reorders triangles so that runs of Mesh::ClusterTriangles are spatially compact (coarse Morton
+    // cells, original order kept inside a cell for vertex reuse). Large static meshes are loaded in
+    // this order so the raster renderer can cull them per cluster.
+    void SpatialTriangleOrder(const std::vector<MeshVertex>& vertices, std::vector<std::uint32_t>& indices);
     class Mesh
     {
     public:
@@ -36,6 +40,11 @@ namespace e999
         D3D12_VERTEX_BUFFER_VIEW GetVertexView() const;
         D3D12_INDEX_BUFFER_VIEW GetIndexView() const;
         bool IsVisible(DirectX::FXMMATRIX localToClip, float windStrength) const;
+        // Index ranges of ClusterTriangles triangles with their bounds; empty for meshes under two clusters.
+        struct Cluster { UINT firstIndex, indexCount; DirectX::XMFLOAT3 minimum, maximum; };
+        static constexpr UINT ClusterTriangles = 8192;
+        const std::vector<Cluster>& GetClusters() const { return m_Clusters; }
+        bool IsClusterVisible(const Cluster& cluster, DirectX::FXMMATRIX localToClip, float windStrength) const;
         UINT GetIndexCount() const { return m_IndexCount; }
         ID3D12Resource* GetVertexResource() const { return m_VertexBuffer.GetResource(); }
         ID3D12Resource* GetMorphResource()const{return m_MorphBuffer->GetResource();}
@@ -54,7 +63,10 @@ namespace e999
 
     private:
         void ComputeBounds(const std::vector<MeshVertex>& vertices);
+        template<class Index> void BuildClusters(const std::vector<MeshVertex>& vertices, const std::vector<Index>& indices);
+        bool IsBoxVisible(DirectX::XMFLOAT3 low, DirectX::XMFLOAT3 high, DirectX::FXMMATRIX localToClip, float windStrength) const;
         DirectX::XMFLOAT3 m_Min{}, m_Max{};
+        std::vector<Cluster> m_Clusters;
         std::unique_ptr<D3D12Buffer> m_NativeCurveVertices;
         std::unique_ptr<D3D12Buffer> m_MorphBuffer;bool m_HasMorphs=false;
         std::shared_ptr<const std::vector<MeshVertex>> m_SourceVertices;std::shared_ptr<const std::vector<std::uint32_t>> m_SourceIndices;

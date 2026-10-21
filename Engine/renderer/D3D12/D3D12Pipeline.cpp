@@ -99,6 +99,8 @@ namespace e999
         const auto fastPs = CompileShader(shaderPath, "FastPS", "ps_5_1");
         const auto ssrPs = CompileShader(shaderPath, "SsrPS", "ps_5_1");
         const auto shadowPs = CompileShader(shaderPath, "ShadowPS", "ps_5_1");
+        const auto shadowVs = CompileShader(shaderPath, "ShadowVS", "vs_5_1");
+        const auto shadowMaskPs = CompileShader(shaderPath, "ShadowMaskPS", "ps_5_1");
         const auto glassPs = CompileShader(shaderPath, "GlassPS", "ps_5_1");
         const auto skyVs = CompileShader(shaderPath, "SkyVS", "vs_5_1");
         const auto skyPs = CompileShader(shaderPath, "SkyPS", "ps_5_1");
@@ -348,12 +350,24 @@ namespace e999
         shadowPipeline.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
         shadowPipeline.RasterizerState.DepthBias = 500;
         shadowPipeline.RasterizerState.SlopeScaledDepthBias = 1.0f;
-        Check(device.GetDevice()->CreateGraphicsPipelineState(&shadowPipeline,
-            IID_PPV_ARGS(m_ShadowState.GetAddressOf())), "Shadow pipeline creation failed.");
-
+        {
+            // Shadow casters: slim vertex shader; alpha-masked casters clip, opaque ones are depth-only.
+            auto caster = shadowPipeline;
+            caster.VS = { shadowVs->GetBufferPointer(), shadowVs->GetBufferSize() };
+            caster.PS = { shadowMaskPs->GetBufferPointer(), shadowMaskPs->GetBufferSize() };
+            Check(device.GetDevice()->CreateGraphicsPipelineState(&caster,
+                IID_PPV_ARGS(m_ShadowState.GetAddressOf())), "Shadow pipeline creation failed.");
+            caster.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+            Check(device.GetDevice()->CreateGraphicsPipelineState(&caster,
+                IID_PPV_ARGS(m_DoubleSidedShadowState.GetAddressOf())), "Double-sided shadow pipeline creation failed.");
+            caster.PS = {};
+            Check(device.GetDevice()->CreateGraphicsPipelineState(&caster,
+                IID_PPV_ARGS(m_ShadowOpaqueDoubleSidedState.GetAddressOf())), "Double-sided depth-only shadow pipeline failed.");
+            caster.RasterizerState.CullMode = pipeline.RasterizerState.CullMode;
+            Check(device.GetDevice()->CreateGraphicsPipelineState(&caster,
+                IID_PPV_ARGS(m_ShadowOpaqueState.GetAddressOf())), "Depth-only shadow pipeline failed.");
+        }
         shadowPipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-        Check(device.GetDevice()->CreateGraphicsPipelineState(&shadowPipeline,
-            IID_PPV_ARGS(m_DoubleSidedShadowState.GetAddressOf())), "Double-sided shadow pipeline creation failed.");
 
         const auto normalDepthPs = CompileShader(shaderPath,"NormalDepthPS","ps_5_1");
         shadowPipeline.PS = {normalDepthPs->GetBufferPointer(),normalDepthPs->GetBufferSize()};
@@ -377,6 +391,22 @@ namespace e999
         motionPipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
         Check(m_Device->CreateGraphicsPipelineState(&motionPipeline,
             IID_PPV_ARGS(m_MotionDoubleSidedState.GetAddressOf())), "Double-sided motion pipeline failed.");
+        {
+            // Glass motion after the merged prepass: tested against, but not written to, opaque depth.
+            auto glassMotion = motionPipeline;
+            glassMotion.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+            Check(m_Device->CreateGraphicsPipelineState(&glassMotion, IID_PPV_ARGS(m_MotionGlassDoubleSidedState.GetAddressOf())), "Glass motion pipeline failed.");
+            glassMotion.RasterizerState.CullMode = pipeline.RasterizerState.CullMode;
+            Check(m_Device->CreateGraphicsPipelineState(&glassMotion, IID_PPV_ARGS(m_MotionGlassState.GetAddressOf())), "Glass motion pipeline failed.");
+            const auto mergedPs = CompileShader(shaderPath, "NormalDepthMotionPS", "ps_5_1");
+            auto merged = shadowPipeline;
+            merged.PS = {mergedPs->GetBufferPointer(), mergedPs->GetBufferSize()};
+            merged.NumRenderTargets = 2;
+            merged.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            Check(m_Device->CreateGraphicsPipelineState(&merged, IID_PPV_ARGS(m_PreDepthMotionState.GetAddressOf())), "Prepass with motion failed.");
+            merged.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+            Check(m_Device->CreateGraphicsPipelineState(&merged, IID_PPV_ARGS(m_PreDepthMotionDoubleSidedState.GetAddressOf())), "Double-sided prepass with motion failed.");
+        }
 
         D3D12_DESCRIPTOR_HEAP_DESC heap{};
         heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
@@ -946,13 +976,15 @@ namespace e999
         const float (&clearColor)[4])
     {
         using namespace DirectX;
-        auto frameObjects = scene.GetObjects();
+        const auto& sceneObjects = scene.GetObjects();
+        // Copied only when a LOD replaces a mesh this frame (thousands of objects otherwise copy per frame).
+        std::vector<SceneObject> lodObjects;
         m_LodCount = m_OcclusionCulled = 0;
         if (m_PreviousScene != &scene) m_LodHistory.clear();
-        m_LodHistory.resize(frameObjects.size());
-        for (size_t i=0;i<frameObjects.size();++i)
+        m_LodHistory.resize(sceneObjects.size());
+        for (size_t i=0;i<sceneObjects.size();++i)
         {
-            auto& object=frameObjects[i];
+            const auto& object=sceneObjects[i];
             if (!m_LodEnabled || m_ProbeCapture || object.lods.empty()) continue;
             const float diameter=VisibilityTiles::PixelDiameter(object,XMLoadFloat4x4(&unjitteredViewProjection),m_Width,m_Height);
             unsigned selected=0;
@@ -967,8 +999,9 @@ namespace e999
                 if (diameter<threshold) selected=j+1;
             }
             m_LodHistory[i]=selected;
-            if (selected) { object.mesh=object.lods[selected-1].mesh; ++m_LodCount; }
+            if (selected) { if (lodObjects.empty()) lodObjects=sceneObjects; lodObjects[i].mesh=object.lods[selected-1].mesh; ++m_LodCount; }
         }
+        const auto& frameObjects = lodObjects.empty() ? sceneObjects : lodObjects;
         VisibilityTiles occlusion;
         std::vector<bool> hidden(frameObjects.size());
         if (m_OcclusionCulling && !m_ProbeCapture)
@@ -1111,11 +1144,18 @@ namespace e999
             for (const auto& corner : corners)
                 radius = std::max(radius, XMVectorGetX(XMVector3Length(corner-center)));
             radius = std::ceil(radius * 16.0f) / 16.0f + 0.05f;
+            // Far cascades snap their centre to 1/8 of the radius (and grow by 3/4 of that step so the
+            // slice still fits): they then keep the same matrix, and their cached depth, while the camera
+            // moves a few metres. Near cascades snap to texels.
+            const float coarse = cascade >= 2 ? radius / 8.0f : 0.0f;
+            radius += coarse * 0.75f;
             XMFLOAT3 lightCenter;
             XMStoreFloat3(&lightCenter, XMVector3TransformCoord(center, lightView));
             const float texel = 2.0f * radius / ShadowSize;
-            lightCenter.x = std::floor(lightCenter.x / texel) * texel;
-            lightCenter.y = std::floor(lightCenter.y / texel) * texel;
+            const float grid = cascade >= 2 ? coarse : texel;
+            lightCenter.x = std::floor(lightCenter.x / grid) * grid;
+            lightCenter.y = std::floor(lightCenter.y / grid) * grid;
+            lightCenter.z = std::floor(lightCenter.z / grid) * grid;
             const auto projection = XMMatrixOrthographicOffCenterLH(lightCenter.x-radius, lightCenter.x+radius,
                 lightCenter.y-radius, lightCenter.y+radius, lightCenter.z-radius-100.0f, lightCenter.z+radius+100.0f);
             XMStoreFloat4x4(&cascades[cascade], lightView * projection);
@@ -1130,20 +1170,52 @@ namespace e999
         m_DrawCount = m_CulledCount = 0;
         bool ssrPass = false;
         bool cameraPass = false;
-        const auto drawObject = [&](const SceneObject& object, CXMMATRIX cameraViewProjection)
+        // Per-frame caches for the camera passes (motion, depth prepass, opaque, SSR, glass all use the
+        // same jittered view-projection): visibility and the uploaded constants are computed once per
+        // object (constants once per SSR flag), and unchanged pipeline / table / mesh bindings are skipped.
+        std::vector<signed char> cameraVisible(frameObjects.size(), -1);
+        std::array<std::vector<UINT64>,2> cameraConstants{std::vector<UINT64>(frameObjects.size(),UINT64_MAX),std::vector<UINT64>(frameObjects.size(),UINT64_MAX)};
+        ID3D12PipelineState* boundState = nullptr;
+        UINT64 boundMaterial = 0, boundReflection = 0, boundConstants = 0;
+        const Mesh* boundMesh = nullptr;
+        const auto resetBindings = [&] { boundState = nullptr; boundMaterial = boundReflection = boundConstants = 0; boundMesh = nullptr; };
+        const auto visible = [&](const SceneObject& object, size_t objectIndex, CXMMATRIX objectToClip)
+        {
+            if (cameraPass && cameraVisible[objectIndex] >= 0) return cameraVisible[objectIndex] != 0;
+            bool result = true;
+            if (cameraPass && !object.skeleton && hidden[objectIndex]) result = false;
+            else if (m_FrustumCulling && !object.skeleton && !object.mesh->IsVisible(objectToClip,
+                m_WindEnabled ? object.material.windStrength : 0.0f)) result = false;
+            if (cameraPass) cameraVisible[objectIndex] = result ? 1 : 0;
+            return result;
+        };
+        // state / material: pipeline and material table for this draw (null state keeps the current one).
+        const auto drawObject = [&](const SceneObject& object, CXMMATRIX cameraViewProjection,
+            ID3D12PipelineState* state = nullptr, D3D12_GPU_DESCRIPTOR_HANDLE materialTable = {})
         {
             if (!object.mesh)
                 throw std::invalid_argument("Scene object requires a mesh.");
             const size_t objectIndex = static_cast<size_t>(&object - frameObjects.data());
-            if (cameraPass && !object.skeleton && hidden[objectIndex]) { ++m_CulledCount; return; }
             const auto objectWorld = XMLoadFloat4x4(&frameWorlds[objectIndex]);
-            if (m_FrustumCulling && !object.skeleton && !object.mesh->IsVisible(objectWorld*cameraViewProjection,
-                m_WindEnabled ? object.material.windStrength : 0.0f))
+            const auto objectToClip = objectWorld*cameraViewProjection;
+            if (!visible(object, objectIndex, objectToClip))
             {
                 ++m_CulledCount;
                 return;
             }
             ++m_DrawCount;
+            if (state && state != boundState) { list->SetPipelineState(state); boundState = state; }
+            if (materialTable.ptr && materialTable.ptr != boundMaterial) { list->SetGraphicsRootDescriptorTable(2, materialTable); boundMaterial = materialTable.ptr; }
+            const auto& material = object.material;
+            const bool objectProbe = m_Environment.IsLocalEnabled() && object.reflectionProbe>=0
+                && static_cast<size_t>(object.reflectionProbe)<m_ObjectProbes.size() && m_ObjectProbes[object.reflectionProbe];
+            auto reflectionHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+            reflectionHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*(objectProbe ? 11+frameObjects.size()*MaterialDescriptors+object.reflectionProbe*3 : 1);
+            if (reflectionHandle.ptr != boundReflection) { list->SetGraphicsRootDescriptorTable(3,reflectionHandle); boundReflection = reflectionHandle.ptr; }
+            UINT64& cached = cameraConstants[ssrPass ? 1 : 0][objectIndex];
+            UINT64 address = cameraPass ? cached : UINT64_MAX;
+            if (address == UINT64_MAX)
+            {
             struct ObjectConstants
             {
                 XMFLOAT4X4 transform;
@@ -1163,19 +1235,13 @@ namespace e999
                 XMFLOAT4 characterSettings,morphWeights[3],previousMorphWeights[3];XMFLOAT4 mapSettings;XMFLOAT4 characterPadding[8];
             } constants;std::memset(&constants,0,768);
             static_assert(sizeof(ObjectConstants) == 768);
-            XMStoreFloat4x4(&constants.transform, objectWorld * cameraViewProjection);
+            XMStoreFloat4x4(&constants.transform, objectToClip);
             constants.normalTransform = frameNormals[objectIndex];
             XMStoreFloat4x4(&constants.shadowTransform, objectWorld * lightViewProjection);
             XMStoreFloat4x4(&constants.world, objectWorld);
-            const auto& material = object.material;
             // Pixel shaders always have a valid profile record, including ordinary static draws.
             constants.characterSettings={float(material.characterType),m_SubsurfaceEnabled?material.scatter:0.f,material.wetness,material.anisotropy};
             constants.mapSettings={std::clamp(material.occlusionStrength,0.f,1.f),std::isfinite(material.heightScale)?std::clamp(material.heightScale,0.f,.2f):0.f,0,0};
-            const bool objectProbe = m_Environment.IsLocalEnabled() && object.reflectionProbe>=0
-                && static_cast<size_t>(object.reflectionProbe)<m_ObjectProbes.size() && m_ObjectProbes[object.reflectionProbe];
-            auto reflectionHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
-            reflectionHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*(objectProbe ? 11+frameObjects.size()*MaterialDescriptors+object.reflectionProbe*3 : 1);
-            list->SetGraphicsRootDescriptorTable(3,reflectionHandle);
             constants.baseColor = material.baseColor;
             constants.wind = {static_cast<float>(m_WindTime),
                 static_cast<float>(m_MotionHistoryValid ? m_PreviousWindTime : m_WindTime),
@@ -1201,16 +1267,38 @@ namespace e999
             XMStoreFloat4x4(&constants.previousWorldViewProjection, previousWorld * previousCamera);
             auto destination=m_ObjectConstantData+constantOffset;std::memcpy(destination,&constants,sizeof(constants));
             if(object.skeleton){const auto bytes=object.skeleton->asset->bones.size()*sizeof(XMFLOAT4X4);std::memcpy(destination+768,object.skeleton->matrices.data(),bytes);const auto& previous=(m_MotionHistoryValid&&objectIndex<m_PreviousBones.size()&&m_PreviousMeshes[objectIndex]==object.mesh.get())?m_PreviousBones[objectIndex]:object.skeleton->matrices;std::memcpy(destination+768+128*sizeof(XMFLOAT4X4),previous.data(),bytes);std::memcpy(destination+768+256*sizeof(XMFLOAT4X4),object.skeleton->normalMatrices.data(),bytes);std::array<float,MaxMorphTargets> weights=object.morphDefaults;auto animated=object.skeleton->animatedMorphs.find(object.morphNode);if(animated!=object.skeleton->animatedMorphs.end())weights=animated->second;for(unsigned m=0;m<MaxMorphTargets;++m){auto override=object.skeleton->morphs.find(object.morphNames[m]);if(override!=object.skeleton->morphs.end())weights[m]=override->second;}std::memcpy(destination+528,weights.data(),MaxMorphTargets*4);auto previousMorph=objectIndex<m_PreviousMorphs.size()&&m_MotionHistoryValid&&m_PreviousMeshes[objectIndex]==object.mesh.get()?m_PreviousMorphs[objectIndex]:weights;std::memcpy(destination+576,previousMorph.data(),MaxMorphTargets*4);m_CurrentMorphs[objectIndex]=weights;}
-
-
-            list->SetGraphicsRootConstantBufferView(0, m_ObjectConstants->GetGPUVirtualAddress() + constantOffset);
+            address = m_ObjectConstants->GetGPUVirtualAddress() + constantOffset;
             constantOffset += object.skeleton?25600:768;
-            const D3D12_VERTEX_BUFFER_VIEW vertices[]={object.mesh->GetVertexView(),object.mesh->GetMorphView()};
-            const auto indices = object.mesh->GetIndexView();
-            list->IASetVertexBuffers(0, 2, vertices);
-            list->IASetIndexBuffer(&indices);
+            if (cameraPass) cached = address;
+            }
+            if (address != boundConstants) { list->SetGraphicsRootConstantBufferView(0, address); boundConstants = address; }
+            if (object.mesh.get() != boundMesh)
+            {
+                const D3D12_VERTEX_BUFFER_VIEW vertices[]={object.mesh->GetVertexView(),object.mesh->GetMorphView()};
+                const auto indices = object.mesh->GetIndexView();
+                list->IASetVertexBuffers(0, 2, vertices);
+                list->IASetIndexBuffer(&indices);
+                boundMesh = object.mesh.get();
+            }
             // Particle clouds are RT-only: their template mesh has no raster positions.
-            if (!object.particles) list->DrawIndexedInstanced(object.mesh->GetIndexCount(), 1, 0, 0, 0);
+            if (object.particles) return;
+            const auto& clusters = object.mesh->GetClusters();
+            if (clusters.empty() || object.skeleton || !m_FrustumCulling)
+            {
+                list->DrawIndexedInstanced(object.mesh->GetIndexCount(), 1, 0, 0, 0);
+                return;
+            }
+            // Large static meshes: draw only the visible clusters, merging consecutive ones.
+            const float windStrength = m_WindEnabled ? object.material.windStrength : 0.0f;
+            UINT first = 0, count = 0;
+            for (const auto& cluster : clusters)
+            {
+                if (!object.mesh->IsClusterVisible(cluster, objectToClip, windStrength)) continue;
+                if (count && first + count == cluster.firstIndex) { count += cluster.indexCount; continue; }
+                if (count) list->DrawIndexedInstanced(count, 1, first, 0, 0);
+                first = cluster.firstIndex; count = cluster.indexCount;
+            }
+            if (count) list->DrawIndexedInstanced(count, 1, first, 0, 0);
         };
         struct GpuLight { XMFLOAT4 positionRange, colorIntensity, directionInner, outerType; };
         struct GpuDecal { XMFLOAT4X4 worldToDecal; XMFLOAT4 color,settings; };
@@ -1334,21 +1422,73 @@ namespace e999
         list->RSSetScissorRects(1, &shadowScissor);
         ID3D12DescriptorHeap* shadowHeaps[] = { m_ShadowSrvHeap.Get() };
         list->SetDescriptorHeaps(1, shadowHeaps);{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);}
-        for (UINT cascade = 0; cascade < ((m_SunIntensity > 0 || m_CascadeDebug) ? 4u : 0u); ++cascade)
+        // Shadow casters: everything that changes a shadow depth map (meshes, transforms, alpha masks,
+        // wind, skinned poses). Cascades and local shadow slices are re-rendered only when it or their
+        // matrix changed.
+        std::uint64_t casterSignature = 14695981039346656037ull;
+        const auto hashCaster = [&](const auto& value)
         {
-            list->ClearDepthStencilView(shadowDsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
-            list->OMSetRenderTargets(0, nullptr, FALSE, &shadowDsv);
-            auto shadowMaterialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
-            shadowMaterialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
-            for (const auto& object : frameObjects)
+            const auto* bytes=reinterpret_cast<const unsigned char*>(&value);
+            for (size_t i=0;i<sizeof(value);++i) { casterSignature^=bytes[i]; casterSignature*=1099511628211ull; }
+        };
+        const auto hashBytes = [&](const void* data, size_t size)
+        {
+            const auto* bytes=static_cast<const unsigned char*>(data);
+            for (size_t i=0;i<size;++i) { casterSignature^=bytes[i]; casterSignature*=1099511628211ull; }
+        };
+        hashCaster(reinterpret_cast<std::uintptr_t>(&scene));
+        for (size_t i=0;i<frameObjects.size();++i)
+        {
+            const auto& object=frameObjects[i];
+            if (!object.castsShadow || object.material.glass) continue;
+            const auto& material=object.material;
+            hashCaster(i);
+            hashCaster(reinterpret_cast<std::uintptr_t>(object.mesh.get()));
+            hashCaster(frameWorlds[i]);
+            hashCaster(material.doubleSided); hashCaster(material.alphaMasked);
+            if (material.alphaMasked)
             {
-                if (object.castsShadow && !object.material.glass)
+                hashCaster(reinterpret_cast<std::uintptr_t>(material.albedoTexture.get()));
+                hashCaster(material.baseColor.w); hashCaster(material.alphaCutoff); hashCaster(material.uvScale);
+            }
+            const float wind=m_WindEnabled ? material.windStrength : 0;
+            hashCaster(wind);
+            if (wind>0) { hashCaster(material.windPhase); hashCaster(m_WindTime); }
+            if (object.skeleton)
+            {
+                hashBytes(object.skeleton->matrices.data(), object.skeleton->matrices.size()*sizeof(object.skeleton->matrices[0]));
+                for (const auto& [name,weight] : object.skeleton->morphs) hashCaster(weight);
+                for (const auto& [node,weights] : object.skeleton->animatedMorphs) hashBytes(weights.data(), sizeof(weights));
+            }
+        }
+        const auto shadowState = [&](const SceneObject& object)
+        {
+            const auto& material = object.material;
+            if (material.alphaMasked) return material.doubleSided ? m_DoubleSidedShadowState.Get() : m_ShadowState.Get();
+            return material.doubleSided ? m_ShadowOpaqueDoubleSidedState.Get() : m_ShadowOpaqueState.Get();
+        };
+        const bool sunShadows = m_SunIntensity > 0 || m_CascadeDebug;
+        for (UINT cascade = 0; cascade < (sunShadows ? 4u : 0u); ++cascade)
+        {
+            const bool cached = m_CascadeCacheValid[cascade] && m_CascadeSignature[cascade]==casterSignature
+                && std::memcmp(&m_CascadeMatrices[cascade], &cascades[cascade], sizeof(XMFLOAT4X4))==0;
+            if (!cached)
+            {
+                list->ClearDepthStencilView(shadowDsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+                list->OMSetRenderTargets(0, nullptr, FALSE, &shadowDsv);
+                auto shadowMaterialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+                shadowMaterialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
+                resetBindings();
+                for (const auto& object : frameObjects)
                 {
-                    list->SetPipelineState(object.material.doubleSided ? m_DoubleSidedShadowState.Get() : m_ShadowState.Get());
-                    list->SetGraphicsRootDescriptorTable(2, shadowMaterialHandle);
-                    drawObject(object, XMLoadFloat4x4(&cascades[cascade]));
+                    if (object.castsShadow && !object.material.glass)
+                        drawObject(object, XMLoadFloat4x4(&cascades[cascade]), shadowState(object), shadowMaterialHandle);
+                    shadowMaterialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
                 }
-                shadowMaterialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
+                m_CascadeMatrices[cascade] = cascades[cascade];
+                m_CascadeSignature[cascade] = casterSignature;
+                m_CascadeCacheValid[cascade] = true;
+                ++m_CascadeRenders;
             }
             shadowDsv.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
         }
@@ -1357,32 +1497,14 @@ namespace e999
         list->ResourceBarrier(1, &barrier);
 
         mark(1);
-        std::uint64_t shadowSignature = 14695981039346656037ull;
+        std::uint64_t shadowSignature = casterSignature;
         const auto hashShadowValue = [&](const auto& value)
         {
             const auto* bytes=reinterpret_cast<const unsigned char*>(&value);
             for (size_t i=0;i<sizeof(value);++i) { shadowSignature^=bytes[i]; shadowSignature*=1099511628211ull; }
         };
-        hashShadowValue(reinterpret_cast<std::uintptr_t>(&scene));
         hashShadowValue(nextShadowSlice);
         for (UINT slice=0;slice<nextShadowSlice;++slice) hashShadowValue(lightConstants.matrices[slice]);
-        for (size_t i=0;i<frameObjects.size();++i)
-        {
-            const auto& object=frameObjects[i];
-            if (!object.castsShadow || object.material.glass) continue;
-            const auto& material=object.material;
-            hashShadowValue(reinterpret_cast<std::uintptr_t>(object.mesh.get()));
-            hashShadowValue(frameWorlds[i]);
-            hashShadowValue(material.doubleSided); hashShadowValue(material.alphaMasked);
-            if (material.alphaMasked)
-            {
-                hashShadowValue(reinterpret_cast<std::uintptr_t>(material.albedoTexture.get()));
-                hashShadowValue(material.baseColor.w); hashShadowValue(material.alphaCutoff); hashShadowValue(material.uvScale);
-            }
-            const float wind=m_WindEnabled ? material.windStrength : 0;
-            hashShadowValue(wind);
-            if (wind>0) { hashShadowValue(material.windPhase); hashShadowValue(m_WindTime); }
-        }
         const bool updateLocalShadows = !m_LocalShadowCaching || !m_LocalShadowCacheValid || shadowSignature!=m_LocalShadowSignature;
         if (nextShadowSlice > 0 && updateLocalShadows)
         {
@@ -1399,14 +1521,11 @@ namespace e999
                 list->OMSetRenderTargets(0, nullptr, FALSE, &localDsv);
                 auto materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
                 materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
+                resetBindings();
                 for (const auto& object : frameObjects)
                 {
                     if (object.castsShadow && !object.material.glass)
-                    {
-                        list->SetPipelineState(object.material.doubleSided ? m_DoubleSidedShadowState.Get() : m_ShadowState.Get());
-                        list->SetGraphicsRootDescriptorTable(2, materialHandle);
-                        drawObject(object, XMLoadFloat4x4(&lightConstants.matrices[slice]));
-                    }
+                        drawObject(object, XMLoadFloat4x4(&lightConstants.matrices[slice]), shadowState(object), materialHandle);
                     materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
                 }
                 localDsv.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
@@ -1428,20 +1547,23 @@ namespace e999
         list->RSSetViewports(1, &viewport);
         list->RSSetScissorRects(1, &scissor);
         list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
-        if (m_TaaEnabled || m_MotionDebug)
+        const bool motionVectors = m_TaaEnabled || m_MotionDebug;
+        const bool geometryPrepass = m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled;
+        // With a geometry prepass the motion vectors are written by it (one geometry pass instead of two).
+        const bool mergedMotion = motionVectors && geometryPrepass;
+        const auto motionRtv = m_TaaRtvHeap->GetCPUDescriptorHandleForHeapStart();
+        const float motionClear[4] = {0, 0, -1, 0};
+        if (motionVectors && !mergedMotion)
         {
             transition(m_Motion.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-            const auto motionRtv = m_TaaRtvHeap->GetCPUDescriptorHandleForHeapStart();
-            const float motionClear[4] = {0, 0, -1, 0};
             list->ClearRenderTargetView(motionRtv, motionClear, 0, nullptr);
             list->OMSetRenderTargets(1, &motionRtv, FALSE, &dsv);
             auto motionMaterial = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
             motionMaterial.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
+            resetBindings();
             for (const auto& object : frameObjects)
             {
-                list->SetPipelineState(object.material.doubleSided ? m_MotionDoubleSidedState.Get() : m_MotionState.Get());
-                list->SetGraphicsRootDescriptorTable(2, motionMaterial);
-                drawObject(object, XMLoadFloat4x4(&viewProjection));
+                drawObject(object, XMLoadFloat4x4(&viewProjection), object.material.doubleSided ? m_MotionDoubleSidedState.Get() : m_MotionState.Get(), motionMaterial);
                 motionMaterial.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
             }
             list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
@@ -1470,18 +1592,39 @@ namespace e999
             auto aoRtv = m_AoRtv->GetCPUDescriptorHandleForHeapStart();
             const float zero[4] = {};
             list->ClearRenderTargetView(aoRtv,zero,0,nullptr);
-            list->OMSetRenderTargets(1, &aoRtv, FALSE, &dsv);
+            if (mergedMotion)
+            {
+                transition(m_Motion.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                list->ClearRenderTargetView(motionRtv, motionClear, 0, nullptr);
+                const D3D12_CPU_DESCRIPTOR_HANDLE targets[] = {aoRtv, motionRtv};
+                list->OMSetRenderTargets(2, targets, FALSE, &dsv);
+            }
+            else list->OMSetRenderTargets(1, &aoRtv, FALSE, &dsv);
             auto materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
             materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
+            resetBindings();
             for (const auto& object : frameObjects)
             {
                 if (!object.material.glass)
-                {
-                    list->SetPipelineState(object.material.doubleSided ? m_PreDepthDoubleSidedState.Get() : m_PreDepthState.Get());
-                    list->SetGraphicsRootDescriptorTable(2, materialHandle);
-                    drawObject(object, XMLoadFloat4x4(&viewProjection));
-                }
+                    drawObject(object, XMLoadFloat4x4(&viewProjection), mergedMotion
+                        ? (object.material.doubleSided ? m_PreDepthMotionDoubleSidedState.Get() : m_PreDepthMotionState.Get())
+                        : (object.material.doubleSided ? m_PreDepthDoubleSidedState.Get() : m_PreDepthState.Get()), materialHandle);
                 materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
+            }
+            if (mergedMotion)
+            {
+                // Glass in front of opaque surfaces still owns the motion there (transparent history).
+                list->OMSetRenderTargets(1, &motionRtv, FALSE, &dsv);
+                materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+                materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
+                for (const auto& object : frameObjects)
+                {
+                    if (object.material.glass)
+                        drawObject(object, XMLoadFloat4x4(&viewProjection), object.material.doubleSided ? m_MotionGlassDoubleSidedState.Get() : m_MotionGlassState.Get(), materialHandle);
+                    materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
+                }
+                list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+                transition(m_Motion.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             }
             list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
             transition(m_Depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -1536,20 +1679,17 @@ namespace e999
         const auto& objects = frameObjects;
         const bool fastSurface = m_SunIntensity == 0 && !m_SsaoEnabled && !m_SsrEnabled
             && !m_LocalVolumetricEnabled && !m_CascadeDebug && m_SsaoSamples < 32;
+        resetBindings(); boundState = m_State.Get();
         for (std::size_t i = 0; i < objects.size(); ++i)
         {
             const auto& object = objects[i];
             if (object.material.glass) glassObjects.push_back(i);
             else
-            {
-                list->SetPipelineState(reuseDepth
+                drawObject(object, XMLoadFloat4x4(&viewProjection), reuseDepth
                     ? (object.material.doubleSided ? m_DepthReuseDoubleSidedState.Get() : m_DepthReuseState.Get())
                     : fastSurface
                     ? (object.material.doubleSided ? m_FastDoubleSidedState.Get() : m_FastState.Get())
-                    : (object.material.doubleSided ? m_DoubleSidedState.Get() : m_State.Get()));
-                list->SetGraphicsRootDescriptorTable(2, albedoHandle);
-                drawObject(object, XMLoadFloat4x4(&viewProjection));
-            }
+                    : (object.material.doubleSided ? m_DoubleSidedState.Get() : m_State.Get()), albedoHandle);
             albedoHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
         }
         mark(5);
@@ -1569,14 +1709,11 @@ namespace e999
             auto materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
             materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
             ssrPass = true;
+            resetBindings();
             for (const auto& object : objects)
             {
                 if (!object.material.glass)
-                {
-                    list->SetPipelineState(object.material.doubleSided ? m_SsrDoubleSidedState.Get() : m_SsrState.Get());
-                    list->SetGraphicsRootDescriptorTable(2, materialHandle);
-                    drawObject(object, XMLoadFloat4x4(&viewProjection));
-                }
+                    drawObject(object, XMLoadFloat4x4(&viewProjection), object.material.doubleSided ? m_SsrDoubleSidedState.Get() : m_SsrState.Get(), materialHandle);
                 materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
             }
             ssrPass = false;
@@ -1608,9 +1745,8 @@ namespace e999
                 list->SetGraphicsRootDescriptorTable(5, sceneHandle);
                 auto materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
                 materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * (6 + index * MaterialDescriptors);
-                list->SetGraphicsRootDescriptorTable(2, materialHandle);
-                list->SetPipelineState(m_GlassState.Get());
-                drawObject(objects[index], XMLoadFloat4x4(&viewProjection));
+                resetBindings();
+                drawObject(objects[index], XMLoadFloat4x4(&viewProjection), m_GlassState.Get(), materialHandle);
             }
         }
         if (!glassObjects.empty() && m_OitEnabled)
@@ -1635,9 +1771,8 @@ namespace e999
             for (auto index:glassObjects)
             {
                 auto material=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart(); material.ptr+=m_SrvDescriptorSize*(6+index*MaterialDescriptors);
-                list->SetGraphicsRootDescriptorTable(2,material);
-                list->SetPipelineState(objects[index].material.doubleSided?m_OitDoubleSidedState.Get():m_OitState.Get());
-                drawObject(objects[index],XMLoadFloat4x4(&viewProjection));
+                resetBindings();
+                drawObject(objects[index],XMLoadFloat4x4(&viewProjection),objects[index].material.doubleSided?m_OitDoubleSidedState.Get():m_OitState.Get(),material);
             }
             list->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
             transition(m_OitAccumulation.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);

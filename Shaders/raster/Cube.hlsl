@@ -327,6 +327,37 @@ PixelInput VSMain(VertexInput input)
     return output;
 }
 
+// Shadow depth: position (wind, morphs, skinning as VSMain) and the alpha-mask inputs only.
+struct ShadowInput
+{
+    float4 position : SV_POSITION;
+    float alpha : COLOR;
+    float2 uv : TEXCOORD1;
+};
+ShadowInput ShadowVS(VertexInput input)
+{
+    ShadowInput output;
+    float3 position = WindPosition(input.position,wind.x);
+    [branch] if (dot(input.weights,float4(1,1,1,1))>0)
+    {
+        [unroll] for (uint m=0;m<12;++m) position+=input.morphPosition[m]*morphWeights[m/4][m%4];
+        float3 skinned=0;
+        [unroll] for (uint i=0;i<4;++i) { if (input.weights[i]<=0) continue; skinned+=mul(float4(position,1),bones[input.joints[i]]).xyz*input.weights[i]; }
+        position=skinned;
+    }
+    output.position = mul(float4(position,1), worldViewProjection);
+    output.alpha = baseColor.a;
+    output.uv = input.uv * textureSettings.xy;
+    return output;
+}
+// Alpha-masked casters only; opaque casters use a depth-only pipeline without a pixel shader.
+void ShadowMaskPS(ShadowInput input)
+{
+    float alpha = input.alpha;
+    if (((uint)textureSettings.z & 1u) != 0) alpha *= albedoTexture.Sample(albedoSampler, input.uv).a;
+    clip(alpha - materialSettings.w);
+}
+
 float CascadeVisibility(float3 position, uint cascade)
 {
     float4 shadowPosition = mul(float4(position,1), cascadeMatrices[cascade]);
@@ -1083,6 +1114,20 @@ float4 MotionPS(PixelInput input) : SV_TARGET
     float previousDepth = glassSettings.w > 1.5 ? -1 :
         glassSettings.w > 0.5 ? -max(input.previousPosition.w,0)-2 : input.previousPosition.w;
     return float4(previousUv - currentUv, previousDepth, input.currentPosition.w);
+}
+
+// Depth prepass that also writes motion (TAA together with SSAO / SSR): one geometry pass instead of two.
+struct PrepassOutput
+{
+    float4 geometry : SV_TARGET0;
+    float4 motion : SV_TARGET1;
+};
+PrepassOutput NormalDepthMotionPS(PixelInput input, bool frontFace : SV_IsFrontFace)
+{
+    PrepassOutput output;
+    output.geometry = NormalDepthPS(input, frontFace);
+    output.motion = MotionPS(input);
+    return output;
 }
 
 float FogOpticalDepth(float3 origin, float3 direction, float distance)

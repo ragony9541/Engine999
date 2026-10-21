@@ -53,6 +53,8 @@ namespace e999
         bool IsDynamicProbeEnabled() const { return m_DynamicProbeEnabled; }
         unsigned GetDynamicProbeUpdates() const { return m_DynamicProbeUpdates; }
         UINT GetDrawCount() const { return m_DrawCount; }
+        // Sun cascades re-rendered so far (a cascade is reused while its matrix and the casters are unchanged).
+        UINT64 GetCascadeRenders() const { return m_CascadeRenders; }
         UINT GetCulledCount() const { return m_CulledCount; }
         void SetSceneLighting(float environment, float sun);
         void SetExposureEV(float value);
@@ -165,6 +167,10 @@ namespace e999
         DirectX::XMFLOAT3 m_SunDirection{-0.3713907f, 0.7427814f, -0.5570860f}, m_SunColor{1, 1, 1}; // normalize(-0.5, 1, -0.75)
         bool m_FrustumCulling = true;
         UINT m_DrawCount = 0, m_CulledCount = 0;
+        DirectX::XMFLOAT4X4 m_CascadeMatrices[4]{};
+        std::uint64_t m_CascadeSignature[4]{};
+        bool m_CascadeCacheValid[4]{};
+        UINT64 m_CascadeRenders = 0;
         std::vector<std::shared_ptr<const Texture>> m_CachedTextures;
         bool m_TextureDescriptorsReady = false, m_CachedHdri = false;
         void PrepareTextureDescriptors(const Scene& scene);
@@ -267,6 +273,10 @@ namespace e999
         Microsoft::WRL::ComPtr<ID3D12PipelineState> m_ShadowState;
         Microsoft::WRL::ComPtr<ID3D12PipelineState> m_DoubleSidedState;
         Microsoft::WRL::ComPtr<ID3D12PipelineState> m_DoubleSidedShadowState;
+        // Depth-only shadow casters (no pixel shader): opaque materials.
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_ShadowOpaqueState, m_ShadowOpaqueDoubleSidedState;
+        // Depth prepass writing motion too, and glass motion drawn after it without depth writes.
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_PreDepthMotionState, m_PreDepthMotionDoubleSidedState, m_MotionGlassState, m_MotionGlassDoubleSidedState;
         Microsoft::WRL::ComPtr<ID3D12Resource> m_ShadowMap;
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_ShadowDsvHeap;
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_ShadowSrvHeap;

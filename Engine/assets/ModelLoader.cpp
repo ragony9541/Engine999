@@ -5,7 +5,11 @@
 #include "Engine/renderer/resources/Texture.h"
 #include "Engine/renderer/resources/TextureStreamer.h"
 #include <algorithm>
+#include <deque>
+#include <future>
 #include <map>
+#include <set>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <cmath>
@@ -92,7 +96,11 @@ namespace e999
                 std::copy(input.uv.begin(), input.uv.end(), vertex.uv);std::copy(input.joints.begin(),input.joints.end(),vertex.joints);std::copy(input.weights.begin(),input.weights.end(),vertex.weights);std::copy(input.tangent.begin(),input.tangent.end(),vertex.tangent);
                 vertices.push_back(vertex);
             }
-            auto mesh=std::make_shared<Mesh>(device,context,vertices,source.indices);if(skeleton){auto bounds=vertices;for(size_t i=0;i<bounds.size();++i){auto position=SkinPosition(source.vertices[i],*skeleton);std::copy(position.begin(),position.end(),bounds[i].position);}mesh->SetBounds(bounds);}if(!source.morphs.empty()){std::vector<MorphVertex> morphVertices(vertices.size());for(size_t i=0;i<vertices.size();++i)for(size_t j=0;j<source.morphs.size();++j){std::copy(source.morphs[j].positions[i].begin(),source.morphs[j].positions[i].end(),morphVertices[i].position[j]);std::copy(source.morphs[j].normals[i].begin(),source.morphs[j].normals[i].end(),morphVertices[i].normal[j]);}mesh->SetMorphs(device,context,morphVertices);}
+            // Large static meshes: spatially ordered triangles for per-cluster raster culling (same triangles for RT).
+            const bool staticMesh=!skeleton&&source.morphs.empty()&&nativeCurves.endpoints.empty();
+            std::vector<std::uint32_t> ordered;if(staticMesh&&source.indices.size()/3>=2*Mesh::ClusterTriangles){ordered=source.indices;SpatialTriangleOrder(vertices,ordered);}
+            const auto& indices=ordered.empty()?source.indices:ordered;
+            auto mesh=std::make_shared<Mesh>(device,context,vertices,indices);if(skeleton){auto bounds=vertices;for(size_t i=0;i<bounds.size();++i){auto position=SkinPosition(source.vertices[i],*skeleton);std::copy(position.begin(),position.end(),bounds[i].position);}mesh->SetBounds(bounds);}if(!source.morphs.empty()){std::vector<MorphVertex> morphVertices(vertices.size());for(size_t i=0;i<vertices.size();++i)for(size_t j=0;j<source.morphs.size();++j){std::copy(source.morphs[j].positions[i].begin(),source.morphs[j].positions[i].end(),morphVertices[i].position[j]);std::copy(source.morphs[j].normals[i].begin(),source.morphs[j].normals[i].end(),morphVertices[i].normal[j]);}mesh->SetMorphs(device,context,morphVertices);}
             if(!nativeCurves.endpoints.empty()){
                 std::vector<MeshVertex> endpoints(nativeCurves.endpoints.size());
                 for(std::size_t segment=0;segment<endpoints.size()/2;++segment){const auto& a=nativeCurves.endpoints[segment*2];const auto& b=nativeCurves.endpoints[segment*2+1];float length=0;for(unsigned axis=0;axis<3;++axis)length+=(b.position[axis]-a.position[axis])*(b.position[axis]-a.position[axis]);length=std::sqrt(length);
@@ -101,11 +109,44 @@ namespace e999
                 mesh->SetNativeCurveVertices(device,context,endpoints);
             }
             // Static meshes large enough for RT cluster LOD keep a CPU copy (built on demand by the RT scene).
-            if(!skeleton&&source.morphs.empty()&&nativeCurves.endpoints.empty()&&source.indices.size()/3>=Mesh::LodMinimumTriangles)mesh->SetSourceData(std::make_shared<std::vector<MeshVertex>>(std::move(vertices)),std::make_shared<std::vector<std::uint32_t>>(source.indices));
+            if(staticMesh&&indices.size()/3>=Mesh::LodMinimumTriangles)mesh->SetSourceData(std::make_shared<std::vector<MeshVertex>>(std::move(vertices)),std::make_shared<std::vector<std::uint32_t>>(indices));
             meshes.push_back(mesh);
         }
         using TextureKey = std::tuple<std::string, TextureColorSpace, float>;
         std::map<TextureKey, std::shared_ptr<const Texture>> textures;
+        // Synchronous textures (all of them without a streamer, alpha-tested albedo with one) decode in
+        // parallel; uploads stay on this thread, in order, with a bounded number of decoded images alive.
+        {
+            std::vector<TextureKey> synchronous;std::set<TextureKey> seen;
+            const auto want=[&](const std::string& relativePath,TextureColorSpace space,float cutoff)
+            {
+                if(relativePath.empty()||(streamer&&cutoff<=0))return;
+                const TextureKey key{relativePath,space,cutoff};
+                if(!seen.insert(key).second)return;
+                if(streamer&&streamer->Find({directory/std::filesystem::u8path(relativePath),space,cutoff}))return;
+                synchronous.push_back(key);
+            };
+            for(const auto& source:asset.materials)
+            {
+                want(source.albedoTexture,TextureColorSpace::SRGB,source.alphaMasked?source.alphaCutoff:0.0f);
+                want(source.normalTexture,TextureColorSpace::Linear,0);want(source.roughnessTexture,TextureColorSpace::Linear,0);
+                want(source.metallicTexture,TextureColorSpace::Linear,0);want(source.emissiveTexture,TextureColorSpace::SRGB,0);
+                want(source.occlusionTexture,TextureColorSpace::Linear,0);
+            }
+            const size_t workers=std::clamp<size_t>(std::thread::hardware_concurrency(),2,16)-1,window=workers*2;
+            std::deque<std::future<std::shared_ptr<TextureData>>> decoding;size_t next=0;
+            const auto launch=[&]{const auto& [relativePath,space,cutoff]=synchronous[next++];const auto path=directory/std::filesystem::u8path(relativePath);
+                decoding.push_back(std::async(std::launch::async,[path,space=space,cutoff=cutoff]{return Texture::Decode(path,space,cutoff);}));};
+            for(size_t done=0;done<synchronous.size();++done)
+            {
+                while(next<synchronous.size()&&decoding.size()<window)launch();
+                auto data=decoding.front().get();decoding.pop_front();
+                const auto& key=synchronous[done];const auto& [relativePath,space,cutoff]=key;
+                std::shared_ptr<const Texture> texture=Texture::Create(device,context,*data);data.reset();
+                if(streamer)texture=streamer->Adopt({directory/std::filesystem::u8path(relativePath),space,cutoff},std::move(texture));
+                textures.emplace(key,std::move(texture));
+            }
+        }
         const auto loadTexture = [&](const std::string& relativePath, TextureColorSpace space, float cutoff = 0.0f)
             -> std::shared_ptr<const Texture>
         {

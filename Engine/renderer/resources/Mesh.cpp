@@ -2,6 +2,7 @@
 #include <string>
 #include <limits>
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <stdexcept>
 
@@ -43,7 +44,7 @@ namespace e999
         m_IndexBuffer(device, context, indices.data(), static_cast<UINT>(indices.size() * sizeof(std::uint16_t)), D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
         m_IndexCount(static_cast<UINT>(indices.size()))
     {
-        ComputeBounds(vertices);SetMorphs(device,context,{});
+        ComputeBounds(vertices);BuildClusters(vertices,indices);SetMorphs(device,context,{});
     }
 
     Mesh::Mesh(const D3D12Device& device, D3D12CommandContext& context,
@@ -52,7 +53,49 @@ namespace e999
         m_IndexBuffer(device, context, indices.data(), static_cast<UINT>(indices.size() * sizeof(std::uint32_t)), D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
         m_IndexCount(static_cast<UINT>(indices.size())), m_IndexFormat(DXGI_FORMAT_R32_UINT)
     {
-        ComputeBounds(vertices);SetMorphs(device,context,{});
+        ComputeBounds(vertices);BuildClusters(vertices,indices);SetMorphs(device,context,{});
+    }
+    template<class Index> void Mesh::BuildClusters(const std::vector<MeshVertex>& vertices, const std::vector<Index>& indices)
+    {
+        const size_t triangles=indices.size()/3;
+        if (triangles<2*ClusterTriangles) return;
+        for (size_t first=0;first<triangles;first+=ClusterTriangles)
+        {
+            const size_t count=std::min<size_t>(ClusterTriangles,triangles-first);
+            Cluster cluster{static_cast<UINT>(first*3),static_cast<UINT>(count*3),{FLT_MAX,FLT_MAX,FLT_MAX},{-FLT_MAX,-FLT_MAX,-FLT_MAX}};
+            for (size_t i=first*3;i<(first+count)*3;++i)
+            {
+                const float* p=vertices[indices[i]].position;
+                cluster.minimum={std::min(cluster.minimum.x,p[0]),std::min(cluster.minimum.y,p[1]),std::min(cluster.minimum.z,p[2])};
+                cluster.maximum={std::max(cluster.maximum.x,p[0]),std::max(cluster.maximum.y,p[1]),std::max(cluster.maximum.z,p[2])};
+            }
+            m_Clusters.push_back(cluster);
+        }
+    }
+    void SpatialTriangleOrder(const std::vector<MeshVertex>& vertices, std::vector<std::uint32_t>& indices)
+    {
+        const size_t triangles=indices.size()/3;
+        if (triangles<2*Mesh::ClusterTriangles || vertices.empty()) return;
+        float low[3]={FLT_MAX,FLT_MAX,FLT_MAX},high[3]={-FLT_MAX,-FLT_MAX,-FLT_MAX};
+        for (const auto& v:vertices) for (int a=0;a<3;++a){low[a]=std::min(low[a],v.position[a]);high[a]=std::max(high[a],v.position[a]);}
+        // 5 bits per axis (32768 cells): fine enough for clusters, coarse enough to keep source order.
+        const auto spread=[](std::uint32_t v){v&=31u;v=(v|(v<<8))&0x0300F00Fu;v=(v|(v<<4))&0x030C30C3u;v=(v|(v<<2))&0x09249249u;return v;};
+        std::vector<std::pair<std::uint32_t,std::uint32_t>> keys(triangles);
+        for (size_t t=0;t<triangles;++t)
+        {
+            std::uint32_t cell[3];
+            for (int a=0;a<3;++a)
+            {
+                const float centre=(vertices[indices[t*3]].position[a]+vertices[indices[t*3+1]].position[a]+vertices[indices[t*3+2]].position[a])/3;
+                const float extent=high[a]-low[a];
+                cell[a]=extent>0?std::min(31u,static_cast<std::uint32_t>((centre-low[a])/extent*32)):0u;
+            }
+            keys[t]={spread(cell[0])|(spread(cell[1])<<1)|(spread(cell[2])<<2),static_cast<std::uint32_t>(t)};
+        }
+        std::stable_sort(keys.begin(),keys.end(),[](const auto& a,const auto& b){return a.first<b.first;});
+        std::vector<std::uint32_t> ordered(indices.size());
+        for (size_t t=0;t<triangles;++t) std::copy_n(indices.begin()+keys[t].second*3,3,ordered.begin()+t*3);
+        indices.swap(ordered);
     }
     void Mesh::SetMorphs(const D3D12Device& device,D3D12CommandContext& context,const std::vector<MorphVertex>& vertices){MorphVertex zero{};m_HasMorphs=!vertices.empty();m_MorphBuffer=std::make_unique<D3D12Buffer>(device,context,vertices.empty()?&zero:vertices.data(),UINT(vertices.empty()?sizeof(zero):vertices.size()*sizeof(MorphVertex)),D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);}
     D3D12_VERTEX_BUFFER_VIEW Mesh::GetMorphView()const{return {m_MorphBuffer->GetGpuAddress(),m_MorphBuffer->GetSizeInBytes(),m_HasMorphs?UINT(sizeof(MorphVertex)):0};}
@@ -72,11 +115,20 @@ namespace e999
 
     bool Mesh::IsVisible(DirectX::FXMMATRIX localToClip, float windStrength) const
     {
+        return IsBoxVisible(m_Min,m_Max,localToClip,windStrength);
+    }
+    bool Mesh::IsClusterVisible(const Cluster& cluster, DirectX::FXMMATRIX localToClip, float windStrength) const
+    {
+        return IsBoxVisible(cluster.minimum,cluster.maximum,localToClip,windStrength);
+    }
+    bool Mesh::IsBoxVisible(DirectX::XMFLOAT3 minimum, DirectX::XMFLOAT3 maximum, DirectX::FXMMATRIX localToClip, float windStrength) const
+    {
         using namespace DirectX;
+        // Wind sway grows with height above the mesh origin (whole-mesh top, so clusters bend like the mesh).
         const float height = std::max(m_Max.y+0.5f,0.0f);
         const float sway = std::clamp(windStrength,0.0f,0.5f)*height*height*1.25f;
-        const XMFLOAT3 low{m_Min.x-sway*0.35f,m_Min.y,m_Min.z-sway};
-        const XMFLOAT3 high{m_Max.x+sway*0.35f,m_Max.y,m_Max.z+sway};
+        const XMFLOAT3 low{minimum.x-sway*0.35f,minimum.y,minimum.z-sway};
+        const XMFLOAT3 high{maximum.x+sway*0.35f,maximum.y,maximum.z+sway};
         unsigned outside = 63;
         for (unsigned corner=0;corner<8;++corner)
         {

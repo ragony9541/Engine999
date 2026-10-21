@@ -34,6 +34,8 @@ namespace e999
         void Request(const TextureRequest& request);
         // Synchronous load into the resident set (alpha-tested textures feed OMM baking).
         std::shared_ptr<const Texture> Load(const D3D12Device&, D3D12CommandContext&, const TextureRequest& request);
+    // Load() for a texture the caller already decoded (parallel model loading): resident copy wins.
+    std::shared_ptr<const Texture> Adopt(const TextureRequest& request, std::shared_ptr<const Texture> texture);
         // Uploads decoded textures until the budget is spent. Returns how many became resident.
         // Rethrows the first decode failure (missing/corrupt file) with its path.
         unsigned Pump(const D3D12Device&, D3D12CommandContext&, double budgetMilliseconds = 4.0);

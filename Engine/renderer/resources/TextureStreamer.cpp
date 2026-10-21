@@ -71,6 +71,10 @@ namespace e999
         {std::lock_guard lock(m_Mutex);if(m_Resident.count(request)||!m_InFlight.emplace(request,true).second)return;m_Queue.push_back(request);}
         m_Wake.notify_one();
     }
+    std::shared_ptr<const Texture> TextureStreamer::Adopt(const TextureRequest& request,std::shared_ptr<const Texture> texture)
+    {
+        std::lock_guard lock(m_Mutex);return m_Resident.emplace(request,std::move(texture)).first->second;
+    }
     std::shared_ptr<const Texture> TextureStreamer::Load(const D3D12Device& device,D3D12CommandContext& context,const TextureRequest& request)
     {
         if(request.Empty())return {};if(auto resident=Find(request))return resident;
