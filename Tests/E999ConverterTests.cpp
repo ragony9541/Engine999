@@ -117,7 +117,10 @@ int main(int argc, char** argv)
             Glb(input,altered,binary);
             Reject([&]{e999::ConvertGlb(input,path);}); Check(!fs::exists(path),"Rejected conversion wrote output");
         };
-        bad(Replace(json,"\"alphaMode\":\"MASK\"","\"alphaMode\":\"BLEND\""),bin);
+        // BLEND has no sorted transparency yet: it imports as an alpha mask (cutoff 0.5) with a warning.
+        Glb(input,Replace(json,"\"alphaMode\":\"MASK\"","\"alphaMode\":\"BLEND\""),bin);
+        {const auto path=directory/"blend.E999";e999::ConvertGlb(input,path);const auto blended=e999::E999File::Load(path).materials[0];
+         Check(blended.alphaMasked&&blended.alphaCutoff==.5f,"BLEND did not import as an alpha mask");}
         bad(Replace(json,"\"version\":\"2.0\"","\"version\":\"1.0\""),bin);
         bad(Replace(json,"\"scale\":[2,3,4]","\"scale\":[0,3,4]"),bin);
         bad(Replace(json,"\"children\":[1,2]","\"children\":[0,1,2]"),bin);

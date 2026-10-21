@@ -1327,7 +1327,7 @@ if(BUILD_TESTING AND E999_SHARC AND TARGET DxrShaders)
  add_executable(SharcTests Tests/SharcTests.cpp)
  target_link_libraries(SharcTests PRIVATE EngineRuntime d3dcompiler)
  add_dependencies(SharcTests DxrShaders)
- add_test(NAME SharcTests COMMAND SharcTests)
+ add_test(NAME SharcTests COMMAND SharcTests --quick) # debug layer; full GBV compiles the path-tracing PSO for over an hour: run without --quick
  set_tests_properties(SharcTests PROPERTIES TIMEOUT 3600 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
 endif()
 
