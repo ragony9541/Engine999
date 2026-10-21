@@ -75,6 +75,8 @@ public:
     const std::array<double,RtTimingMarks-1>& GetPassMilliseconds() const { return m_PassMilliseconds; }
     void Complete(UINT slot);
     void SetAccumulationEnabled(bool enabled) { if(m_Accumulate!=enabled) { m_Accumulate=enabled; m_HasHistory=false; } }
+        // Frames averaged into the current still image (0 while the camera, lights or objects change).
+        UINT AccumulatedSamples() const { return m_Samples; }
     void SetExposureEV(float ev);
     // GPU auto exposure: centre-weighted log-average luminance, adapted at `speed` (0.1..10 /s).
     // SetExposureEV becomes the compensation. Grading: saturation 0..2, contrast 0.5..2,

@@ -91,14 +91,15 @@ int wmain(int argc,wchar_t** argv){try{
   std::cout<<renderer<<' '<<scenario<<": frame "<<mean<<" ms (1% "<<slow<<"), GPU "<<gpuMean<<" ms, VRAM "<<vram()<<" MiB "<<detail<<'\n';};
  const XMFLOAT3 sunDirection=SunDirection(15,30,40);
  // Raster High.
- {D3D12Pipeline pipeline(device,Width,Height);pipeline.SetGpuProfiling(true);pipeline.SetTaaEnabled(true);pipeline.SetBloomEnabled(true);pipeline.SetGtaoEnabled(true);pipeline.SetSsaoEnabled(false);pipeline.SetSsaoSamples(32);pipeline.SetSsrEnabled(true);pipeline.SetSsrSteps(72);
+ // E999_BENCH_RTONLY=1 skips the raster measurements.
+ if(!std::getenv("E999_BENCH_RTONLY")){D3D12Pipeline pipeline(device,Width,Height);pipeline.SetGpuProfiling(true);pipeline.SetTaaEnabled(true);pipeline.SetBloomEnabled(true);pipeline.SetGtaoEnabled(true);pipeline.SetSsaoEnabled(false);pipeline.SetSsaoSamples(32);pipeline.SetSsrEnabled(true);pipeline.SetSsrSteps(72);
   pipeline.SetFogEnabled(true);pipeline.SetFogDensity(.0008f);pipeline.SetFogDistance(6,6);pipeline.SetSceneLighting(.6f,3);pipeline.SetSun(sunDirection,{1,.95f,.88f});pipeline.SetAutoExposureEnabled(true);
   // E999_BENCH_OFF="fog,ssr,gtao,taa,bloom" turns raster effects off (artifact hunting).
   if(const char* off=std::getenv("E999_BENCH_OFF")){const std::string o=off;if(o.find("fog")!=o.npos)pipeline.SetFogEnabled(false);if(o.find("ssr")!=o.npos)pipeline.SetSsrEnabled(false);if(o.find("gtao")!=o.npos)pipeline.SetGtaoEnabled(false);
    if(o.find("taa")!=o.npos)pipeline.SetTaaEnabled(false);if(o.find("bloom")!=o.npos)pipeline.SetBloomEnabled(false);}
   for(int pass=0;pass<2;++pass){
    // E999_BENCH_QUICK=1: raster without bake or RT (optimisation loops).
-   if(pass==1){if(device.GetRaytracingTier()<D3D12_RAYTRACING_TIER_1_1||std::getenv("E999_BENCH_QUICK"))break;const auto start=Clock::now();D3D12LightBaker::Settings settings;settings.spacing=std::max(1.f,std::max(size.x,size.z)/24);settings.maxProbes=8192;settings.sky.enabled=true;settings.sky.timeOfDay=15;settings.sky.azimuth=30;
+   if(pass==1){if(device.GetRaytracingTier()<D3D12_RAYTRACING_TIER_1_1||std::getenv("E999_BENCH_QUICK")||std::getenv("E999_BENCH_NOBAKE"))break;const auto start=Clock::now();D3D12LightBaker::Settings settings;settings.spacing=std::max(1.f,std::max(size.x,size.z)/24);settings.maxProbes=8192;settings.sky.enabled=true;settings.sky.timeOfDay=15;settings.sky.azimuth=30;
     D3D12LightBaker baker(device,context,level,settings);while(!baker.Step(context,1000)){}context.WaitForGpu();const auto& r=baker.Result();if(!std::getenv("E999_BENCH_NOAPPLY"))pipeline.SetBakedLighting(device,&r);
     {std::vector<float> l0;for(size_t p=0;p<r.Count();++p)l0.push_back(.2126f*r.red[p].x+.7152f*r.green[p].x+.0722f*r.blue[p].x);std::sort(l0.begin(),l0.end());const float median=l0[l0.size()/2];
      std::cout<<"probe irradiance/pi L0: p10 "<<l0[l0.size()/10]<<" median "<<median<<" p90 "<<l0[l0.size()*9/10]<<", below 2% of median: "<<std::count_if(l0.begin(),l0.end(),[&](float v){return v<median*.02f;})<<" / "<<l0.size()<<'\n';}
@@ -117,7 +118,9 @@ int wmain(int argc,wchar_t** argv){try{
  if(device.GetRaytracingTier()>=D3D12_RAYTRACING_TIER_1_1&&!std::getenv("E999_BENCH_QUICK")){
   const auto prepare=Clock::now();D3D12RtRenderer renderer(device);renderer.Resize(Width,Height);renderer.SetPathOptions(true,3,true);renderer.SetReStirEnabled(device,context,true);renderer.SetReStirGiEnabled(context,true);renderer.SetBloom(true,.09f);renderer.SetFog(true,.0008f,6);
   AtmosphereSettings sky;sky.enabled=true;sky.timeOfDay=15;sky.azimuth=30;renderer.SetAtmosphere(context,sky);renderer.SetAutoExposure(true,1.5f);
-  const bool rr=device.Dlss()&&device.Dlss()->RayReconstructionSupported();if(rr)renderer.SetDlssOptions(device,context,2,0,1,true);else renderer.SetNrdEnabled(context,true);
+  // E999_BENCH_DENOISER=nrd forces NRD (what a game without nvngx_dlssd.dll gets).
+  const char* denoiser=std::getenv("E999_BENCH_DENOISER");
+  const bool rr=device.Dlss()&&device.Dlss()->RayReconstructionSupported()&&!(denoiser&&std::string(denoiser)=="nrd");if(rr)renderer.SetDlssOptions(device,context,2,0,1,true);else renderer.SetNrdEnabled(context,true);
   renderer.Prepare(device,context,level);context.WaitForGpu();std::cout<<"RT prepare (BLAS/TLAS, tables): "<<Ms(prepare)/1000<<" s, "<<(rr?"DLSS RR Quality":"NRD")<<'\n';
   D3D12DisplayScaler display(device);display.Resize(Width,Height,Width,Height);
   for(const bool moving:{false,true}){Camera camera;camera.SetFov(60);place(camera,.25f);std::vector<double> frames,gpu;std::array<double,D3D12RtRenderer::RtTimingMarks-1> sections{};
@@ -125,6 +128,17 @@ int wmain(int argc,wchar_t** argv){try{
     context.RenderRt(display.Source(),renderer,level,camera.GetViewProjection(aspect),camera.GetPosition(),true,&display,target.Get());if(device.Dlss()){device.Dlss()->Present(false);device.Dlss()->Present(true);}
     if(f>=warmup){frames.push_back(Ms(start));gpu.push_back(renderer.GetGpuMilliseconds());for(size_t s=0;s<sections.size();++s)sections[s]+=renderer.GetPassMilliseconds()[s];}}
    std::string detail="trace "+std::to_string(sections[2]/count)+" / dlss "+std::to_string(sections[6]/count)+" / setup "+std::to_string(sections[0]/count)+" ms";
-   Save(out/(std::string("rt-ultra-")+(moving?"moving":"still")+".png"),Pixels(device,context,target.Get()),Width,Height);report("rt-ultra",moving?"moving":"still",frames,gpu,detail);}}
+   auto image=Pixels(device,context,target.Get());
+   if(!moving){
+    // Temporal noise of the converged still image: mean / 99th percentile luminance change between
+    // consecutive frames (8-bit display values); a perfectly stable image scores 0.
+    std::vector<float> change;
+    for(int extra=0;extra<4;++extra){if(device.Dlss())device.Dlss()->Begin(warmup+count+extra);context.RenderRt(display.Source(),renderer,level,camera.GetViewProjection(aspect),camera.GetPosition(),true,&display,target.Get());if(device.Dlss()){device.Dlss()->Present(false);device.Dlss()->Present(true);}
+     const auto next=Pixels(device,context,target.Get());
+     if(extra==3&&std::getenv("E999_BENCH_DIFF")){std::vector<unsigned char> diff(next.size());for(size_t i=0;i<next.size();i+=4){for(int c=0;c<3;++c)diff[i+c]=(unsigned char)std::min(255,std::abs(int(next[i+c])-int(image[i+c]))*8);diff[i+3]=255;}Save(out/"rt-frame-difference.png",diff,Width,Height);}
+     for(size_t i=0;i<next.size();i+=4*7){const float a=.2126f*image[i]+.7152f*image[i+1]+.0722f*image[i+2],b=.2126f*next[i]+.7152f*next[i+1]+.0722f*next[i+2];change.push_back(std::abs(a-b));}image=next;}
+    std::sort(change.begin(),change.end());const double mean=std::accumulate(change.begin(),change.end(),0.0)/change.size();
+    detail+=" / temporal noise mean "+std::to_string(mean)+" p99 "+std::to_string(change[change.size()*99/100])+" / NRD dispatches "+std::to_string(renderer.NrdDispatchCount())+" / accumulated "+std::to_string(renderer.AccumulatedSamples());}
+   Save(out/(std::string("rt-ultra-")+(moving?"moving":"still")+".png"),image,Width,Height);report("rt-ultra",moving?"moving":"still",frames,gpu,detail);}}
  std::cout<<"done\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
