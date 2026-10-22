@@ -446,3 +446,7 @@ end
 `StudioGameSystemsSmoke`: embedded editor 실행, UI 노드와 GPU 물리, Stop/preview 복귀 및 기존 저장·복구 흐름.
 
 큰 맵 streaming과 독립 DXR 변경은 이번 범위에 포함하지 않았다. 기존 프로젝트 파일은 v8 호환을 유지하고 새 물리/애니메이션 설정은 Scripts에 보관한다.
+
+## 오디오 소스 노드 (2026-10-22)
+
+에디터 계층 창의 **Audio** 버튼으로 오디오 소스 노드(primitive 8)를 만든다. 인스펙터에서 **Audio clip**(Assets 아래 .wav/.ogg/.mp3/.m4a/.wma), **Volume**(0..4), **Loop**, **3D**(노드 위치에서 재생하고 노드를 따라감), **Play on Run**, **Mix bus**(sfx/music/voice/ui)를 정한다. 이 노드가 있으면 프로젝트를 형식 11로 저장한다. Run을 시작하면 Play on Run 노드가 재생되고, 스크립트에서는 `audio.source(entity.id)`로 재생 핸들(멈췄거나 자동 재생이 아니면 nil)을, `audio.start_source(entity.id)`로 노드 설정대로 다시 재생한다. 게임 내보내기에도 그대로 적용된다.

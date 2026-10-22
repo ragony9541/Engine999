@@ -1,5 +1,6 @@
 #pragma once
 #include "Engine/authoring/AuthoringSession.h"
+#include <cctype>
 #include <filesystem>
 namespace e999 {
 class ProjectDocument {
@@ -20,6 +21,7 @@ public:
  void AddGroup(const std::vector<std::uint64_t>&);void SetParent(std::uint64_t,std::uint64_t);void Ungroup();
  void Empty();void AddModel(const std::string& relativePath);
  static bool AssetPath(const std::string&);
+ static bool AudioAsset(const std::string& reference){auto extension=std::filesystem::u8path(reference).extension().u8string();for(auto& c:extension)c=char(std::tolower(static_cast<unsigned char>(c)));return extension==".wav"||extension==".ogg"||extension==".mp3"||extension==".m4a"||extension==".wma";}
  void ValidateAssets()const;
  bool UsesAsset(const std::string&)const;void RemapAsset(const std::string&,const std::string&);
 private:

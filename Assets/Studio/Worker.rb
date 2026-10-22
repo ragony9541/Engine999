@@ -576,6 +576,8 @@ while (line=STDIN.gets)
       scene.resolve(Integer(fields[0]),Integer(fields[1]))
     when 'WORLD'
       entities.fetch(Integer(fields[0])).world_position=fields.drop(1).map { |v| Float(v) }
+    when 'AUDIO_SOURCE'
+      id=Integer(fields[0]);audio.add_source(id,fields[1],Float(fields[2]),fields[3]=='1',fields[4]=='1',fields[5]=='1',Integer(fields[6]),entities[id]&.world_position)
     when 'INPUT'
       input.assign(fields)
     when 'TEXT'
@@ -634,7 +636,7 @@ while (line=STDIN.gets)
       scene.commands.each { |command| protocol.puts(command.join("\t")) };scene.commands.clear
       debug.values.each { |name,value| protocol.puts("WATCH\t#{escape.call(name)}\t#{escape.call(value)}") }
       skeletal.commands.each { |command| protocol.puts(command.join("\t")) };skeletal.commands.clear
-      audio.commands.each { |command| protocol.puts(command.join("\t")) };audio.commands.clear
+      audio.follow_sources(entities);audio.commands.each { |command| protocol.puts(command.join("\t")) };audio.commands.clear
       if state&&(json=state.packet);protocol.puts("STATE_DATA\t#{json}");end
       protocol.puts('UI_BEGIN')
       if (fonts=ui.font_update);protocol.puts(['UI_FONTS',*fonts].join("\t"));end

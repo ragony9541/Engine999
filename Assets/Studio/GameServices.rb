@@ -110,6 +110,25 @@ class StudioAudio
     @voices.delete(id);@commands<<['AUDIO','stop',id,'-',1,1,0,0,0,0,0]
   end
   def stop_all;@voices.clear;@commands<<['AUDIO','stop_all',0,'-',1,1,0,0,0,0,0];end
+  # Audio source nodes placed in the editor: Run plays the autoplay ones; audio.source(entity.id) is the
+  # sound handle (nil when stopped or not autoplay); audio.start_source(id) (re)starts it from the node.
+  BUS_ORDER=%i[sfx music voice ui].freeze
+  def add_source(id,path,volume,loop,spatial,autoplay,bus,position)
+    (@sources||={})[id]={path:path,volume:volume,loop:loop,spatial:spatial,bus:BUS_ORDER.fetch(bus,:sfx),position:position&.dup,voice:nil}
+    start_source(id) if autoplay
+  end
+  def start_source(id)
+    source=(@sources||{}).fetch(id) { raise "Entity #{id} is not an audio source" };stop(source[:voice]) if source[:voice]&&playing?(source[:voice])
+    source[:voice]=play(source[:path],volume:source[:volume],loop:source[:loop],position:source[:spatial] ? source[:position] : nil,bus:source[:bus])
+  end
+  def source(id);voice=(@sources||{}).dig(id,:voice);voice&&playing?(voice) ? voice : nil;end
+  # Spatial sources follow their node (called once per frame with the current entities).
+  def follow_sources(entities)
+    (@sources||{}).each do |id,source|
+      next unless source[:spatial]&&(entity=entities[id])&&entity.world_position!=source[:position]
+      source[:position]=entity.world_position.dup;update(source[:voice],position:source[:position]) if source[:voice]&&playing?(source[:voice])
+    end
+  end
   # Room reverb on every sound: audio.reverb(:hall, mix: 0.35). Presets :off :room :hall :cave
   # :forest :underwater (I3DL2), mix 0..1 (wet level).
   REVERBS=%i[off room hall cave forest underwater].freeze

@@ -23,7 +23,7 @@ struct NavPathResult {std::uint64_t token=0;int status=0;std::vector<std::array<
 struct AuthoringObject {
  std::uint64_t id=0,parent=0;
  std::string name="Object",script;
- unsigned primitive=0; // cube=0, sphere=1, model=2, group=3, point light=4, spot light=5, camera=6, decal=7
+ unsigned primitive=0; // cube=0, sphere=1, model=2, group=3, point light=4, spot light=5, camera=6, decal=7, audio source=8
  std::string model,albedo,normal,roughnessMap,metallicMap,prefab;std::uint64_t prefabNode=0;
  // C-9: height map (Raster parallax occlusion mapping) and relief depth in UV units 0..0.2.
  std::string heightMap;float heightScale=.04f;
@@ -36,10 +36,13 @@ struct AuthoringObject {
  // Material extras (project format 10), applied with the colour / roughness / metallic above: primitives
  // always, models when overrideMaterial is set. Emissive is linear HDR radiance (0..1000).
  std::array<float,3> emissive{0,0,0};float normalStrength=1,alphaCutoff=.5f;bool alphaMask=false,alphaBlend=false,doubleSided=false;std::array<float,2> uvScale{1,1};
+ // Audio source (primitive 8, project format 11): clip under Assets, volume 0..4, bus 0 sfx / 1 music / 2 voice / 3 ui.
+ // Run plays autoplay sources; spatial ones sit at the node and follow it.
+ std::string audio;float audioVolume=1;bool audioLoop=true,audioSpatial=true,audioAutoplay=true;unsigned audioBus=0;
  bool MaterialExtras()const{const AuthoringObject d;return emissive!=d.emissive||normalStrength!=d.normalStrength||alphaCutoff!=d.alphaCutoff||alphaMask!=d.alphaMask||alphaBlend!=d.alphaBlend||doubleSided!=d.doubleSided||uvScale!=d.uvScale;}
  bool enabled=true,castsShadow=true,primaryCamera=false;float lightIntensity=35,lightRange=25,innerAngle=18,outerAngle=28,cameraFov=45;
  BodyType body=BodyType::None;float mass=1,friction=.5f,restitution=.1f;
- bool operator==(const AuthoringObject& o)const{return id==o.id&&parent==o.parent&&name==o.name&&script==o.script&&primitive==o.primitive&&model==o.model&&albedo==o.albedo&&normal==o.normal&&roughnessMap==o.roughnessMap&&metallicMap==o.metallicMap&&overrideMaterial==o.overrideMaterial&&position==o.position&&rotation==o.rotation&&scale==o.scale&&color==o.color&&roughness==o.roughness&&metallic==o.metallic&&body==o.body&&mass==o.mass&&friction==o.friction&&restitution==o.restitution&&enabled==o.enabled&&castsShadow==o.castsShadow&&primaryCamera==o.primaryCamera&&lightIntensity==o.lightIntensity&&lightRange==o.lightRange&&innerAngle==o.innerAngle&&outerAngle==o.outerAngle&&cameraFov==o.cameraFov&&prefab==o.prefab&&prefabNode==o.prefabNode&&heightMap==o.heightMap&&heightScale==o.heightScale&&materialGraph==o.materialGraph&&emissive==o.emissive&&normalStrength==o.normalStrength&&alphaCutoff==o.alphaCutoff&&alphaMask==o.alphaMask&&alphaBlend==o.alphaBlend&&doubleSided==o.doubleSided&&uvScale==o.uvScale;}
+ bool operator==(const AuthoringObject& o)const{return id==o.id&&parent==o.parent&&name==o.name&&script==o.script&&primitive==o.primitive&&model==o.model&&albedo==o.albedo&&normal==o.normal&&roughnessMap==o.roughnessMap&&metallicMap==o.metallicMap&&overrideMaterial==o.overrideMaterial&&position==o.position&&rotation==o.rotation&&scale==o.scale&&color==o.color&&roughness==o.roughness&&metallic==o.metallic&&body==o.body&&mass==o.mass&&friction==o.friction&&restitution==o.restitution&&enabled==o.enabled&&castsShadow==o.castsShadow&&primaryCamera==o.primaryCamera&&lightIntensity==o.lightIntensity&&lightRange==o.lightRange&&innerAngle==o.innerAngle&&outerAngle==o.outerAngle&&cameraFov==o.cameraFov&&prefab==o.prefab&&prefabNode==o.prefabNode&&heightMap==o.heightMap&&heightScale==o.heightScale&&materialGraph==o.materialGraph&&emissive==o.emissive&&normalStrength==o.normalStrength&&alphaCutoff==o.alphaCutoff&&alphaMask==o.alphaMask&&alphaBlend==o.alphaBlend&&doubleSided==o.doubleSided&&uvScale==o.uvScale&&audio==o.audio&&audioVolume==o.audioVolume&&audioLoop==o.audioLoop&&audioSpatial==o.audioSpatial&&audioAutoplay==o.audioAutoplay&&audioBus==o.audioBus;}
 };
 struct AuthoringSession {
  std::filesystem::path assetRoot;std::string sceneName;
