@@ -163,7 +163,7 @@ namespace e999
             w.String(m.name); w.Floats(m.baseColor); w.Floats(m.uvScale);
             w.F32(m.roughness); w.F32(m.metallic); w.F32(m.normalStrength); w.F32(m.alphaCutoff);
             w.F32(m.indexOfRefraction); w.F32(m.transmission); w.F32(m.thickness);
-            w.U32((m.alphaMasked ? 1u : 0u) | (m.doubleSided ? 2u : 0u) | (m.glass ? 4u : 0u));
+            w.U32((m.alphaMasked ? 1u : 0u) | (m.doubleSided ? 2u : 0u) | (m.glass ? 4u : 0u) | (m.alphaBlend ? 8u : 0u));
             w.String(m.albedoTexture); w.String(m.normalTexture); w.String(m.roughnessTexture); w.String(m.metallicTexture);w.U32(m.characterType);w.F32(m.scatter);w.F32(m.wetness);w.F32(m.anisotropy);
             w.Floats(m.emissive); w.F32(m.emissiveStrength); w.String(m.emissiveTexture); w.String(m.occlusionTexture); w.F32(m.occlusionStrength);
             w.F32(m.clearcoat); w.F32(m.clearcoatRoughness); w.Floats(m.sheenColor); w.F32(m.sheenRoughness);
@@ -221,8 +221,8 @@ namespace e999
             AssetMaterial m; m.name = r.String(); r.Floats(m.baseColor); r.Floats(m.uvScale);
             m.roughness = r.F32(); m.metallic = r.F32(); m.normalStrength = r.F32(); m.alphaCutoff = r.F32();
             m.indexOfRefraction = r.F32(); m.transmission = r.F32(); m.thickness = r.F32();
-            const auto flags = r.U32(); Require((flags & ~7u) == 0, "unsupported material flags");
-            m.alphaMasked = (flags & 1) != 0; m.doubleSided = (flags & 2) != 0; m.glass = (flags & 4) != 0;
+            const auto flags = r.U32(); Require((flags & ~15u) == 0, "unsupported material flags");
+            m.alphaMasked = (flags & 1) != 0; m.doubleSided = (flags & 2) != 0; m.glass = (flags & 4) != 0; m.alphaBlend = (flags & 8) != 0;
             m.albedoTexture = r.String(); m.normalTexture = r.String(); m.roughnessTexture = r.String(); m.metallicTexture = r.String();if(version>=3){m.characterType=r.U32();m.scatter=r.F32();m.wetness=r.F32();m.anisotropy=r.F32();}
             if(version>=5){r.Floats(m.emissive);m.emissiveStrength=r.F32();m.emissiveTexture=r.String();m.occlusionTexture=r.String();m.occlusionStrength=r.F32();}
             if(version>=6){m.clearcoat=r.F32();m.clearcoatRoughness=r.F32();r.Floats(m.sheenColor);m.sheenRoughness=r.F32();}

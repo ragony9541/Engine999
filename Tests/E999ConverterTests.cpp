@@ -117,10 +117,10 @@ int main(int argc, char** argv)
             Glb(input,altered,binary);
             Reject([&]{e999::ConvertGlb(input,path);}); Check(!fs::exists(path),"Rejected conversion wrote output");
         };
-        // BLEND has no sorted transparency yet: it imports as an alpha mask (cutoff 0.5) with a warning.
+        // BLEND imports as alpha blending (cutoff 0.5 for shadows and RT).
         Glb(input,Replace(json,"\"alphaMode\":\"MASK\"","\"alphaMode\":\"BLEND\""),bin);
         {const auto path=directory/"blend.E999";e999::ConvertGlb(input,path);const auto blended=e999::E999File::Load(path).materials[0];
-         Check(blended.alphaMasked&&blended.alphaCutoff==.5f,"BLEND did not import as an alpha mask");}
+         Check(blended.alphaBlend&&!blended.alphaMasked&&blended.alphaCutoff==.5f,"BLEND did not import as alpha blending");}
         bad(Replace(json,"\"version\":\"2.0\"","\"version\":\"1.0\""),bin);
         bad(Replace(json,"\"scale\":[2,3,4]","\"scale\":[0,3,4]"),bin);
         bad(Replace(json,"\"children\":[1,2]","\"children\":[0,1,2]"),bin);
@@ -131,6 +131,13 @@ int main(int argc, char** argv)
         auto corrupt=bin; corrupt[96]=255; bad(json,corrupt);
         Glb(input,json,bin); auto truncated=Read(input); truncated.pop_back(); Write(input,truncated);
         Reject([&]{e999::ConvertGlb(input,directory/"truncated.E999");});
+        // KHR_materials_pbrSpecularGlossiness converts to metallic-roughness: dielectric grey and a gold metal.
+        {auto specGloss=[&](const std::string& extension){Glb(input,Replace(json,"\"doubleSided\":true}","\"doubleSided\":true,\"extensions\":{\"KHR_materials_pbrSpecularGlossiness\":"+extension+"}}"),bin);
+             static int run=0;const auto path=directory/("specgloss"+std::to_string(run++)+".E999");e999::ConvertGlb(input,path);return e999::E999File::Load(path).materials[0];};
+         const auto grey=specGloss("{\"diffuseFactor\":[0.5,0.5,0.5,1],\"specularFactor\":[0.04,0.04,0.04],\"glossinessFactor\":0.25}");
+         Check(grey.metallic<.02f&&std::abs(grey.roughness-.75f)<1e-4f&&std::abs(grey.baseColor[0]-.5f)<.01f&&grey.roughnessTexture.empty()&&grey.metallicTexture.empty(),"Dielectric spec-gloss conversion wrong");
+         const auto gold=specGloss("{\"diffuseFactor\":[0,0,0,1],\"specularFactor\":[1.0,0.78,0.34],\"glossinessFactor\":1}");
+         Check(gold.metallic>.95f&&gold.roughness<.01f&&std::abs(gold.baseColor[0]-1)<.03f&&std::abs(gold.baseColor[2]-.34f)<.05f,"Metal spec-gloss conversion wrong");}
         Glb(input,Replace(json,"\"NORMAL\":1,",""),bin);
         e999::ConvertGlb(input,directory/"flat.E999");
         Check(e999::E999File::Load(directory/"flat.E999").meshes[0].vertices[0].normal[2]==-1,"Flat normal generation failed");

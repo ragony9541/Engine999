@@ -193,8 +193,20 @@ namespace e999
         bakedRange.NumDescriptors = 3;
         parameters[10] = parameters[1];
         parameters[10].DescriptorTable.pDescriptorRanges = &bakedRange;
-        root.NumParameters = 11;
-        root.pParameters = parameters;
+        // Projected decal maps (t0..t31, space1) and their constants (b3).
+        D3D12_DESCRIPTOR_RANGE decalRange = range;
+        decalRange.BaseShaderRegister = 0;
+        decalRange.RegisterSpace = 1;
+        decalRange.NumDescriptors = DecalMapDescriptors;
+        D3D12_ROOT_PARAMETER extended[13];
+        std::copy(std::begin(parameters), std::end(parameters), extended);
+        extended[11] = parameters[1];
+        extended[11].DescriptorTable.pDescriptorRanges = &decalRange;
+        extended[12] = parameter;
+        extended[12].Descriptor.ShaderRegister = 3;
+        extended[12].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        root.NumParameters = 13;
+        root.pParameters = extended;
         root.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
         Microsoft::WRL::ComPtr<ID3DBlob> serialized;
         Microsoft::WRL::ComPtr<ID3DBlob> errors;
@@ -248,6 +260,8 @@ namespace e999
         pipeline.SampleDesc.Count = 1;
         Check(device.GetDevice()->CreateGraphicsPipelineState(&pipeline,
             IID_PPV_ARGS(m_State.GetAddressOf())), "Cube pipeline creation failed.");
+        m_ShaderPath = shaderPath; m_Inputs = inputs; m_MainVs = vs; m_OpaqueDesc = pipeline;
+        m_OpaqueDesc.InputLayout = { m_Inputs.data(), static_cast<UINT>(m_Inputs.size()) };
         auto depthReusePipeline=pipeline;
         depthReusePipeline.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_LESS_EQUAL;
         depthReusePipeline.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ZERO;
@@ -692,6 +706,10 @@ namespace e999
         Check(m_Device->CreateCommittedResource(&lightHeap, D3D12_HEAP_FLAG_NONE,
             &lightBuffer, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
             IID_PPV_ARGS(m_LightConstants.GetAddressOf())), "Light constant buffer failed.");
+        lightBuffer.Width = 16 + 128 * Scene::MaxProjectedDecals;
+        for (auto& buffer : m_DecalConstants)
+            Check(m_Device->CreateCommittedResource(&lightHeap, D3D12_HEAP_FLAG_NONE,
+                &lightBuffer, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(buffer.GetAddressOf())), "Decal constant buffer failed.");
         Log::Info("TAA and per-object motion vectors ready.");
         Log::Info("HDR and half-resolution Bloom ready.");
     }
@@ -860,9 +878,45 @@ namespace e999
         m_Device->CreateShaderResourceView(m_OitAccumulation.Get(),nullptr,srv); srv.ptr+=m_SrvDescriptorSize;
         m_Device->CreateShaderResourceView(m_OitRevealage.Get(),nullptr,srv);
     }
+    void D3D12Pipeline::EnsureDecalStates()
+    {
+        if (m_DecalState) return;
+        const auto main = CompileShader(m_ShaderPath, "PSMainDecals", "ps_5_1"), fast = CompileShader(m_ShaderPath, "FastDecalsPS", "ps_5_1");
+        auto desc = m_OpaqueDesc;
+        const auto build = [&](ID3DBlob* ps, bool twoSided, bool reuse, Microsoft::WRL::ComPtr<ID3D12PipelineState>& state)
+        {
+            auto d = desc;
+            d.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+            if (twoSided) d.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+            if (reuse) { d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL; d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO; }
+            Check(m_Device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(state.ReleaseAndGetAddressOf())), "Decal surface pipeline failed.");
+        };
+        build(main.Get(), false, false, m_DecalState); build(main.Get(), true, false, m_DecalDoubleSidedState);
+        build(main.Get(), false, true, m_DecalDepthReuseState); build(main.Get(), true, true, m_DecalDepthReuseDoubleSidedState);
+        build(fast.Get(), false, false, m_DecalFastState); build(fast.Get(), true, false, m_DecalFastDoubleSidedState);
+    }
+
+    // Alpha blending (glTF BLEND): opaque shading with straight alpha over HDR colour, the destination
+    // alpha kept; built the first time a scene has a blended material.
+    void D3D12Pipeline::EnsureBlendStates()
+    {
+        if (m_BlendState) return;
+        auto blendPipeline = m_OpaqueDesc;
+        auto& target = blendPipeline.BlendState.RenderTarget[0];
+        target.BlendEnable = TRUE;
+        target.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+        target.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+        target.SrcBlendAlpha = D3D12_BLEND_ZERO;
+        target.DestBlendAlpha = D3D12_BLEND_ONE;
+        blendPipeline.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        Check(m_Device->CreateGraphicsPipelineState(&blendPipeline, IID_PPV_ARGS(m_BlendState.GetAddressOf())), "Alpha blend pipeline failed.");
+        blendPipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        Check(m_Device->CreateGraphicsPipelineState(&blendPipeline, IID_PPV_ARGS(m_BlendDoubleSidedState.GetAddressOf())), "Two-sided alpha blend pipeline failed.");
+    }
+
     void D3D12Pipeline::PrepareTextureDescriptors(const Scene& scene)
     {
-        if (scene.GetObjects().size() > (D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 - 11 - m_ObjectProbes.size()*3) / MaterialDescriptors)
+        if (scene.GetObjects().size() > (D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 - 14 - DecalMapDescriptors - m_ObjectProbes.size()*3) / MaterialDescriptors)
             throw std::runtime_error("Too many scene texture descriptors.");
         std::vector<std::shared_ptr<const Texture>> descriptorTextures;
         descriptorTextures.reserve(scene.GetObjects().size()*MaterialDescriptors);
@@ -876,6 +930,11 @@ namespace e999
             descriptorTextures.push_back(object.material.occlusionTexture);
             descriptorTextures.push_back(object.material.heightTexture);
         }
+        for (const auto& decal : scene.GetProjectedDecals())
+        {
+            descriptorTextures.push_back(decal.albedoTexture);
+            descriptorTextures.push_back(decal.normalTexture);
+        }
         const bool hdri = m_Environment.IsHdriEnabled();
         if (m_TextureDescriptorsReady && m_CachedHdri == hdri && m_CachedTextures == descriptorTextures) return;
         // SRV descriptors do not own their resources. Retain the exact probe
@@ -884,7 +943,7 @@ namespace e999
         environments.clear();
         environments.push_back(m_Environment);
         for (const auto& probe:m_ObjectProbes) if(probe) environments.push_back(*probe);
-        m_BakedDescriptor = static_cast<UINT>(scene.GetObjects().size()) * MaterialDescriptors + 11 + static_cast<UINT>(m_ObjectProbes.size())*3; const UINT required = m_BakedDescriptor + 3;
+        m_BakedDescriptor = static_cast<UINT>(scene.GetObjects().size()) * MaterialDescriptors + 11 + static_cast<UINT>(m_ObjectProbes.size())*3; m_DecalDescriptor = m_BakedDescriptor + 3; const UINT required = m_DecalDescriptor + DecalMapDescriptors;
         if (m_ShadowSrvHeap->GetDesc().NumDescriptors < required)
         {
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
@@ -965,6 +1024,11 @@ namespace e999
         {auto baked=m_ShadowSrvHeap->GetCPUDescriptorHandleForHeapStart();baked.ptr+=static_cast<SIZE_T>(m_SrvDescriptorSize)*m_BakedDescriptor;
          D3D12_SHADER_RESOURCE_VIEW_DESC volume{};volume.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;volume.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE3D;volume.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;volume.Texture3D.MipLevels=1;
          for(auto& texture:m_Baked){m_Device->CreateShaderResourceView(m_BakedEnabled?texture.Get():nullptr,&volume,baked);baked.ptr+=m_SrvDescriptorSize;}}
+        {auto decal=m_ShadowSrvHeap->GetCPUDescriptorHandleForHeapStart();decal.ptr+=static_cast<SIZE_T>(m_SrvDescriptorSize)*m_DecalDescriptor;
+         D3D12_SHADER_RESOURCE_VIEW_DESC view{};view.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+         const auto& decals=scene.GetProjectedDecals();
+         for(UINT slot=0;slot<DecalMapDescriptors;++slot){const size_t index=slot/2;const std::shared_ptr<const Texture>* map=index<decals.size()?(slot%2?&decals[index].normalTexture:&decals[index].albedoTexture):nullptr;const auto* texture=map&&*map?map->get():nullptr;
+          view.Format=texture?texture->GetViewFormat():DXGI_FORMAT_R8G8B8A8_UNORM;view.Texture2D.MipLevels=texture?texture->GetMipCount():1;m_Device->CreateShaderResourceView(texture?texture->GetResource():nullptr,&view,decal);decal.ptr+=m_SrvDescriptorSize;}}
         m_CachedTextures = std::move(descriptorTextures);
         m_CachedHdri = hdri;
         m_TextureDescriptorsReady = true;
@@ -1252,14 +1316,14 @@ namespace e999
             const UINT textureFlags = (material.albedoTexture ? 1u : 0u) | (material.normalTexture ? 2u : 0u)
                 | (material.roughnessTexture ? 4u : 0u) | (material.metallicTexture ? 8u : 0u) | (material.alphaMasked ? 16u : 0u) | (ssrPass ? 32u : 0u) | (objectProbe ? 64u : 0u) | (object.receivesDecals ? 128u : 0u) | (material.characterType?1024u:0u) | (material.emissiveTexture?4096u:0u) | (material.occlusionTexture?8192u:0u) | (material.heightTexture&&material.heightScale>0?16384u:0u);
             constants.textureSettings = { material.uvScale.x, material.uvScale.y, static_cast<float>(textureFlags), m_SsaoEnabled ? 1.0f : 0.0f };
-            if(m_DepthPrepassReuse && (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled))
+            if(m_DepthPrepassReuse && (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled) && !material.alphaBlend)
                 constants.textureSettings.z=static_cast<float>(textureFlags|512u);
             constants.materialSettings = { std::clamp(material.roughness, 0.045f, 1.0f),
                 std::clamp(material.metallic, 0.0f, 1.0f), std::max(0.0f, material.normalStrength), std::clamp(material.alphaCutoff, 0.001f, 1.0f) };
             constants.cameraPosition = { cameraPosition.x, cameraPosition.y, cameraPosition.z, 1 };
             constants.glassSettings = { std::clamp(material.indexOfRefraction, 1.0f, 2.5f),
                 std::clamp(material.transmission, 0.0f, 1.0f), std::max(0.0f, material.thickness),
-                (m_MotionHistoryValid && m_PreviousMeshes[objectIndex]!=object.mesh.get()) ? 2.0f : material.glass ? 1.0f : 0.0f };
+                (m_MotionHistoryValid && m_PreviousMeshes[objectIndex]!=object.mesh.get()) ? 2.0f : material.Transparent() ? 1.0f : 0.0f };
             constants.sceneViewProjection = viewProjection;
             constants.emissive = {material.emissiveColor.x, material.emissiveColor.y, material.emissiveColor.z, static_cast<float>(objectIndex+1)*(object.allowSelfReflection ? -1.0f : 1.0f)};
             const auto previousWorld = m_MotionHistoryValid ? XMLoadFloat4x4(&m_PreviousWorlds[objectIndex]) : objectWorld;
@@ -1405,6 +1469,38 @@ namespace e999
         std::memcpy(lightData, &lightConstants, sizeof(lightConstants));
         const D3D12_RANGE lightWritten{0, sizeof(lightConstants)};
         m_LightConstants->Unmap(0, &lightWritten);
+        {
+            // Projected decals (same packing as the RT renderer): world -> unit box rows, colour,
+            // roughness / metallic / normal strength / fade, map slots (2i albedo, 2i+1 normal), U / V axes.
+            struct DecalGpu { XMFLOAT4 rows[3]; XMFLOAT4 color, material; XMUINT4 textures; XMFLOAT4 axisU, axisV; };
+            static_assert(sizeof(DecalGpu) == 128);
+            struct { XMFLOAT4 count; DecalGpu decals[Scene::MaxProjectedDecals]; } decalConstants{};
+            const auto& decals = scene.GetProjectedDecals();
+            UINT count = 0;
+            for (size_t i = 0; i < decals.size() && count < Scene::MaxProjectedDecals; ++i)
+            {
+                const auto& source = decals[i];
+                const auto world = XMLoadFloat4x4(&source.world);
+                XMVECTOR determinant;
+                const auto inverse = XMMatrixInverse(&determinant, world);
+                if (std::abs(XMVectorGetX(determinant)) < 1e-12f) continue;
+                XMFLOAT4X4 m;
+                XMStoreFloat4x4(&m, XMMatrixTranspose(inverse));
+                auto& d = decalConstants.decals[count++];
+                d.rows[0] = {m._11, m._12, m._13, m._14}; d.rows[1] = {m._21, m._22, m._23, m._24}; d.rows[2] = {m._31, m._32, m._33, m._34};
+                d.color = source.color;
+                d.material = {source.roughness, source.metallic, source.normalStrength, std::clamp(source.fade, .001f, .5f)};
+                // Slots follow the scene decal index (descriptors are written per index, not per drawn decal).
+                d.textures = {source.albedoTexture && i * 2 < DecalMapDescriptors ? UINT(i * 2) : ~0u, source.normalTexture && i * 2 + 1 < DecalMapDescriptors ? UINT(i * 2 + 1) : ~0u, 0, 0};
+                XMStoreFloat4(&d.axisU, XMVector3Normalize(world.r[0]));
+                XMStoreFloat4(&d.axisV, XMVector3Normalize(world.r[2]));
+            }
+            decalConstants.count = {float(count), 0, 0, 0};
+            void* mapped = nullptr;
+            Check(m_DecalConstants[m_ActiveFrame]->Map(0, &noRead, &mapped), "Decal constants map failed.");
+            std::memcpy(mapped, &decalConstants, 16 + sizeof(DecalGpu) * std::max(count, 1u));
+            m_DecalConstants[m_ActiveFrame]->Unmap(0, nullptr);
+        }
         list->SetGraphicsRootSignature(m_RootSignature.Get());
         list->SetGraphicsRootConstantBufferView(6, m_LightConstants->GetGPUVirtualAddress());
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1421,7 +1517,7 @@ namespace e999
         list->RSSetViewports(1, &shadowViewport);
         list->RSSetScissorRects(1, &shadowScissor);
         ID3D12DescriptorHeap* shadowHeaps[] = { m_ShadowSrvHeap.Get() };
-        list->SetDescriptorHeaps(1, shadowHeaps);{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);}
+        list->SetDescriptorHeaps(1, shadowHeaps);{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*3;list->SetGraphicsRootDescriptorTable(11,bakedHandle);list->SetGraphicsRootConstantBufferView(12,m_DecalConstants[m_ActiveFrame]->GetGPUVirtualAddress());}
         // Shadow casters: everything that changes a shadow depth map (meshes, transforms, alpha masks,
         // wind, skinned poses). Cascades and local shadow slices are re-rendered only when it or their
         // matrix changed.
@@ -1445,8 +1541,8 @@ namespace e999
             hashCaster(i);
             hashCaster(reinterpret_cast<std::uintptr_t>(object.mesh.get()));
             hashCaster(frameWorlds[i]);
-            hashCaster(material.doubleSided); hashCaster(material.alphaMasked);
-            if (material.alphaMasked)
+            hashCaster(material.doubleSided); hashCaster(material.AlphaTested());
+            if (material.AlphaTested())
             {
                 hashCaster(reinterpret_cast<std::uintptr_t>(material.albedoTexture.get()));
                 hashCaster(material.baseColor.w); hashCaster(material.alphaCutoff); hashCaster(material.uvScale);
@@ -1464,7 +1560,7 @@ namespace e999
         const auto shadowState = [&](const SceneObject& object)
         {
             const auto& material = object.material;
-            if (material.alphaMasked) return material.doubleSided ? m_DoubleSidedShadowState.Get() : m_ShadowState.Get();
+            if (material.AlphaTested()) return material.doubleSided ? m_DoubleSidedShadowState.Get() : m_ShadowState.Get();
             return material.doubleSided ? m_ShadowOpaqueDoubleSidedState.Get() : m_ShadowOpaqueState.Get();
         };
         const bool sunShadows = m_SunIntensity > 0 || m_CascadeDebug;
@@ -1605,7 +1701,7 @@ namespace e999
             resetBindings();
             for (const auto& object : frameObjects)
             {
-                if (!object.material.glass)
+                if (!object.material.Transparent())
                     drawObject(object, XMLoadFloat4x4(&viewProjection), mergedMotion
                         ? (object.material.doubleSided ? m_PreDepthMotionDoubleSidedState.Get() : m_PreDepthMotionState.Get())
                         : (object.material.doubleSided ? m_PreDepthDoubleSidedState.Get() : m_PreDepthState.Get()), materialHandle);
@@ -1619,7 +1715,7 @@ namespace e999
                 materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
                 for (const auto& object : frameObjects)
                 {
-                    if (object.material.glass)
+                    if (object.material.Transparent())
                         drawObject(object, XMLoadFloat4x4(&viewProjection), object.material.doubleSided ? m_MotionGlassDoubleSidedState.Get() : m_MotionGlassState.Get(), materialHandle);
                     materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
                 }
@@ -1665,7 +1761,7 @@ namespace e999
         list->SetGraphicsRootDescriptorTable(5, depthHandle);
         list->OMSetRenderTargets(1, &hdrRtv, FALSE, &dsv);
         ID3D12DescriptorHeap* heaps[] = { m_ShadowSrvHeap.Get() };
-        list->SetDescriptorHeaps(1, heaps);{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);}
+        list->SetDescriptorHeaps(1, heaps);{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*3;list->SetGraphicsRootDescriptorTable(11,bakedHandle);list->SetGraphicsRootConstantBufferView(12,m_DecalConstants[m_ActiveFrame]->GetGPUVirtualAddress());}
         list->SetGraphicsRootDescriptorTable(1, m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart());
         auto environmentHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
         environmentHandle.ptr += m_SrvDescriptorSize;
@@ -1675,17 +1771,25 @@ namespace e999
         list->SetPipelineState(m_State.Get());
         auto albedoHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
         albedoHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
-        std::vector<std::size_t> glassObjects;
+        std::vector<std::size_t> glassObjects, blendObjects;
         const auto& objects = frameObjects;
         const bool fastSurface = m_SunIntensity == 0 && !m_SsaoEnabled && !m_SsrEnabled
             && !m_LocalVolumetricEnabled && !m_CascadeDebug && m_SsaoSamples < 32;
         resetBindings(); boundState = m_State.Get();
+        const bool decalSurfaces = !scene.GetProjectedDecals().empty();
+        if (decalSurfaces) EnsureDecalStates();
         for (std::size_t i = 0; i < objects.size(); ++i)
         {
             const auto& object = objects[i];
-            if (object.material.glass) glassObjects.push_back(i);
+            if (object.material.glass) glassObjects.push_back(i); else if (object.material.alphaBlend) blendObjects.push_back(i);
             else
-                drawObject(object, XMLoadFloat4x4(&viewProjection), reuseDepth
+                drawObject(object, XMLoadFloat4x4(&viewProjection), decalSurfaces
+                    ? (reuseDepth
+                        ? (object.material.doubleSided ? m_DecalDepthReuseDoubleSidedState.Get() : m_DecalDepthReuseState.Get())
+                        : fastSurface
+                        ? (object.material.doubleSided ? m_DecalFastDoubleSidedState.Get() : m_DecalFastState.Get())
+                        : (object.material.doubleSided ? m_DecalDoubleSidedState.Get() : m_DecalState.Get()))
+                    : reuseDepth
                     ? (object.material.doubleSided ? m_DepthReuseDoubleSidedState.Get() : m_DepthReuseState.Get())
                     : fastSurface
                     ? (object.material.doubleSided ? m_FastDoubleSidedState.Get() : m_FastState.Get())
@@ -1712,7 +1816,7 @@ namespace e999
             resetBindings();
             for (const auto& object : objects)
             {
-                if (!object.material.glass)
+                if (!object.material.Transparent())
                     drawObject(object, XMLoadFloat4x4(&viewProjection), object.material.doubleSided ? m_SsrDoubleSidedState.Get() : m_SsrState.Get(), materialHandle);
                 materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
             }
@@ -1783,7 +1887,7 @@ namespace e999
             srv.ptr+=m_SrvDescriptorSize; list->SetGraphicsRootDescriptorTable(2,srv);
             srv.ptr+=m_SrvDescriptorSize; list->SetGraphicsRootDescriptorTable(3,srv);
             list->OMSetRenderTargets(1,&hdrRtv,FALSE,nullptr); list->DrawInstanced(3,1,0,0);
-            list->SetDescriptorHeaps(1,heaps); list->SetGraphicsRootSignature(m_RootSignature.Get());{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);}
+            list->SetDescriptorHeaps(1,heaps); list->SetGraphicsRootSignature(m_RootSignature.Get());{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*3;list->SetGraphicsRootDescriptorTable(11,bakedHandle);list->SetGraphicsRootConstantBufferView(12,m_DecalConstants[m_ActiveFrame]->GetGPUVirtualAddress());}
             list->SetGraphicsRootConstantBufferView(6,m_LightConstants->GetGPUVirtualAddress());
             list->SetGraphicsRootDescriptorTable(1,m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart());
             list->SetGraphicsRootDescriptorTable(3,environmentHandle);
@@ -1791,6 +1895,27 @@ namespace e999
             list->SetGraphicsRootDescriptorTable(7,localShadowHandle);
             list->SetGraphicsRootDescriptorTable(9,aoHandle);
             list->SetGraphicsRoot32BitConstants(4,20,&skyConstants,0);
+        }
+        if (!blendObjects.empty())
+        {
+            // Alpha-blended surfaces (glTF BLEND): lit like opaque ones, composited back to front over the
+            // finished opaque / glass image, depth tested but not written.
+            const auto distanceSquared = [&](std::size_t index)
+            {
+                const auto& p = objects[index].transform.position;
+                const float x = p.x - cameraPosition.x, y = p.y - cameraPosition.y, z = p.z - cameraPosition.z;
+                return x*x + y*y + z*z;
+            };
+            std::stable_sort(blendObjects.begin(), blendObjects.end(), [&](std::size_t a, std::size_t b) { return distanceSquared(a) > distanceSquared(b); });
+            EnsureBlendStates();
+            list->OMSetRenderTargets(1, &hdrRtv, FALSE, &dsv);
+            resetBindings();
+            for (auto index : blendObjects)
+            {
+                auto material = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+                material.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * (6 + index * MaterialDescriptors);
+                drawObject(objects[index], XMLoadFloat4x4(&viewProjection), objects[index].material.doubleSided ? m_BlendDoubleSidedState.Get() : m_BlendState.Get(), material);
+            }
         }
         mark(7);
         if (m_FogEnabled && m_FogDensity > 0 && !m_CascadeDebug && !m_MotionDebug)
@@ -1958,7 +2083,7 @@ namespace e999
         {
             ID3D12DescriptorHeap* aoHeaps[] = {m_ShadowSrvHeap.Get()};
             list->SetDescriptorHeaps(1,aoHeaps);
-            list->SetGraphicsRootSignature(m_RootSignature.Get());{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);}
+            list->SetGraphicsRootSignature(m_RootSignature.Get());{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*3;list->SetGraphicsRootDescriptorTable(11,bakedHandle);list->SetGraphicsRootConstantBufferView(12,m_DecalConstants[m_ActiveFrame]->GetGPUVirtualAddress());}
             list->SetGraphicsRootDescriptorTable(9,aoHandle);
             list->SetPipelineState(m_AoDebugState.Get());
             list->DrawInstanced(3,1,0,0);

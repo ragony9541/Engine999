@@ -37,6 +37,11 @@ namespace e999
         float metallic = 0.0f;
         float normalStrength = 1.0f;
         bool alphaMasked = false;
+        // Alpha blending (glTF BLEND): Raster draws it sorted back to front after the opaque pass;
+        // shadows and RT treat it as alpha tested at alphaCutoff.
+        bool alphaBlend = false;
+        bool AlphaTested() const { return alphaMasked || alphaBlend; }
+        bool Transparent() const { return glass || alphaBlend; }
         bool doubleSided = false;
         float alphaCutoff = 0.5f;
         bool glass = false;

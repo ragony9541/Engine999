@@ -38,7 +38,7 @@ namespace e999
         }
         void Add(const SceneObject& object, DirectX::FXMMATRIX vp)
         {
-            if (!object.boxOccluder || object.material.glass || object.material.alphaMasked || object.material.windStrength>0) return;
+            if (!object.boxOccluder || object.material.Transparent() || object.material.AlphaTested() || object.material.windStrength>0) return;
             std::array<DirectX::XMFLOAT3,8> p; Bounds b;
             if (!Project(object,vp,p,b)) return;
             const unsigned triangles[][3]={{0,1,3},{0,3,2},{4,6,7},{4,7,5},{0,4,5},{0,5,1},

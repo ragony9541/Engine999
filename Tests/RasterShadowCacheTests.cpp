@@ -5,6 +5,7 @@
 #include "Engine/renderer/D3D12/D3D12Pipeline.h"
 #include "Engine/renderer/D3D12/D3D12CommandContext.h"
 #include "Engine/renderer/resources/CubeMesh.h"
+#include "Engine/renderer/resources/Texture.h"
 #include "Engine/renderer/scene/Camera.h"
 #include "Engine/world/Scene.h"
 #include <d3d12sdklayers.h>
@@ -76,6 +77,26 @@ int main(){try{
     // A moved caster invalidates the cascades that see it.
     scene.ObjectAt(1).transform.position.x=1;render(1);Need(pipeline.GetCascadeRenders()>first,"Moving a caster did not re-render cascades");
     const auto moved=pipeline.GetCascadeRenders();render(2);Need(pipeline.GetCascadeRenders()==moved,"Cascades not reused after the move");
+    // Textured projected decals (editor decal nodes) draw in Raster: a red decal on the lit floor,
+    // then the same decal with a checkerboard albedo map; floor outside the box keeps its colour.
+    {auto colour=[&](const std::vector<unsigned char>& image,DirectX::XMFLOAT3 world){using namespace DirectX;XMFLOAT4 p;XMStoreFloat4(&p,XMVector4Transform(XMVectorSet(world.x,world.y,world.z,1),XMLoadFloat4x4(&cameraClip)));
+        const int x=int((p.x/p.w*.5f+.5f)*size),y=int((-p.y/p.w*.5f+.5f)*size);std::array<double,3> sum{};int n=0;
+        for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx){const auto* c=&image[(size_t(std::clamp(y+dy,0,int(size)-1))*size+std::clamp(x+dx,0,int(size)-1))*4];for(int k=0;k<3;++k)sum[k]+=c[k];++n;}return std::array<double,3>{sum[0]/n,sum[1]/n,sum[2]/n};};
+     ProjectedDecal decal;DirectX::XMStoreFloat4x4(&decal.world,DirectX::XMMatrixScaling(4,1,1.5f)*DirectX::XMMatrixTranslation(0,0,-2.5f));decal.color={1,0,0,1};decal.roughness=1;
+     scene.SetProjectedDecals({decal});render(4);auto image=Pixels(device,context,target.Get());const auto red=colour(image,{.1f,0,-2.5f}),outside=colour(image,{3,0,-2.5f});
+     std::cout<<"decal "<<red[0]<<','<<red[1]<<','<<red[2]<<" outside "<<outside[0]<<','<<outside[1]<<'\n';
+     Need(red[0]>red[1]*2.5&&red[0]>60,"Raster did not draw the projected decal");Need(std::abs(outside[0]-outside[1])<12,"Projected decal leaked outside its box");
+     decal.albedoTexture=Texture::CreateCheckerboard(device,context);scene.SetProjectedDecals({decal});render(4);image=Pixels(device,context,target.Get());
+     double spread=0;for(float x=-1.5f;x<=1.5f;x+=.05f)spread=std::max(spread,colour(image,{x,0,-2.5f})[0]);double low=1e9;for(float x=-1.5f;x<=1.5f;x+=.05f)low=std::min(low,colour(image,{x,0,-2.5f})[0]);
+     std::cout<<"textured decal red range "<<low<<".."<<spread<<'\n';Need(spread-low>20,"Raster projected decal ignored its albedo map");
+     scene.SetProjectedDecals({});render(2);image=Pixels(device,context,target.Get());const auto cleared=colour(image,{.1f,0,-2.5f});Need(std::abs(cleared[0]-cleared[1])<12,"Clearing decals left the decal on the floor");
+     // Alpha blending (glTF BLEND): a half-transparent red slab lets the grey floor show through;
+     // the same slab opaque does not.
+     {SceneObject slab;slab.mesh=cube;slab.transform.position={0,.3f,-2.5f};slab.transform.scale={1.2f,.05f,1.2f};slab.castsShadow=false;slab.material.baseColor={1,0,0,.5f};slab.material.roughness=1;slab.material.alphaBlend=true;
+      const auto index=scene.Add(slab);render(4);image=Pixels(device,context,target.Get());const auto blended=colour(image,{0,.33f,-2.5f});
+      scene.ObjectAt(index).material.alphaBlend=false;scene.ObjectAt(index).material.baseColor.w=1;render(4);image=Pixels(device,context,target.Get());const auto opaque=colour(image,{0,.33f,-2.5f});
+      std::cout<<"alpha blend "<<blended[0]<<','<<blended[1]<<" opaque "<<opaque[0]<<','<<opaque[1]<<'\n';
+      Need(blended[1]>opaque[1]+25&&blended[0]>blended[1]+20,"Alpha-blended material is not translucent over the floor");}}
     context.WaitForGpu();for(UINT64 i=0;i<messages->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T bytes=0;messages->GetMessage(i,nullptr,&bytes);std::vector<unsigned char> storage(bytes);auto* message=reinterpret_cast<D3D12_MESSAGE*>(storage.data());Check(messages->GetMessage(i,message,&bytes));if(message->Severity<=D3D12_MESSAGE_SEVERITY_ERROR)throw std::runtime_error(message->pDescription);}
-    std::cout<<"Raster shadows: spatial clusters, cluster culling, depth-only sun shadow, cascade cache reuse and invalidation passed.\n";return 0;
+    std::cout<<"Raster shadows: spatial clusters, cluster culling, depth-only sun shadow, cascade cache reuse and invalidation, textured projected decals, alpha blending passed.\n";return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

@@ -327,6 +327,118 @@ PixelInput VSMain(VertexInput input)
     return output;
 }
 
+// Textured projected decals (editor decal nodes, C-7): same data and blend as the RT renderer.
+// rows map world to the unit decal box, the box projects along local -Y and fades towards its faces;
+// local X / Z are U / V. Map slots: 2i albedo, 2i+1 normal, ~0 = none.
+struct TexturedDecal { float4 rows[3]; float4 color, material; uint4 textures; float4 axisU, axisV; };
+cbuffer TexturedDecals : register(b3)
+{
+    float4 texturedDecalCount;
+    TexturedDecal texturedDecals[64];
+};
+// Fixed registers chosen by a switch (no dynamic resource indexing: GPU-based validation of an indexed
+// array made every PSO far slower). Decals 0..15 can carry maps (2i albedo, 2i+1 normal).
+Texture2D decalMap0 : register(t0, space1);
+Texture2D decalMap1 : register(t1, space1);
+Texture2D decalMap2 : register(t2, space1);
+Texture2D decalMap3 : register(t3, space1);
+Texture2D decalMap4 : register(t4, space1);
+Texture2D decalMap5 : register(t5, space1);
+Texture2D decalMap6 : register(t6, space1);
+Texture2D decalMap7 : register(t7, space1);
+Texture2D decalMap8 : register(t8, space1);
+Texture2D decalMap9 : register(t9, space1);
+Texture2D decalMap10 : register(t10, space1);
+Texture2D decalMap11 : register(t11, space1);
+Texture2D decalMap12 : register(t12, space1);
+Texture2D decalMap13 : register(t13, space1);
+Texture2D decalMap14 : register(t14, space1);
+Texture2D decalMap15 : register(t15, space1);
+Texture2D decalMap16 : register(t16, space1);
+Texture2D decalMap17 : register(t17, space1);
+Texture2D decalMap18 : register(t18, space1);
+Texture2D decalMap19 : register(t19, space1);
+Texture2D decalMap20 : register(t20, space1);
+Texture2D decalMap21 : register(t21, space1);
+Texture2D decalMap22 : register(t22, space1);
+Texture2D decalMap23 : register(t23, space1);
+Texture2D decalMap24 : register(t24, space1);
+Texture2D decalMap25 : register(t25, space1);
+Texture2D decalMap26 : register(t26, space1);
+Texture2D decalMap27 : register(t27, space1);
+Texture2D decalMap28 : register(t28, space1);
+Texture2D decalMap29 : register(t29, space1);
+Texture2D decalMap30 : register(t30, space1);
+Texture2D decalMap31 : register(t31, space1);
+float4 SampleDecalMap(uint slot, float2 uv, float2 dx, float2 dy)
+{
+    [branch] switch (slot)
+    {
+    case 0: return decalMap0.SampleGrad(albedoSampler, uv, dx, dy);
+    case 1: return decalMap1.SampleGrad(albedoSampler, uv, dx, dy);
+    case 2: return decalMap2.SampleGrad(albedoSampler, uv, dx, dy);
+    case 3: return decalMap3.SampleGrad(albedoSampler, uv, dx, dy);
+    case 4: return decalMap4.SampleGrad(albedoSampler, uv, dx, dy);
+    case 5: return decalMap5.SampleGrad(albedoSampler, uv, dx, dy);
+    case 6: return decalMap6.SampleGrad(albedoSampler, uv, dx, dy);
+    case 7: return decalMap7.SampleGrad(albedoSampler, uv, dx, dy);
+    case 8: return decalMap8.SampleGrad(albedoSampler, uv, dx, dy);
+    case 9: return decalMap9.SampleGrad(albedoSampler, uv, dx, dy);
+    case 10: return decalMap10.SampleGrad(albedoSampler, uv, dx, dy);
+    case 11: return decalMap11.SampleGrad(albedoSampler, uv, dx, dy);
+    case 12: return decalMap12.SampleGrad(albedoSampler, uv, dx, dy);
+    case 13: return decalMap13.SampleGrad(albedoSampler, uv, dx, dy);
+    case 14: return decalMap14.SampleGrad(albedoSampler, uv, dx, dy);
+    case 15: return decalMap15.SampleGrad(albedoSampler, uv, dx, dy);
+    case 16: return decalMap16.SampleGrad(albedoSampler, uv, dx, dy);
+    case 17: return decalMap17.SampleGrad(albedoSampler, uv, dx, dy);
+    case 18: return decalMap18.SampleGrad(albedoSampler, uv, dx, dy);
+    case 19: return decalMap19.SampleGrad(albedoSampler, uv, dx, dy);
+    case 20: return decalMap20.SampleGrad(albedoSampler, uv, dx, dy);
+    case 21: return decalMap21.SampleGrad(albedoSampler, uv, dx, dy);
+    case 22: return decalMap22.SampleGrad(albedoSampler, uv, dx, dy);
+    case 23: return decalMap23.SampleGrad(albedoSampler, uv, dx, dy);
+    case 24: return decalMap24.SampleGrad(albedoSampler, uv, dx, dy);
+    case 25: return decalMap25.SampleGrad(albedoSampler, uv, dx, dy);
+    case 26: return decalMap26.SampleGrad(albedoSampler, uv, dx, dy);
+    case 27: return decalMap27.SampleGrad(albedoSampler, uv, dx, dy);
+    case 28: return decalMap28.SampleGrad(albedoSampler, uv, dx, dy);
+    case 29: return decalMap29.SampleGrad(albedoSampler, uv, dx, dy);
+    case 30: return decalMap30.SampleGrad(albedoSampler, uv, dx, dy);
+    case 31: return decalMap31.SampleGrad(albedoSampler, uv, dx, dy);
+    }
+    return 1;
+}
+void ApplyTexturedDecals(float3 p, float3 geometricNormal, inout float3 color, inout float roughness, inout float metallic, inout float3 n)
+{
+    const uint count = (uint)texturedDecalCount.x;
+    const float3 dpdx = ddx(p), dpdy = ddy(p);
+    [loop] for (uint i = 0; i < count; ++i)
+    {
+        const TexturedDecal d = texturedDecals[i];
+        const float3 local = float3(dot(d.rows[0], float4(p, 1)), dot(d.rows[1], float4(p, 1)), dot(d.rows[2], float4(p, 1)));
+        if (any(abs(local) > .5)) continue;
+        const float3 up = normalize(cross(d.axisV.xyz, d.axisU.xyz));
+        const float facing = saturate(dot(geometricNormal, up) * 4);
+        const float2 uv = float2(local.x + .5, .5 - local.z);
+        const float2 uvDx = float2(dot(d.rows[0].xyz, dpdx), -dot(d.rows[2].xyz, dpdx)), uvDy = float2(dot(d.rows[0].xyz, dpdy), -dot(d.rows[2].xyz, dpdy));
+        float4 albedo = d.color;
+        [branch] if (d.textures.x != 0xffffffffu) albedo *= SampleDecalMap(d.textures.x, uv, uvDx, uvDy);
+        const float a = saturate(albedo.a * facing * saturate((.5 - abs(local.y)) / d.material.w));
+        if (a <= 0) continue;
+        color = lerp(color, albedo.rgb, a);
+        roughness = lerp(roughness, max(d.material.x, .045), a);
+        metallic = lerp(metallic, d.material.y, a);
+        [branch] if (d.textures.y != 0xffffffffu)
+        {
+            float3 m = SampleDecalMap(d.textures.y, uv, uvDx, uvDy).xyz * 2 - 1;
+            m.xy *= d.material.z;
+            const float3 t = normalize(d.axisU.xyz - n * dot(d.axisU.xyz, n)), b = cross(n, t);
+            n = normalize(lerp(n, normalize(t * m.x - b * m.y + n * m.z), a));
+        }
+    }
+}
+
 // Shadow depth: position (wind, morphs, skinning as VSMain) and the alpha-mask inputs only.
 struct ShadowInput
 {
@@ -833,7 +945,9 @@ float3 HairHighlight(float3 albedo,float roughness,float3 strand,float3 n,float3
  return strength*((primary*.025+secondary*.04*sqrt(saturate(albedo)))*saturate(dot(n,l))+transmission);
 }
 
-float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool fastPass)
+// projectedDecals: compile-time switch (literal at every call) so the decal loop exists only in the
+// *Decals entry points, which the renderer builds the first time a scene has projected decals.
+float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool fastPass, bool projectedDecals = false)
 {
     // LESS_EQUAL reuses prepass depth; the prepass owner preserves strict
     // first-surface behavior for exactly coplanar overlapping objects.
@@ -877,6 +991,8 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     if (reflectionPass && (roughness >= 0.65 || (flags & 64u) != 0)) discard;
     float3 n = SurfaceNormal(input, flags);
     if (!frontFace) n = -n;
+    [branch] if (projectedDecals && texturedDecalCount.x > 0)
+        ApplyTexturedDecals(input.worldPosition, normalize(input.normal) * (frontFace ? 1 : -1), color.rgb, roughness, metallic, n);
     float3 normalDx = ddx(n), normalDy = ddy(n);
     // Filter the GGX slope variance (alpha squared = roughness to the fourth).
     // Filtering perceptual roughness squared underestimates narrow highlights.
@@ -1014,6 +1130,14 @@ float4 SsrPS(PixelInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
 float4 FastPS(PixelInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
 {
     return ShadeSurface(input,frontFace,false,true);
+}
+float4 PSMainDecals(PixelInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
+{
+    return ShadeSurface(input,frontFace,false,false,true);
+}
+float4 FastDecalsPS(PixelInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
+{
+    return ShadeSurface(input,frontFace,false,true,true);
 }
 float3 RefractedBackground(float2 uv,float2 size,float surfaceDepth,float3 fallback)
 {

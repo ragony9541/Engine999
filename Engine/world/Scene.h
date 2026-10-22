@@ -28,7 +28,7 @@ namespace e999
         bool enabled = true;
     };
 
-    // Textured projector decal (C-7, RT only). world maps the unit cube to the decal box; it
+    // Textured projector decal (C-7, RT and Raster). world maps the unit cube to the decal box; it
     // projects along local -Y (the box height is the projection depth, fading towards its faces)
     // and local X/Z are texture U/V. Later decals draw over earlier ones.
     struct ProjectedDecal
@@ -77,7 +77,7 @@ namespace e999
         std::size_t AddDecal(Decal decal);
         Decal& DecalAt(std::size_t index) { return m_Decals.at(index); }
         const std::vector<Decal>& GetDecals() const { return m_Decals; }
-        static constexpr std::size_t MaxProjectedDecals = 64; // RT_MAX_DECALS
+        static constexpr std::size_t MaxProjectedDecals = 64; // RT_MAX_DECALS, Raster TexturedDecals[64]
         void SetProjectedDecals(std::vector<ProjectedDecal> decals);
         const std::vector<ProjectedDecal>& GetProjectedDecals() const { return m_ProjectedDecals; }
 

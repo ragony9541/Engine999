@@ -208,6 +208,10 @@ namespace e999
         bool m_SsrEnabled = true;
         Microsoft::WRL::ComPtr<ID3D12PipelineState> m_SsrState, m_SsrDoubleSidedState;
         Microsoft::WRL::ComPtr<ID3D12Resource> m_LightConstants;
+        // Textured projected decals (editor decal nodes, C-7) in Raster: per-frame constants (b3) and
+        // an albedo / normal map table (t0..t31, space1) after the baked-lighting volumes.
+        static constexpr UINT DecalMapDescriptors = 32; // maps of the first 16 decals; later ones draw untextured
+        std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, FrameCount> m_DecalConstants;UINT m_DecalDescriptor=0;
         Microsoft::WRL::ComPtr<ID3D12Resource> m_LocalShadowMap;
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_LocalShadowDsvHeap;
         static constexpr UINT LocalShadowSize = 1024;
@@ -275,6 +279,13 @@ namespace e999
         Microsoft::WRL::ComPtr<ID3D12PipelineState> m_DoubleSidedShadowState;
         // Depth-only shadow casters (no pixel shader): opaque materials.
         Microsoft::WRL::ComPtr<ID3D12PipelineState> m_ShadowOpaqueState, m_ShadowOpaqueDoubleSidedState;
+        // Alpha-blended materials (glTF BLEND), drawn sorted after the opaque and glass passes.
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_BlendState, m_BlendDoubleSidedState;
+        // Opaque pipelines with the projected-decal loop, built the first time a scene has decals
+        // (keeps it out of every other pipeline: it doubles GPU-validation PSO cost).
+        void EnsureDecalStates();void EnsureBlendStates();
+        std::filesystem::path m_ShaderPath;std::vector<D3D12_INPUT_ELEMENT_DESC> m_Inputs;D3D12_GRAPHICS_PIPELINE_STATE_DESC m_OpaqueDesc{};Microsoft::WRL::ComPtr<ID3DBlob> m_MainVs;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_DecalState, m_DecalDoubleSidedState, m_DecalDepthReuseState, m_DecalDepthReuseDoubleSidedState, m_DecalFastState, m_DecalFastDoubleSidedState;
         // Depth prepass writing motion too, and glass motion drawn after it without depth writes.
         Microsoft::WRL::ComPtr<ID3D12PipelineState> m_PreDepthMotionState, m_PreDepthMotionDoubleSidedState, m_MotionGlassState, m_MotionGlassDoubleSidedState;
         Microsoft::WRL::ComPtr<ID3D12Resource> m_ShadowMap;

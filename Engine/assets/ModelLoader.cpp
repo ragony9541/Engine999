@@ -179,6 +179,7 @@ namespace e999
             material.normalStrength = source.normalStrength;
             material.alphaCutoff = source.alphaCutoff;
             material.alphaMasked = source.alphaMasked;
+            material.alphaBlend = source.alphaBlend;
             material.doubleSided = source.doubleSided;
             material.glass = source.glass;
             material.indexOfRefraction = source.indexOfRefraction;

@@ -102,7 +102,9 @@ namespace e999
             fs::path spill;
             std::size_t outputBytes = 32, imageBytes = 0;std::map<const cgltf_node*,unsigned> boneIndices;
 
-            std::string Texture(const cgltf_texture_view& view, int channel)
+            // channel >= 0 extracts one channel to grey; invertScale >= 0 stores 255 - value * invertScale
+            // (glossiness alpha becomes a roughness map with the glossiness factor baked in).
+            std::string Texture(const cgltf_texture_view& view, int channel, float invertScale = -1)
             {
                 if (!view.texture) return {};
                 Require(view.texcoord == 0 && !view.has_transform, "Only TEXCOORD_0 without texture transforms is supported.");
@@ -115,7 +117,7 @@ namespace e999
                     if (t.sampler->min_filter != cgltf_filter_type_undefined || t.sampler->mag_filter != cgltf_filter_type_undefined)
                         result.warnings.push_back("Texture filtering uses the engine's anisotropic sampler.");
                 }
-                auto key = std::make_pair(t.image, channel);
+                auto key = std::make_pair(t.image, channel + (invertScale >= 0 ? 16 + int(std::lround(invertScale * 1000)) * 16 : 0));
                 if (const auto found = imagePaths.find(key); found != imagePaths.end()) return found->second;
                 const auto& image = *t.image;
                 Require(!image.uri && image.buffer_view && image.mime_type, "Export textures embedded in GLB, not external URI/data URI images.");
@@ -127,7 +129,8 @@ namespace e999
                 if (channel >= 0)
                     for (std::size_t i = 0; i < decoded.pixels.size(); i += 4)
                     {
-                        const auto v = decoded.pixels[i + channel];
+                        auto v = decoded.pixels[i + channel];
+                        if (invertScale >= 0) v = static_cast<std::uint8_t>(std::clamp(255.0f - v * invertScale, 0.0f, 255.0f) + .5f);
                         decoded.pixels[i] = decoded.pixels[i+1] = decoded.pixels[i+2] = v;
                         decoded.pixels[i+3] = 255;
                     }
@@ -147,10 +150,10 @@ namespace e999
                 {
                     const auto& s = *source;
                     // No translucent E999 material: BLEND becomes an alpha test at 0.5 (foliage, decals, cloth edges).
-                    if (s.alpha_mode == cgltf_alpha_mode_blend) result.warnings.push_back("Alpha BLEND materials were converted to MASK (cutoff 0.5).");
+                    // BLEND: Raster alpha blending (sorted); shadows and RT treat it as an alpha test at 0.5.
                     // Spec-gloss changes what the base colour means; other optional extensions are layered on top of
                     // metallic-roughness and are dropped (with a warning) so real levels import.
-                    Require(!s.has_pbr_specular_glossiness, "KHR_materials_pbrSpecularGlossiness is unsupported; export metallic-roughness.");
+
                     if (s.has_transmission || s.has_volume || s.has_specular || s.has_iridescence || s.has_diffuse_transmission || s.has_anisotropy || s.has_dispersion || s.unlit || s.extensions_count)
                         result.warnings.push_back("Material extensions (specular / transmission / volume / iridescence / anisotropy / dispersion / unlit) were ignored; the metallic-roughness base is used.");
                     if (s.has_ior && s.ior.ior != 1.5f) result.warnings.push_back("Custom material IOR was ignored (opaque materials use 1.5).");
@@ -183,10 +186,42 @@ namespace e999
                         m.metallicTexture = Texture(p.metallic_roughness_texture, 2);
                     }
                     m.normalTexture = Texture(s.normal_texture, -1);
+                    if (s.has_pbr_specular_glossiness)
+                    {
+                        // KHR_materials_pbrSpecularGlossiness -> metallic-roughness (Khronos conversion on the
+                        // factors): metallic from diffuse / specular brightness, base colour blended between the
+                        // dielectric and metal readings, roughness = 1 - glossiness (map from the gloss alpha).
+                        const auto& g = s.pbr_specular_glossiness;
+                        const float dielectric = .04f;
+                        auto brightness = [](const float* c) { return std::sqrt(.299f * c[0] * c[0] + .587f * c[1] * c[1] + .114f * c[2] * c[2]); };
+                        const float specularStrength = std::max({g.specular_factor[0], g.specular_factor[1], g.specular_factor[2]}), oneMinus = 1 - specularStrength;
+                        const float diffuseBrightness = brightness(g.diffuse_factor), specularBrightness = brightness(g.specular_factor);
+                        float metallic = 0;
+                        if (specularBrightness >= dielectric)
+                        {
+                            const float a = dielectric, b = diffuseBrightness * oneMinus / (1 - a) + specularBrightness - 2 * a, c = a - specularBrightness;
+                            metallic = std::clamp((-b + std::sqrt(std::max(b * b - 4 * a * c, 0.0f))) / (2 * a), 0.0f, 1.0f);
+                        }
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            const float fromDiffuse = g.diffuse_factor[k] * oneMinus / (1 - dielectric) / std::max(1 - metallic, 1e-4f);
+                            const float fromSpecular = (g.specular_factor[k] - dielectric * (1 - metallic)) / std::max(metallic, 1e-4f);
+                            m.baseColor[k] = std::clamp(fromDiffuse + (fromSpecular - fromDiffuse) * metallic * metallic, 0.0f, 1.0f);
+                        }
+                        m.baseColor[3] = g.diffuse_factor[3];
+                        m.metallic = metallic;
+                        m.albedoTexture = Texture(g.diffuse_texture, -1);
+                        m.metallicTexture.clear();
+                        if (g.specular_glossiness_texture.texture) { m.roughness = 1; m.roughnessTexture = Texture(g.specular_glossiness_texture, 3, g.glossiness_factor); }
+                        else { m.roughness = std::clamp(1 - g.glossiness_factor, 0.0f, 1.0f); m.roughnessTexture.clear(); }
+                        result.warnings.push_back(g.specular_glossiness_texture.texture
+                            ? "Spec-gloss material converted to metallic-roughness; the specular colour map is approximated by its factor."
+                            : "Spec-gloss material converted to metallic-roughness.");
+                    }
                     if (s.normal_texture.texture) m.normalStrength = s.normal_texture.scale;
-                    m.alphaMasked = s.alpha_mode == cgltf_alpha_mode_mask || s.alpha_mode == cgltf_alpha_mode_blend;
+                    m.alphaMasked = s.alpha_mode == cgltf_alpha_mode_mask; m.alphaBlend = s.alpha_mode == cgltf_alpha_mode_blend;
                     m.alphaCutoff = s.alpha_mode == cgltf_alpha_mode_blend ? 0.5f : s.alpha_cutoff; m.doubleSided = s.double_sided != 0;
-                    if (!m.alphaMasked) m.baseColor[3] = 1;
+                    if (!m.alphaMasked && !m.alphaBlend) m.baseColor[3] = 1;
                 }
                 Require(asset.materials.size() < 65536, "Too many materials.");
                 const auto index = static_cast<std::uint32_t>(asset.materials.size());

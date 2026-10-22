@@ -40,6 +40,7 @@ namespace e999
         float transmission = 0.96f;
         float thickness = 0.35f;
         bool alphaMasked = false;
+        bool alphaBlend = false; // flag bit 8: glTF BLEND
         bool doubleSided = false;
         bool glass = false;
         std::string albedoTexture;

@@ -260,7 +260,7 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
          // coat roughness, sheen roughness, sheen colour (R8G8B8 unorm in float bits). A separate
          // float4 (384-byte objects) measured 4% slower on the 4K benchmark.
          UINT sheen=0;for(int c=0;c<3;++c)sheen|=UINT(std::lround(std::clamp((&material.sheenColor.x)[c],0.f,1.f)*255))<<(8*c);float bits;std::memcpy(&bits,&sheen,4);gpu.layerTiling={std::clamp(material.clearcoat,0.f,1.f),std::clamp(material.clearcoatRoughness,0.f,1.f),std::clamp(material.sheenRoughness,0.f,1.f),bits};}
-        gpu.materialOptions={material.alphaMasked?1.f:0.f,material.alphaCutoff,material.normalStrength,float(m_Acceleration.Indices(meshIndex).count/3)};
+        gpu.materialOptions={material.AlphaTested()?1.f:0.f,material.alphaCutoff,material.normalStrength,float(m_Acceleration.Indices(meshIndex).count/3)};
         // Terrain objects bind their layers below; the baked macro map is for raster only.
         // C-9: the height map (parallax occlusion mapping) is the seventh table slot.
         const bool parallax=!material.terrain&&material.heightTexture&&material.heightScale>0;

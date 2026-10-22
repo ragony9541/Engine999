@@ -24,13 +24,13 @@ namespace e999
     // non-opaque; queries that must see candidates (skin random walk) force non-opaque per ray.
     UINT InstanceFlags(const Material& material) {
         return (material.doubleSided ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE : 0)
-            | (!material.glass && !material.alphaMasked ? D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE : 0);
+            | (!material.glass && !material.AlphaTested() ? D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE : 0);
     }
     }
     namespace
     {
-        bool CurveEligible(const SceneObject& object){auto emission=object.material.emissiveColor;return object.mesh&&object.mesh->HasNativeCurves()&&object.material.characterType==3&&!object.material.alphaMasked&&!object.material.glass&&!object.skeleton&&object.mesh->GetMorphView().StrideInBytes==0&&emission.x==0&&emission.y==0&&emission.z==0;}
-        std::vector<uint64_t> OmmMaterials(const Scene& scene){std::vector<uint64_t> result;result.reserve(scene.GetObjects().size()+16);for(const auto& object:scene.GetObjects()){const auto& material=object.material;result.push_back(material.alphaMasked);if(!material.alphaMasked)continue;result.push_back(material.glass);result.push_back(reinterpret_cast<uintptr_t>(material.albedoTexture.get()));for(float value:{material.baseColor.w,material.uvScale.x,material.uvScale.y,material.alphaCutoff}){uint32_t bits;std::memcpy(&bits,&value,sizeof(bits));result.push_back(bits);}}return result;}
+        bool CurveEligible(const SceneObject& object){auto emission=object.material.emissiveColor;return object.mesh&&object.mesh->HasNativeCurves()&&object.material.characterType==3&&!object.material.AlphaTested()&&!object.material.glass&&!object.skeleton&&object.mesh->GetMorphView().StrideInBytes==0&&emission.x==0&&emission.y==0&&emission.z==0;}
+        std::vector<uint64_t> OmmMaterials(const Scene& scene){std::vector<uint64_t> result;result.reserve(scene.GetObjects().size()+16);for(const auto& object:scene.GetObjects()){const auto& material=object.material;result.push_back(material.AlphaTested());if(!material.AlphaTested())continue;result.push_back(material.glass);result.push_back(reinterpret_cast<uintptr_t>(material.albedoTexture.get()));for(float value:{material.baseColor.w,material.uvScale.x,material.uvScale.y,material.alphaCutoff}){uint32_t bits;std::memcpy(&bits,&value,sizeof(bits));result.push_back(bits);}}return result;}
         Microsoft::WRL::ComPtr<ID3D12Resource> Buffer(ID3D12Device* device, UINT64 bytes,
             D3D12_RESOURCE_STATES state, bool upload = false)
         {
@@ -68,7 +68,7 @@ namespace e999
         {
             const auto& object = scene.GetObjects()[i];
             if (!object.mesh) throw std::invalid_argument("DXR object requires a mesh.");
-            if ((!includeGlass && (object.material.glass || object.material.alphaMasked)) || (!includeGlass&&(object.material.windStrength != 0||object.particles)))
+            if ((!includeGlass && (object.material.glass || object.material.AlphaTested())) || (!includeGlass&&(object.material.windStrength != 0||object.particles)))
             {
                 ++next.m_ExcludedCount;
                 continue;
@@ -76,13 +76,13 @@ namespace e999
             const bool curve=nativeHair&&CurveEligible(object);auto& selectedIds=curve?curveIds:meshIds;auto found=selectedIds.find(object.mesh.get());
             const bool dynamic=includeGlass&&(object.skeleton||object.mesh->GetMorphView().StrideInBytes!=0||object.material.windStrength!=0||object.particles);
             size_t meshIndex;
-            if (dynamic || (omm&&object.material.alphaMasked) || found == selectedIds.end())
+            if (dynamic || (omm&&object.material.AlphaTested()) || found == selectedIds.end())
             {
                 const size_t index = next.m_Meshes.size();
                 next.m_Meshes.push_back(object.mesh);next.m_CurveMeshes.push_back(curve);if(curve){auto view=object.mesh->GetNativeCurveView();next.m_CurveSegments+=view.SizeInBytes/view.StrideInBytes/2;}
                 next.m_BakeObjects.push_back(UINT(i));
                 meshIndex=index;next.m_DynamicObjects.push_back(dynamic?int(i):-1);next.m_ParticleMeshes.push_back(includeGlass&&bool(object.particles));
-                if(!dynamic&&!(omm&&object.material.alphaMasked))selectedIds.emplace(object.mesh.get(),index);
+                if(!dynamic&&!(omm&&object.material.AlphaTested()))selectedIds.emplace(object.mesh.get(),index);
             }else meshIndex=found->second;
             next.m_ObjectMeshes[i]=UINT(meshIndex);
             D3D12_RAYTRACING_INSTANCE_DESC instance{};
@@ -128,7 +128,7 @@ namespace e999
             item.Triangles.IndexFormat = indices.Format;
             const auto& material=scene.GetObjects()[next.m_BakeObjects[i]].material;
             if(next.m_CurveMeshes[i]){auto info=D3D12Lss::Prebuild(rayDevice.Get(),vertices,next.m_DynamicObjects[i]>=0);next.m_Bottom.push_back(Buffer(rayDevice.Get(),info.ResultDataMaxSizeInBytes,D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE));auto workspace=Buffer(rayDevice.Get(),std::max(info.ScratchDataSizeInBytes,info.UpdateScratchDataSizeInBytes),D3D12_RESOURCE_STATE_UNORDERED_ACCESS);if(next.m_DynamicObjects[i]>=0)next.m_BlasScratch[i]=workspace;context.ExecuteCompute([&](ID3D12GraphicsCommandList* list){Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> rayList;if(FAILED(list->QueryInterface(IID_PPV_ARGS(&rayList))))throw std::runtime_error("LSS command list4 unavailable");D3D12Lss::RecordBlas(rayList.Get(),vertices,next.m_Bottom.back()->GetGPUVirtualAddress(),workspace->GetGPUVirtualAddress(),next.m_DynamicObjects[i]>=0);D3D12_RESOURCE_BARRIER barrier{};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;list->ResourceBarrier(1,&barrier);});continue;}
-            if(omm&&material.alphaMasked&&!material.glass){auto backend=D3D12Omm::BakeMesh(device,context,*next.m_Meshes[i],material,ommLevel);auto info=backend->Prebuild(rayDevice.Get(),item.Triangles,next.m_DynamicObjects[i]>=0);next.m_Bottom.push_back(Buffer(rayDevice.Get(),info.ResultDataMaxSizeInBytes,D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE));auto workspace=Buffer(rayDevice.Get(),std::max(info.ScratchDataSizeInBytes,info.UpdateScratchDataSizeInBytes),D3D12_RESOURCE_STATE_UNORDERED_ACCESS);if(next.m_DynamicObjects[i]>=0)next.m_BlasScratch[i]=workspace;context.ExecuteCompute([&](ID3D12GraphicsCommandList* list){Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> rayList;if(FAILED(list->QueryInterface(IID_PPV_ARGS(&rayList))))throw std::runtime_error("OMM command list4 unavailable");backend->RecordBlas(rayList.Get(),item.Triangles,next.m_Bottom.back()->GetGPUVirtualAddress(),workspace->GetGPUVirtualAddress(),next.m_DynamicObjects[i]>=0);D3D12_RESOURCE_BARRIER barrier{};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;list->ResourceBarrier(1,&barrier);});next.m_OpacityMicromaps+=backend->Micromaps();next.m_OmmBackends[i]=std::move(backend);continue;}
+            if(omm&&material.AlphaTested()&&!material.glass){auto backend=D3D12Omm::BakeMesh(device,context,*next.m_Meshes[i],material,ommLevel);auto info=backend->Prebuild(rayDevice.Get(),item.Triangles,next.m_DynamicObjects[i]>=0);next.m_Bottom.push_back(Buffer(rayDevice.Get(),info.ResultDataMaxSizeInBytes,D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE));auto workspace=Buffer(rayDevice.Get(),std::max(info.ScratchDataSizeInBytes,info.UpdateScratchDataSizeInBytes),D3D12_RESOURCE_STATE_UNORDERED_ACCESS);if(next.m_DynamicObjects[i]>=0)next.m_BlasScratch[i]=workspace;context.ExecuteCompute([&](ID3D12GraphicsCommandList* list){Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> rayList;if(FAILED(list->QueryInterface(IID_PPV_ARGS(&rayList))))throw std::runtime_error("OMM command list4 unavailable");backend->RecordBlas(rayList.Get(),item.Triangles,next.m_Bottom.back()->GetGPUVirtualAddress(),workspace->GetGPUVirtualAddress(),next.m_DynamicObjects[i]>=0);D3D12_RESOURCE_BARRIER barrier{};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;list->ResourceBarrier(1,&barrier);});next.m_OpacityMicromaps+=backend->Micromaps();next.m_OmmBackends[i]=std::move(backend);continue;}
             if(next.m_DynamicObjects[i]<0&&!next.m_CurveMeshes[i]&&next.LodEligible(scene.GetObjects()[next.m_BakeObjects[i]],*next.m_Meshes[i],megaGeometry,omm)){next.m_LodMeshes[i]=std::make_shared<D3D12ClusterLodMesh>(device,context,*next.m_Meshes[i]);next.m_ClusterCount+=next.m_LodMeshes[i]->Clusters();next.m_Bottom.push_back(nullptr);continue;}
             if(megaGeometry&&next.m_DynamicObjects[i]<0){auto cluster=std::make_shared<D3D12MegaGeometry>();next.m_Bottom.push_back(cluster->Build(device,context,*next.m_Meshes[i]));next.m_ClusterCount+=cluster->ClusterCount();next.m_ClusterBackends.push_back(std::move(cluster));continue;}
             D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
@@ -190,7 +190,7 @@ namespace e999
     }
     bool D3D12RaytracingScene::CanUpdate(const Scene& scene,bool includeGlass,bool megaGeometry,bool omm,UINT ommLevel,bool nativeHair)const {
         if(m_NativeHair!=nativeHair||m_Omm!=omm||m_OmmLevel!=ommLevel||(omm&&m_OmmMaterials!=OmmMaterials(scene))||m_MegaGeometry!=megaGeometry||(megaGeometry&&(m_LodError>0)!=(m_LodBuiltError>0))||!m_Top||!m_UpdateScratch||scene.GetObjects().size()!=m_ObjectCount)return false;size_t eligible=0;
-        for(size_t id=0;id<scene.GetObjects().size();++id){const auto& object=scene.GetObjects()[id];if((!includeGlass&&(object.material.glass||object.material.alphaMasked))||(!includeGlass&&(object.material.windStrength!=0||object.particles)))continue;if(eligible>=m_Instances.size()||m_Instances[eligible].InstanceID!=id||m_InstanceMeshes[eligible]!=object.mesh.get())return false;auto mesh=m_ObjectMeshes[id];if(m_CurveMeshes[mesh]!=(nativeHair&&CurveEligible(object)))return false;if((m_DynamicObjects[mesh]>=0)!=(includeGlass&&(object.skeleton||object.mesh->GetMorphView().StrideInBytes!=0||object.material.windStrength!=0||object.particles)))return false;++eligible;}return eligible==m_Instances.size();
+        for(size_t id=0;id<scene.GetObjects().size();++id){const auto& object=scene.GetObjects()[id];if((!includeGlass&&(object.material.glass||object.material.AlphaTested()))||(!includeGlass&&(object.material.windStrength!=0||object.particles)))continue;if(eligible>=m_Instances.size()||m_Instances[eligible].InstanceID!=id||m_InstanceMeshes[eligible]!=object.mesh.get())return false;auto mesh=m_ObjectMeshes[id];if(m_CurveMeshes[mesh]!=(nativeHair&&CurveEligible(object)))return false;if((m_DynamicObjects[mesh]>=0)!=(includeGlass&&(object.skeleton||object.mesh->GetMorphView().StrideInBytes!=0||object.material.windStrength!=0||object.particles)))return false;++eligible;}return eligible==m_Instances.size();
     }
     bool D3D12RaytracingScene::Update(ID3D12GraphicsCommandList* list,const Scene& scene,UINT slot,float windTime,bool windEnabled){
         if(slot>=m_InstanceUpload.size())throw std::out_of_range("DXR frame slot");CapturePrevious(list,slot);bool changed=Deform(list,scene,slot,windTime,windEnabled);
@@ -217,7 +217,7 @@ namespace e999
     }
 
     bool D3D12RaytracingScene::LodEligible(const SceneObject& object,const Mesh& mesh,bool megaGeometry,bool omm)const{
-        const auto& m=object.material;return megaGeometry&&m_LodError>0&&mesh.SourceVertices()&&mesh.SourceIndices()&&mesh.GetIndexCount()/3>=Mesh::LodMinimumTriangles&&!(omm&&m.alphaMasked)&&!m.alphaMasked&&m.emissiveColor.x<=0&&m.emissiveColor.y<=0&&m.emissiveColor.z<=0&&!object.skeleton&&!object.particles;}
+        const auto& m=object.material;return megaGeometry&&m_LodError>0&&mesh.SourceVertices()&&mesh.SourceIndices()&&mesh.GetIndexCount()/3>=Mesh::LodMinimumTriangles&&!(omm&&m.AlphaTested())&&!m.AlphaTested()&&m.emissiveColor.x<=0&&m.emissiveColor.y<=0&&m.emissiveColor.z<=0&&!object.skeleton&&!object.particles;}
     DirectX::XMFLOAT3 D3D12RaytracingScene::ObjectCamera(const SceneObject& object)const{using namespace DirectX;const auto matrix=object.transform.GetMatrix();XMVECTOR determinant;const auto inverse=XMMatrixInverse(&determinant,XMLoadFloat4x4(&matrix));XMFLOAT3 local;XMStoreFloat3(&local,XMVector3TransformCoord(XMLoadFloat3(&m_ViewEye),inverse));return local;}
     D3D12RaytracingScene::IndexSource D3D12RaytracingScene::Indices(UINT mesh)const{if(mesh<m_LodMeshes.size()&&m_LodMeshes[mesh])return {m_LodMeshes[mesh]->IndexResource(),m_LodMeshes[mesh]->IndexCount(),DXGI_FORMAT_R32_UINT};const auto& source=*m_Meshes.at(mesh);return {source.GetIndexResource(),source.GetIndexCount(),source.GetIndexView().Format};}
     UINT D3D12RaytracingScene::LodInstances()const{UINT count=0;for(auto& lod:m_LodInstances)count+=lod?1:0;return count;}

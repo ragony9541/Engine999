@@ -70,8 +70,8 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
   auto spin=[&](const char* name){auto* s=inspector.findChild<QDoubleSpinBox*>(name);Require(s,(std::string("Inspector field missing: ")+name).c_str());return s;};
   auto check=[&](const char* name){auto* c=inspector.findChild<QCheckBox*>(name);Require(c,(std::string("Inspector check missing: ")+name).c_str());return c;};
   spin("Emissive RGB0")->setValue(4);spin("normalStrength")->setValue(.5);spin("alphaCutoff")->setValue(.3);spin("uvScale1")->setValue(3);
-  check("alphaMask")->setChecked(true);check("alphaMask")->clicked(true);check("doubleSided")->setChecked(true);check("doubleSided")->clicked(true);check("meshShadow")->setChecked(false);check("meshShadow")->clicked(false);
-  const auto& o=*project.Selected();Require(o.emissive[0]==4&&o.normalStrength==.5f&&std::abs(o.alphaCutoff-.3f)<1e-6f&&o.uvScale[1]==3&&o.alphaMask&&o.doubleSided&&!o.castsShadow,"Inspector material extras not applied");
+  {auto* mode=inspector.findChild<QComboBox*>("alphaMode");Require(mode,"Alpha mode field missing");mode->setCurrentIndex(2);mode->activated(2);}check("doubleSided")->setChecked(true);check("doubleSided")->clicked(true);check("meshShadow")->setChecked(false);check("meshShadow")->clicked(false);
+  const auto& o=*project.Selected();Require(o.emissive[0]==4&&o.normalStrength==.5f&&std::abs(o.alphaCutoff-.3f)<1e-6f&&o.uvScale[1]==3&&o.alphaBlend&&!o.alphaMask&&o.doubleSided&&!o.castsShadow,"Inspector material extras not applied");
   const auto text=project.Serialize();Require(text.rfind("E999STUDIO 10",0)==0,"Material extras did not select format 10");
   ProjectDocument loaded;loaded.LoadText(text,project.file);Require(loaded.session.objects==project.session.objects,"Format 10 round trip changed objects");
   tools.Undo();tools.Undo();tools.Undo();tools.Undo();tools.Undo();tools.Undo();tools.Undo();tools.Undo();Require(!project.Selected()||!project.Selected()->MaterialExtras(),"Material extras undo failed");}
