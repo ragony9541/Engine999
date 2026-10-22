@@ -22,6 +22,7 @@
 #include <QMouseEvent>
 #include <QTemporaryDir>
 #include <shlobj.h>
+#include <QCheckBox>
 #include <iostream>
 #include <stdexcept>
 using namespace e999;
@@ -47,6 +48,17 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
    Require(editor.Graph().nodes.size()==15&&editor.Graph().nodes.back().type=="checker","Add node failed");Require(editor.Save()&&saves==1&&!editor.Dirty()&&MaterialGraph::Load(file)==editor.Graph(),"Graph save failed");}
   project.Add(0);tools.Sync(false,true);auto* field=inspector.findChild<QComboBox*>("materialGraph");Require(field,"Material graph field missing");const int index=field->findData(QString("Assets/Materials/Test.e999matgraph"));Require(index>0,"Graph asset not listed");
   field->setCurrentIndex(index);field->activated(index);Require(project.Selected()->materialGraph=="Assets/Materials/Test.e999matgraph","Inspector did not assign the graph");}
+ // Material extras: inspector fields reach the project, project format 10 round-trips them and files
+ // without extras keep the older format.
+ {project.Add(0);tools.Sync(false,true);const auto before=project.Serialize();Require(before.rfind("E999STUDIO 9",0)==0,"Project without extras must stay format 9");
+  auto spin=[&](const char* name){auto* s=inspector.findChild<QDoubleSpinBox*>(name);Require(s,(std::string("Inspector field missing: ")+name).c_str());return s;};
+  auto check=[&](const char* name){auto* c=inspector.findChild<QCheckBox*>(name);Require(c,(std::string("Inspector check missing: ")+name).c_str());return c;};
+  spin("Emissive RGB0")->setValue(4);spin("normalStrength")->setValue(.5);spin("alphaCutoff")->setValue(.3);spin("uvScale1")->setValue(3);
+  check("alphaMask")->setChecked(true);check("alphaMask")->clicked(true);check("doubleSided")->setChecked(true);check("doubleSided")->clicked(true);check("meshShadow")->setChecked(false);check("meshShadow")->clicked(false);
+  const auto& o=*project.Selected();Require(o.emissive[0]==4&&o.normalStrength==.5f&&std::abs(o.alphaCutoff-.3f)<1e-6f&&o.uvScale[1]==3&&o.alphaMask&&o.doubleSided&&!o.castsShadow,"Inspector material extras not applied");
+  const auto text=project.Serialize();Require(text.rfind("E999STUDIO 10",0)==0,"Material extras did not select format 10");
+  ProjectDocument loaded;loaded.LoadText(text,project.file);Require(loaded.session.objects==project.session.objects,"Format 10 round trip changed objects");
+  tools.Undo();tools.Undo();tools.Undo();tools.Undo();tools.Undo();tools.Undo();tools.Undo();tools.Undo();Require(!project.Selected()||!project.Selected()->MaterialExtras(),"Material extras undo failed");}
  {QString source="def configure_graphics\n  graphics.resolution = [1920, 1080]\n  # graphics.raster.ssr = false # note\nend\n";source=e999::WritePreset(source,"high");Require(source.contains("  graphics.preset = :high\n")&&source.indexOf("preset")<source.indexOf("resolution"),"Preset line not inserted first");
   source=e999::WritePreset(source,"low");Require(source.count("graphics.preset")==1&&source.contains(":low"),"Preset line not replaced");
   source=e999::WriteGraphicsLines(source,"raster",{{"ssr","true"},{"hdri_map","\"Assets/Sky.hdr\""}});source=e999::WriteGraphicsLines(source,"raster",{{"ssr","false"}});
@@ -55,5 +67,5 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
  {const auto studio=std::filesystem::path(__FILE__).parent_path().parent_path()/"Assets"/"Studio";const auto words=e999::RubyCompletionWords("@enemy_count=0\nui.te",studio);
   for(const char* word:{"graphics","text_input","scroll_list","hdri_map","time_of_day","neural_shading","emitter","enemy_count"})Require(words.contains(word),(std::string("Completion lacks ")+word).c_str());
   Require(!words.contains("initialize")&&!words.contains("input_tick"),"Completion offers internal methods");Require(e999::RubyCompletionPrefix("  ui.text_in",12)=="text_in"&&e999::RubyCompletionPrefix("x = 12",6).isEmpty()&&e999::RubyCompletionPrefix("typing?",7)=="typing?","Completion prefix wrong");}
- std::cout<<"Material graph editor / inspector graph / Immediate inspector / grouped undo redo / real plane asset / native URL drag / positioned placement / OLE target / point spot camera shapes / deselected helper visibility / ground ray passed\n";return 0;
+ std::cout<<"Material extras inspector + format 10 / Material graph editor / inspector graph / Immediate inspector / grouped undo redo / real plane asset / native URL drag / positioned placement / OLE target / point spot camera shapes / deselected helper visibility / ground ray passed\n";return 0;
  }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}
