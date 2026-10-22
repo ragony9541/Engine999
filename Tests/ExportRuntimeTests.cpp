@@ -2,6 +2,10 @@
 // reconstruction on, so a script that only picks a preset must still ship them (a game without
 // nvngx_dlssd.dll falls back to NRD and looks far noisier than the editor preview).
 #include "Editor/qt/export/ExportService.h"
+#include "Engine/renderer/resources/TextureCooking.h"
+#include <DirectXTex.h>
+#include <wincodec.h>
+#include <windows.h>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -29,5 +33,13 @@ int main(){try{
     Expect("graphics.rt.nrc = true\ngraphics.rt.frame_generation = true\n",true,true,true,true);
     Expect("graphics.frame_multiplier = 3\n",false,true,true,true);
     Expect("graphics.rt.frame_generation = false\ngraphics.frame_multiplier = 1\n",false,true,true,false);
-    std::cout<<"Export runtime selection: preset defaults keep DLSS SR / RR, explicit off drops them, NRC / FG opt-in passed.\n";return 0;
+    // Export cooks the BC7 companion of a texture the scene uses, once.
+    {CoInitializeEx(nullptr,COINIT_MULTITHREADED);wchar_t temp[MAX_PATH]{};GetTempPathW(MAX_PATH,temp);const auto root=std::filesystem::path(temp)/(L"e999-cook-"+std::to_wstring(GetCurrentProcessId()));
+     std::filesystem::remove_all(root);std::filesystem::create_directories(root/"Assets/Textures");const auto png=root/"Assets/Textures/T.png";
+     DirectX::ScratchImage image;Need(SUCCEEDED(image.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM,64,64,1,1)),"Test image allocation failed");for(size_t i=0;i<image.GetPixelsSize();++i)image.GetPixels()[i]=static_cast<std::uint8_t>(i*7);
+     Need(SUCCEEDED(DirectX::SaveToWICFile(*image.GetImage(0,0,0),DirectX::WIC_FLAGS_NONE,GUID_ContainerFormatPng,png.c_str())),"Test PNG write failed");
+     AuthoringObject cube;cube.id=1;cube.albedo="Assets/Textures/T.png";const unsigned first=ExportService::CookTextures(root,{cube}),second=ExportService::CookTextures(root,{cube});
+     const bool fresh=texturecook::IsFresh(png,texturecook::CompanionPath(png,TextureColorSpace::SRGB,0));std::filesystem::remove_all(root);
+     Need(first==1&&second==0&&fresh,"Export texture cooking: first "+std::to_string(first)+", second "+std::to_string(second));}
+    std::cout<<"Export runtime selection: preset defaults keep DLSS SR / RR, explicit off drops them, NRC / FG opt-in; export BC7 cooking passed.\n";return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

@@ -10,6 +10,13 @@
 #include <sstream>
 #include <algorithm>
 #include <regex>
+#include <atomic>
+#include <future>
+#include <set>
+#include <thread>
+#include <tuple>
+#include <cwctype>
+#include "Engine/assets/E999File.h"
 #include <stdexcept>
 
 namespace e999 {
@@ -54,6 +61,25 @@ RuntimeUse ExportService::UsedRuntimes(const std::string& text){
  use.frameGeneration=enabled("(rt_)?frame_generation")||flat("frame_multiplier","[01]\\b|false\\b|nil\\b");
  return use;
 }
+// BC7 companions for every texture the project uses (model materials and inspector maps), so a game
+// never decodes PNG/JPEG at load. Missing or stale companions are cooked here, in parallel; textures
+// the encoder cannot compress (sizes not a multiple of 4) ship as they are.
+unsigned ExportService::CookTextures(const std::filesystem::path& root,const std::vector<AuthoringObject>& objects){
+ using Key=std::tuple<std::filesystem::path,TextureColorSpace,float>;std::set<Key> wanted;
+ auto want=[&](const std::filesystem::path& file,TextureColorSpace space,float cutoff){if(!file.empty()&&std::filesystem::is_regular_file(file))wanted.insert({std::filesystem::absolute(file).lexically_normal(),space,cutoff});};
+ if(std::filesystem::exists(root/"Assets"))for(auto& entry:std::filesystem::recursive_directory_iterator(root/"Assets")){
+  if(!entry.is_regular_file())continue;auto extension=entry.path().extension().wstring();for(auto& c:extension)c=wchar_t(towlower(c));if(extension!=L".e999")continue;
+  ModelAsset asset;try{asset=E999File::Load(entry.path());}catch(const std::exception&){continue;}const auto directory=entry.path().parent_path();
+  auto at=[&](const std::string& relative){return relative.empty()?std::filesystem::path{}:directory/std::filesystem::u8path(relative);};
+  for(auto& m:asset.materials){want(at(m.albedoTexture),TextureColorSpace::SRGB,m.alphaMasked?m.alphaCutoff:0.f);want(at(m.emissiveTexture),TextureColorSpace::SRGB,0);
+   for(auto* map:{&m.normalTexture,&m.roughnessTexture,&m.metallicTexture,&m.occlusionTexture})want(at(*map),TextureColorSpace::Linear,0);}}
+ for(auto& o:objects){auto at=[&](const std::string& relative){return relative.empty()?std::filesystem::path{}:root/std::filesystem::u8path(relative);};
+  want(at(o.albedo),TextureColorSpace::SRGB,0);for(auto* map:{&o.normal,&o.roughnessMap,&o.metallicMap})want(at(*map),TextureColorSpace::Linear,0);}
+ std::vector<Key> work;for(auto& key:wanted){const auto& [file,space,cutoff]=key;if(!texturecook::IsFresh(file,texturecook::CompanionPath(file,space,cutoff)))work.push_back(key);}
+ std::atomic<size_t> next{0};std::atomic<unsigned> cooked{0};std::vector<std::future<void>> workers;const unsigned threads=std::clamp(std::thread::hardware_concurrency()/2,1u,8u);
+ for(unsigned t=0;t<threads;++t)workers.push_back(std::async(std::launch::async,[&]{for(size_t i;(i=next++)<work.size();){const auto& [file,space,cutoff]=work[i];if(texturecook::Cook(file,space,cutoff))++cooked;}}));
+ for(auto& worker:workers)worker.get();return cooked;
+}
 namespace {
 void TrimUnusedRuntimes(std::vector<package::Source>& files,const std::filesystem::path& scripts){
  std::string text;
@@ -69,7 +95,7 @@ void Sort(std::vector<package::Source>& files){std::sort(files.begin(),files.end
 void ReleaseOnly(const std::filesystem::path& root){Need(std::filesystem::exists(root/"Runtime/release.ready"),"Game/editor distribution requires a Release runtime. Open the Release Editor or select its bin folder.");}
 }
 ExportReport ExportService::Game(const std::filesystem::path& runtime,const std::filesystem::path& project,const std::filesystem::path& output,const package::Progress& progress){
- ReleaseOnly(runtime);texturecook::WaitForBackgroundCooks();ProjectDocument document;document.Load(project);document.ValidateAssets();Need(std::filesystem::is_regular_file(document.root/"Scripts/Engine.rb"),"Project Scripts/Engine.rb is missing.");for(auto& object:document.session.objects)if(!object.script.empty())Need(std::filesystem::is_regular_file(document.root/"Scripts"/object.script),"An object script referenced by the project is missing.");
+ ReleaseOnly(runtime);texturecook::WaitForBackgroundCooks();ProjectDocument document;document.Load(project);document.ValidateAssets();CookTextures(document.root,document.session.objects);Need(std::filesystem::is_regular_file(document.root/"Scripts/Engine.rb"),"Project Scripts/Engine.rb is missing.");for(auto& object:document.session.objects)if(!object.script.empty())Need(std::filesystem::is_regular_file(document.root/"Scripts"/object.script),"An object script referenced by the project is missing.");
  if(std::filesystem::exists(document.root/"Assets"))for(auto& entry:std::filesystem::recursive_directory_iterator(document.root/"Assets"))if(entry.is_regular_file()&&entry.path().extension()==L".e999prefab"){ProjectDocument prefab;std::ifstream source(entry.path(),std::ios::binary);std::ostringstream bytes;bytes<<source.rdbuf();prefab.LoadText(bytes.str(),document.file);prefab.ValidateAssets();for(auto& node:prefab.session.objects)if(!node.script.empty())Need(std::filesystem::is_regular_file(document.root/"Scripts"/node.script),"Prefab script is missing.");}
  auto relative=std::filesystem::absolute(output).lexically_normal().lexically_relative(document.root);Need(relative.empty()||*relative.begin()==L"..","Export outside the project folder to keep generated files out of the project.");
  wchar_t tempFolder[MAX_PATH]{},tempName[MAX_PATH]{};GetTempPathW(MAX_PATH,tempFolder);Need(GetTempFileNameW(tempFolder,L"e99",0,tempName)!=0,"Cannot stage game metadata.");struct MetadataCleanup{std::filesystem::path path;~MetadataCleanup(){DeleteFileW(path.c_str());}} metadata{tempName};{std::ofstream metadataOutput(metadata.path,std::ios::binary);metadataOutput<<document.Serialize();Need(bool(metadataOutput),"Cannot write game metadata.");}std::vector<package::Source> files;Runtime(files,runtime);
