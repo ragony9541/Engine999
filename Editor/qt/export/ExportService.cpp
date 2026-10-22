@@ -134,7 +134,7 @@ ExportReport ExportService::EditorKit(const std::filesystem::path& runtime,const
 ExportReport ExportService::EditorZip(const std::filesystem::path& runtime,const std::filesystem::path& output,const package::Progress& progress){
  auto destination=std::filesystem::absolute(output).lexically_normal();auto parent=destination.parent_path();std::filesystem::create_directories(parent);wchar_t seed[MAX_PATH]{};Need(GetTempFileNameW(parent.c_str(),L"e99",0,seed),"Cannot create editor ZIP staging area.");auto staging=std::filesystem::path(seed);DeleteFileW(seed);auto archive=staging;archive+=L".zip";
  try {
-  std::filesystem::create_directory(staging);auto kit=staging/L"EngineStudio";auto report=EditorKit(runtime,kit,progress);
+  std::filesystem::create_directory(staging);auto kit=staging/L"NightNine";auto report=EditorKit(runtime,kit,progress);
   // Compress-Archive supports files under 2 GiB. Reject larger files explicitly.
   for(auto& file:std::filesystem::recursive_directory_iterator(staging))if(file.is_regular_file())Need(file.file_size()<2ull*1024*1024*1024,"Editor ZIP cannot contain an individual file of 2 GiB or more; use folder export.");
   auto quoted=[](const std::filesystem::path& path){std::wstring result=L"'";for(auto c:path.wstring()){result+=c;if(c==L'\'')result+=c;}return result+L"'";};

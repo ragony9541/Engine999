@@ -3,7 +3,7 @@
  <class>StudioWindow</class>
  <widget class="QMainWindow" name="StudioWindow">
   <property name="geometry"><rect><x>0</x><y>0</y><width>1440</width><height>900</height></rect></property>
-  <property name="windowTitle"><string>Engine Studio</string></property>
+  <property name="windowTitle"><string>NightNine</string></property>
   <property name="dockNestingEnabled"><bool>true</bool></property>
   <widget class="QWidget" name="centralWidget">
    <layout class="QVBoxLayout" name="documentLayout">
