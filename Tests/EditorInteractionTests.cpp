@@ -23,6 +23,7 @@
 #include <QTemporaryDir>
 #include <shlobj.h>
 #include <QCheckBox>
+#include <QTreeWidgetItemIterator>
 #include <QIcon>
 #include <QImage>
 #include <QPixmap>
@@ -51,6 +52,14 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
    Require(editor.Graph().nodes.size()==15&&editor.Graph().nodes.back().type=="checker","Add node failed");Require(editor.Save()&&saves==1&&!editor.Dirty()&&MaterialGraph::Load(file)==editor.Graph(),"Graph save failed");}
   project.Add(0);tools.Sync(false,true);auto* field=inspector.findChild<QComboBox*>("materialGraph");Require(field,"Material graph field missing");const int index=field->findData(QString("Assets/Materials/Test.e999matgraph"));Require(index>0,"Graph asset not listed");
   field->setCurrentIndex(index);field->activated(index);Require(project.Selected()->materialGraph=="Assets/Materials/Test.e999matgraph","Inspector did not assign the graph");}
+ // Multi-selection: the changed field reaches every selected node; one undo restores them all.
+ {project.Add(0);const auto a=project.Selected()->id;project.Add(0);const auto b=project.Selected()->id;project.session.selected=a;tools.Sync(false,true);
+  auto* tree=hierarchy.findChild<QTreeWidget*>("sceneObjects");QTreeWidgetItem *itemA=nullptr,*itemB=nullptr;for(QTreeWidgetItemIterator it(tree);*it;++it){const auto id=(*it)->data(0,Qt::UserRole).toULongLong();if(id==a)itemA=*it;if(id==b)itemB=*it;}
+  Require(itemA&&itemB,"Multi-selection items missing");tree->setCurrentItem(itemA);itemB->setSelected(true);Require(project.session.selected==a&&tree->selectedItems().size()==2,"Two nodes not selected");
+  const auto bBefore=*project.Find(b);auto* rough=inspector.findChild<QDoubleSpinBox*>("roughness");rough->setValue(.8);QMetaObject::invokeMethod(rough,"editingFinished",Qt::DirectConnection);
+  auto* px=inspector.findChild<QDoubleSpinBox*>("Position0");px->setValue(7);QMetaObject::invokeMethod(px,"editingFinished",Qt::DirectConnection);
+  Require(std::abs(project.Find(a)->roughness-.8f)<1e-5f&&std::abs(project.Find(b)->roughness-.8f)<1e-5f&&project.Find(b)->position[0]==7&&project.Find(b)->position[1]==bBefore.position[1],"Multi-selection edit did not reach both nodes");
+  tools.Undo();tools.Undo();Require(project.Find(b)->roughness==bBefore.roughness&&project.Find(b)->position==bBefore.position,"Multi-selection undo did not restore the other node");}
  // Asset browser icons: models get a kind icon, images a thumbnail.
  {std::filesystem::create_directories(project.root/"Assets/Textures");QImage red(64,32,QImage::Format_RGB32);red.fill(Qt::red);Require(red.save(QString::fromStdWString((project.root/"Assets/Textures/Red.png").wstring())),"Test image save failed");tools.RefreshAssets();
   auto* browser=assets.findChild<QTreeWidget*>("assetBrowser");QIcon floorIcon,imageIcon;for(int i=0;i<browser->topLevelItemCount();++i){auto* item=browser->topLevelItem(i);const auto path=item->data(0,Qt::UserRole).toString();if(path=="Assets/Primitives/BasicFloor.E999")floorIcon=item->icon(0);if(path=="Assets/Textures/Red.png")imageIcon=item->icon(0);}
@@ -74,5 +83,5 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
  {const auto studio=std::filesystem::path(__FILE__).parent_path().parent_path()/"Assets"/"Studio";const auto words=e999::RubyCompletionWords("@enemy_count=0\nui.te",studio);
   for(const char* word:{"graphics","text_input","scroll_list","hdri_map","time_of_day","neural_shading","emitter","enemy_count"})Require(words.contains(word),(std::string("Completion lacks ")+word).c_str());
   Require(!words.contains("initialize")&&!words.contains("input_tick"),"Completion offers internal methods");Require(e999::RubyCompletionPrefix("  ui.text_in",12)=="text_in"&&e999::RubyCompletionPrefix("x = 12",6).isEmpty()&&e999::RubyCompletionPrefix("typing?",7)=="typing?","Completion prefix wrong");}
- std::cout<<"Asset icons / Material extras inspector + format 10 / Material graph editor / inspector graph / Immediate inspector / grouped undo redo / real plane asset / native URL drag / positioned placement / OLE target / point spot camera shapes / deselected helper visibility / ground ray passed\n";return 0;
+ std::cout<<"Multi-selection edit / Asset icons / Material extras inspector + format 10 / Material graph editor / inspector graph / Immediate inspector / grouped undo redo / real plane asset / native URL drag / positioned placement / OLE target / point spot camera shapes / deselected helper visibility / ground ray passed\n";return 0;
  }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

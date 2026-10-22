@@ -13,6 +13,7 @@ public:
  std::string Serialize()const;void LoadText(const std::string&,const std::filesystem::path&);
  void Commit();void Undo();void Redo();
  AuthoringObject* Selected();
+ AuthoringObject* Find(std::uint64_t id){for(auto& object:session.objects)if(object.id==id)return &object;return nullptr;}
  void Add(unsigned primitive);void Remove();void Duplicate();
  std::string PrefabData(std::uint64_t)const;void Instantiate(const std::string&,const std::string&,std::array<float,3> position={0,0,0});void RefreshPrefab(std::uint64_t,const std::string&);
  void AddNode(unsigned);void SetPrimaryCamera(std::uint64_t);
