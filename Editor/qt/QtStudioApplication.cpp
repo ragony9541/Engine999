@@ -16,6 +16,11 @@
 #include "Engine/authoring/Hierarchy.h"
 #include "Engine/authoring/RuntimeScene.h"
 #include <QTreeWidgetItemIterator>
+#include <chrono>
+#include <fstream>
+#include <QFileSystemWatcher>
+#include <QScrollBar>
+#include <QTimer>
 #include "ui_StudioWindow.h"
 #include <QApplication>
 #include <QDateTime>
@@ -222,7 +227,43 @@ void QtStudioApplication::Log(const QString& text){
  if(m_Test)std::cout<<text.toUtf8().constData()<<std::endl;
 }
 void QtStudioApplication::Theme(){QFile file(Text(Bin()/"Assets/Editor/Theme.qss"));if(file.open(QIODevice::ReadOnly))setStyleSheet(QString::fromUtf8(file.readAll()));}
-void QtStudioApplication::Refresh(){if(auto* animation=findChild<QDockWidget*>("animationAuthoringDock");animation&&!animation->property("animationRoot").toString().isEmpty()&&animation->property("animationRoot").toString()!=Text(m_Project.root))findChild<QPushButton*>("animationDiscard")->click();RefreshScenes();m_Ui->files->clear();auto root=new QTreeWidgetItem(m_Ui->files,{QString::fromStdWString(m_Project.file.filename().wstring())});auto filter=m_Ui->fileFilter->text();QDirIterator iterator(Text(m_Project.root),QDir::Files|QDir::NoDotAndDotDot,QDirIterator::Subdirectories);while(iterator.hasNext()){auto path=iterator.next();auto relative=QDir(Text(m_Project.root)).relativeFilePath(path);if(!filter.isEmpty()&&!relative.contains(filter,Qt::CaseInsensitive))continue;auto item=new QTreeWidgetItem(root,{relative});item->setData(0,Qt::UserRole,path);}root->setExpanded(true);Indicators();}
+void QtStudioApplication::Refresh(){if(auto* animation=findChild<QDockWidget*>("animationAuthoringDock");animation&&!animation->property("animationRoot").toString().isEmpty()&&animation->property("animationRoot").toString()!=Text(m_Project.root))findChild<QPushButton*>("animationDiscard")->click();RefreshScenes();m_Ui->files->clear();auto root=new QTreeWidgetItem(m_Ui->files,{QString::fromStdWString(m_Project.file.filename().wstring())});auto filter=m_Ui->fileFilter->text();QDirIterator iterator(Text(m_Project.root),QDir::Files|QDir::NoDotAndDotDot,QDirIterator::Subdirectories);while(iterator.hasNext()){auto path=iterator.next();auto relative=QDir(Text(m_Project.root)).relativeFilePath(path);if(!filter.isEmpty()&&!relative.contains(filter,Qt::CaseInsensitive))continue;auto item=new QTreeWidgetItem(root,{relative});item->setData(0,Qt::UserRole,path);}root->setExpanded(true);Indicators();WatchScripts();}
+// Watches Scripts/*.rb and the open documents. Editors replace files (temporary file + rename), which
+// drops the watch, so every check re-arms it; timestamps decide what actually changed.
+void QtStudioApplication::WatchScripts(){
+ if(m_Test&&!m_WorkflowTest)return;
+ if(!m_Watcher){m_Watcher=new QFileSystemWatcher(this);m_WatchTimer=new QTimer(this);m_WatchTimer->setSingleShot(true);m_WatchTimer->setInterval(200);
+  connect(m_Watcher,&QFileSystemWatcher::fileChanged,m_WatchTimer,qOverload<>(&QTimer::start));connect(m_Watcher,&QFileSystemWatcher::directoryChanged,m_WatchTimer,qOverload<>(&QTimer::start));
+  connect(m_WatchTimer,&QTimer::timeout,this,[this]{Guard([this]{ExternalChanges();});});}
+ std::vector<std::filesystem::path> files;const auto scripts=m_Project.root/"Scripts";std::error_code error;
+ if(std::filesystem::is_directory(scripts,error))for(auto& entry:std::filesystem::directory_iterator(scripts,error))if(entry.is_regular_file(error)&&entry.path().extension()==L".rb")files.push_back(std::filesystem::absolute(entry.path()).lexically_normal());
+ for(auto& document:m_Documents)if(std::find(files.begin(),files.end(),document.path)==files.end())files.push_back(document.path);
+ QStringList paths;for(auto& file:files){paths<<Text(file);if(!m_WatchTimes.count(file))m_WatchTimes[file]=std::filesystem::last_write_time(file,error);}
+ if(std::filesystem::is_directory(scripts,error))paths<<Text(scripts);
+ if(!m_Watcher->files().isEmpty())m_Watcher->removePaths(m_Watcher->files());if(!m_Watcher->directories().isEmpty())m_Watcher->removePaths(m_Watcher->directories());
+ if(!paths.isEmpty())m_Watcher->addPaths(paths);
+}
+void QtStudioApplication::ExternalChanges(){
+ if(m_Exporting)return;bool listChanged=false;std::error_code error;
+ const auto scripts=m_Project.root/"Scripts";std::vector<std::filesystem::path> present;
+ if(std::filesystem::is_directory(scripts,error))for(auto& entry:std::filesystem::directory_iterator(scripts,error))if(entry.is_regular_file(error)&&entry.path().extension()==L".rb")present.push_back(std::filesystem::absolute(entry.path()).lexically_normal());
+ for(auto& file:present)if(!m_WatchTimes.count(file))listChanged=true;
+ for(auto& [file,seen]:m_WatchTimes){
+  const auto now=std::filesystem::last_write_time(file,error);if(error||now==seen)continue;seen=now;
+  auto bytes=Read(file);auto* document=static_cast<Document*>(nullptr);for(auto& open:m_Documents)if(open.path==file)document=&open;
+  if(document&&bytes==document->disk)continue; // our own save
+  if(document){
+   if(document->editor->document()->isModified()){Log("Changed on disk while edited here: "+Text(file.filename())+" (File > Reload file from disk to take the disk version)");m_Ui->statusBar->showMessage(Text(file.filename())+" changed on disk - unsaved editor edits kept",6000);}
+   else{auto cursor=document->editor->textCursor().position();auto scroll=document->editor->verticalScrollBar()->value();auto text=bytes.startsWith("\xef\xbb\xbf")?bytes.mid(3):bytes;document->editor->setPlainText(QString::fromUtf8(text));document->disk=bytes;document->editor->document()->setModified(false);m_SaveService->Discard(Text(file));
+    auto restored=document->editor->textCursor();restored.setPosition(std::min<int>(cursor,document->editor->document()->characterCount()-1));document->editor->setTextCursor(restored);document->editor->verticalScrollBar()->setValue(scroll);}
+  }
+  if(document&&document->editor->document()->isModified())continue;
+  m_PreviewPoll=0;m_PreviewKnown=false;m_PreviewSource.clear();
+  const bool hot=m_Playing&&m_Ruby.Active()&&file.extension()==L".rb";if(hot)m_Ruby.ReloadScript(file);
+  Log("Reloaded "+Text(file.filename())+" from disk"+(hot?" (hot reload into the running game)":""));m_Ui->statusBar->showMessage("Reloaded "+Text(file.filename())+" from disk",4000);
+ }
+ if(listChanged){m_WatchTimes.clear();Refresh();}else WatchScripts();Indicators();
+}
 QtStudioApplication::Document* QtStudioApplication::CurrentDocument(){
  // The focused code tab wins; otherwise the main tab, then the code dock's current tab.
  QWidget* candidates[]={nullptr,m_Ui->documents->currentWidget(),m_CodeTabs&&m_CodeDock->isVisible()?m_CodeTabs->currentWidget():nullptr};
@@ -308,7 +349,16 @@ void QtStudioApplication::SceneSmoke(const EngineStatus& status){
  else if(m_Phase==7&&!m_Playing){if(m_Project.session.objects[0].position[0]!=3.5f)throw std::runtime_error("Failure changed authored scene.");bool found=false;for(int i=0;i<m_Issues->topLevelItemCount();++i)found|=m_Issues->topLevelItem(i)->data(2,Qt::UserRole).toString().contains("workflow deliberate runtime failure");if(!found)throw std::runtime_error("Runtime failure not traced.");m_ExpectedFailure=false;OpenFile(m_Project.root/"Scripts/Engine.rb");CurrentDocument()->editor->setPlainText(QString::fromUtf8(Read(Bin()/"Assets/Studio/Engine.rb")));CurrentDocument()->editor->document()->setModified(true);SaveFiles();ExportDiagnostics(Text(Bin()/"WorkflowDiagnostics.txt"));m_Phase=8;BeginPlay();}
  else if(m_Phase==8&&m_Playing&&status.frames>=30){EndPlay();m_Phase=9;}
  else if(m_Phase==9&&!m_Playing){OpenFile(m_Project.root/"Scripts/Engine.rb");CurrentDocument()->editor->insertPlainText("# draft survives renderer exception\n");m_ExpectedPreviewFailure=true;m_Phase=10;throw std::runtime_error("workflow deliberate preview failure");}
- else if(m_Phase==10){if(!CurrentDocument()||!CurrentDocument()->editor->document()->isModified()||!CurrentDocument()->editor->toPlainText().contains("draft survives renderer exception")||m_SaveService->Recoverable(true).empty())throw std::runtime_error("Preview exception lost unsaved edits / recovery draft.");auto savedScene=Read(m_Project.file);{SaveService crashed(m_SaveService->Root());auto recovered=m_Project;recovered.session.objects[0].position[0]=9.f;recovered.session.objects[0].roughness=.7f;recovered.session.objects[0].body=BodyType::Dynamic;auto bytes=QByteArray::fromStdString(recovered.Serialize());crashed.Draft({Text(m_Project.file),Text(m_Project.file),QString::fromUtf8(bytes),{},m_ProjectDisk,m_TemporaryProject,bytes,true});}SaveFiles();QTimer::singleShot(0,this,[]{if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))box->button(QMessageBox::Yes)->click();});RecoverFiles();if(!m_Project.dirty||m_Project.session.objects[0].position[0]!=9.f||m_Project.session.objects[0].roughness!=.7f||m_Project.session.objects[0].body!=BodyType::Dynamic||Read(m_Project.file)!=savedScene)throw std::runtime_error("Scene recovery lost edits or changed saved project.");SaveProject();if(m_Project.dirty)throw std::runtime_error("Recovered scene could not be saved.");ExportDiagnostics(Text(Bin()/"WorkflowDiagnostics.txt"));Log("Workflow syntax rejection / issue navigation / runtime recovery / preview recovery / restart / report passed.");m_Control.running=false;m_Reload=false;}
+ else if(m_Phase==10){if(!CurrentDocument()||!CurrentDocument()->editor->document()->isModified()||!CurrentDocument()->editor->toPlainText().contains("draft survives renderer exception")||m_SaveService->Recoverable(true).empty())throw std::runtime_error("Preview exception lost unsaved edits / recovery draft.");auto savedScene=Read(m_Project.file);{SaveService crashed(m_SaveService->Root());auto recovered=m_Project;recovered.session.objects[0].position[0]=9.f;recovered.session.objects[0].roughness=.7f;recovered.session.objects[0].body=BodyType::Dynamic;auto bytes=QByteArray::fromStdString(recovered.Serialize());crashed.Draft({Text(m_Project.file),Text(m_Project.file),QString::fromUtf8(bytes),{},m_ProjectDisk,m_TemporaryProject,bytes,true});}SaveFiles();QTimer::singleShot(0,this,[]{if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))box->button(QMessageBox::Yes)->click();});RecoverFiles();if(!m_Project.dirty||m_Project.session.objects[0].position[0]!=9.f||m_Project.session.objects[0].roughness!=.7f||m_Project.session.objects[0].body!=BodyType::Dynamic||Read(m_Project.file)!=savedScene)throw std::runtime_error("Scene recovery lost edits or changed saved project.");SaveProject();if(m_Project.dirty)throw std::runtime_error("Recovered scene could not be saved.");ExportDiagnostics(Text(Bin()/"WorkflowDiagnostics.txt"));
+  // External editor (VS Code) saves: an unmodified tab follows the disk, an edited tab keeps its edits.
+  {OpenFile(m_Project.root/"Scripts/Engine.rb");auto* document=CurrentDocument();if(!document||document->editor->document()->isModified())throw std::runtime_error("Engine.rb tab not clean before the external edit.");
+   const auto engine=m_Project.root/"Scripts/Engine.rb";auto original=Read(engine);auto write=[&](const QByteArray& bytes){std::ofstream out(engine,std::ios::binary|std::ios::trunc);out.write(bytes.constData(),bytes.size());out.close();std::filesystem::last_write_time(engine,std::filesystem::last_write_time(engine)+std::chrono::seconds(2));};
+   write(original+"# external edit\n");ExternalChanges();
+   if(!document->editor->toPlainText().contains("# external edit")||document->editor->document()->isModified())throw std::runtime_error("Unmodified tab did not follow an external save.");
+   document->editor->insertPlainText("# local draft\n");document->editor->document()->setModified(true);write(original+"# second external edit\n");ExternalChanges();
+   if(!document->editor->toPlainText().contains("# local draft")||document->editor->toPlainText().contains("# second external edit"))throw std::runtime_error("External save overwrote unsaved editor edits.");
+   document->editor->document()->setModified(false);write(original);ExternalChanges();if(document->editor->toPlainText().toUtf8()!=QByteArray(original.startsWith("\xef\xbb\xbf")?original.mid(3):original).replace("\r\n","\n"))throw std::runtime_error("External restore not followed.");}
+  Log("Workflow syntax rejection / issue navigation / runtime recovery / preview recovery / restart / report / external script reload passed.");m_Control.running=false;m_Reload=false;}
 }
 void QtStudioApplication::ProductionSmoke(const EngineStatus& status){
  if(status.frames<=8)return;

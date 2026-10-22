@@ -9,7 +9,8 @@
 #include <QStringList>
 #include <memory>
 #include <vector>
-class QTreeWidget;class QTreeWidgetItem;
+#include <map>
+class QTreeWidget;class QTreeWidgetItem;class QFileSystemWatcher;class QTimer;
 class QMenu;class QComboBox;
 class QDragEnterEvent;
 class QDropEvent;
@@ -55,5 +56,8 @@ private:
  EngineStatus m_LastStatus;std::uint64_t m_ViewedCamera=0;
  bool m_SceneTest=false;
  QByteArray m_PreviewSource,m_DefaultLayout;std::array<float,3> m_TestCamera{};
+ // Scripts saved outside the editor (VS Code): reload unmodified tabs, hot reload into Run, re-read Engine.rb graphics.
+ QFileSystemWatcher* m_Watcher=nullptr;QTimer* m_WatchTimer=nullptr;std::map<std::filesystem::path,std::filesystem::file_time_type> m_WatchTimes;
+ void WatchScripts();void ExternalChanges();
 };
 }
