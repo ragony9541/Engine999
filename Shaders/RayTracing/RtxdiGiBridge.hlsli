@@ -28,17 +28,22 @@ float3 IndirectRtxdi(uint2 pixel,RAB_Surface surface,float3 previousPosition,flo
         RTXDI_RuntimeParameters runtime=(RTXDI_RuntimeParameters)0;runtime.neighborOffsetMask=255;runtime.frameIndex=uint(parameters.z);
         RTXDI_GISpatioTemporalResamplingParameters reuse=(RTXDI_GISpatioTemporalResamplingParameters)0;
         reuse.depthThreshold=.02;reuse.normalThreshold=.95;reuse.biasCorrectionMode=RTXDI_BIAS_CORRECTION_RAY_TRACED;
-        reuse.numSamples=4;reuse.samplingRadius=8;reuse.maxHistoryLength=8;reuse.maxReservoirAge=8;
+        /* one spatial sample: four spread a lucky path over a blotch that boils under RR */reuse.numSamples=1;reuse.samplingRadius=8;reuse.maxHistoryLength=8;reuse.maxReservoirAge=8;
         // Match RR's decorrelation requirement with a frame-wide permutation key.
         reuse.enablePermutationSampling=pathOptions.w>.5;
         reuse.uniformRandomNumber=RTXDI_JenkinsHash(uint(parameters.z));
         reservoir=RTXDI_GISpatioTemporalResampling(pixel,surface,side^1,motion,initial,rng,runtime,buffers,reuse);
     }
-    RTXDI_StoreGIReservoir(reservoir,buffers,pixel,side);
+    // Final visibility reuse (as for DI): a sample this pixel cannot see is stored without weight
+    // (M kept), so temporal / spatial reuse stops spreading occluded bounce light.
+    const bool valid=RTXDI_IsValidGIReservoir(reservoir)&&reservoir.weightSum>0&&any(reservoir.radiance>0);
+    const float3 visibility=valid?ShadowTransmittance(OffsetRayOrigin(surface.position,surface.normal),reservoir.position):0;
+    RTXDI_GIReservoir stored=reservoir;if(valid&&!any(visibility>0))stored.weightSum=0;
+    RTXDI_StoreGIReservoir(stored,buffers,pixel,side);
     if(giOptions.z>.5)RTXDI_StoreGIReservoir(initial,buffers,pixel,2);
-    if(!RTXDI_IsValidGIReservoir(reservoir)||reservoir.weightSum<=0||!any(reservoir.radiance>0))return 0;
+    if(!valid)return 0;
     if(specularDistance>0)specularDistance=length(reservoir.position-surface.position);
-    return GiReflectedRadiance(reservoir.position,reservoir.radiance,surface)*reservoir.weightSum*ShadowTransmittance(OffsetRayOrigin(surface.position,surface.normal),reservoir.position);
+    return GiReflectedRadiance(reservoir.position,reservoir.radiance,surface)*reservoir.weightSum*visibility;
 }
 
 

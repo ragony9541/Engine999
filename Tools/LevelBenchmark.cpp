@@ -118,7 +118,7 @@ int wmain(int argc,wchar_t** argv){try{
  if(device.GetRaytracingTier()>=D3D12_RAYTRACING_TIER_1_1&&!std::getenv("E999_BENCH_QUICK")){
   // Isolation switches: E999_BENCH_BOUNCES (1..8), E999_BENCH_DI=0, E999_BENCH_GI=0 (ReSTIR GI), E999_BENCH_PATHGI=0 (no indirect at all).
   const auto option=[](const char* name,int fallback){const char* v=std::getenv(name);return v?std::atoi(v):fallback;};
-  const auto prepare=Clock::now();D3D12RtRenderer renderer(device);renderer.Resize(Width,Height);renderer.SetPathOptions(option("E999_BENCH_PATHGI",1)!=0,unsigned(option("E999_BENCH_BOUNCES",3)),true);renderer.SetReStirEnabled(device,context,option("E999_BENCH_DI",1)!=0);renderer.SetReStirGiEnabled(context,option("E999_BENCH_GI",1)!=0);renderer.SetBloom(true,.09f);renderer.SetFog(true,.0008f,6);
+  const auto prepare=Clock::now();D3D12RtRenderer renderer(device);renderer.Resize(Width,Height);renderer.SetPathOptions(option("E999_BENCH_PATHGI",1)!=0,unsigned(option("E999_BENCH_BOUNCES",3)),true);renderer.SetReStirEnabled(device,context,option("E999_BENCH_DI",1)!=0);renderer.SetReStirGiEnabled(context,option("E999_BENCH_GI",1)!=0);if(option("E999_BENCH_REGIR",0))renderer.SetReGirEnabled(context,true);renderer.SetBloom(true,.09f);renderer.SetFog(true,.0008f,6);
   AtmosphereSettings sky;sky.enabled=true;sky.timeOfDay=15;sky.azimuth=30;renderer.SetAtmosphere(context,sky);renderer.SetAutoExposure(true,1.5f);
   // E999_BENCH_DENOISER=nrd forces NRD (what a game without nvngx_dlssd.dll gets).
   const char* denoiser=std::getenv("E999_BENCH_DENOISER");
