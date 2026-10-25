@@ -40,11 +40,13 @@
 
 배포 ZIP을 받았다면 전체 압축을 풀고 `EngineStudio/Editor.exe`를 실행합니다. 실행 파일만 따로 빼서 실행하지 마세요. 옆에 있는 엔진 리소스·Qt·Ruby·셰이더·런타임 파일도 필요합니다. 개발과 공유에는 Release 에디터를 사용합니다.
 
-처음 표시되는 프로젝트 선택 창에서 새 프로젝트를 만들거나 기존 `.e999project`를 엽니다. 임시 테스트로 시작했다면 실제 작업 전에 **Save all**로 영구 폴더에 저장하세요. 창 제목에 `Temporary`가 있으면 아직 임시 프로젝트입니다.
+시작하면 NightNine 로고 화면이 잠깐 표시된 뒤 프로젝트 선택 창이 열립니다. 여기서 새 프로젝트를 만들거나 기존 `.e999project`를 엽니다. **New project…**는 프로젝트 이름·위치(기본 `문서\NightNine Projects`)·템플릿(Empty scene, Starter, Graphics gallery, Movement, Third-person character, Advanced gameplay, Game systems, Ray tracing / DLSS)을 고르면 `위치\이름\이름.e999project` 폴더를 자동으로 만듭니다. 임시 테스트로 시작했다면 실제 작업 전에 **Save all**로 저장하세요(같은 이름·위치 창이 열림). 창 제목에 `Temporary`가 있으면 아직 임시 프로젝트입니다.
+
+로고 화면은 에디터 옆 `Assets/Editor/Splash.png`가 있으면 그 그림을 씁니다(`Editor.exe --save-splash 파일.png`로 기본 그림을 저장해 편집할 수 있음). 에디터는 콘솔 창 없이 실행되며 엔진·에디터 메시지는 `%LOCALAPPDATA%\Engine999\Studio\Logs\NightNine-<시각>.log`에 세션마다 기록합니다(최근 20개 유지). 프로젝트 선택 창의 **Open log folder** 또는 **File → Open log folder**로 엽니다.
 
 ### 첫 장면을 만드는 순서
 
-1. **New project**로 빈 폴더에 프로젝트를 만듭니다.
+1. **New project…**(또는 **File → New project from template...**)에서 Starter 또는 Empty scene으로 프로젝트를 만듭니다.
 2. **Scene objects → Editable scene**을 눌러 직접 편집할 장면을 만듭니다. 처음의 갤러리는 엔진 확인용 내장 장면입니다.
 3. **Assets**에서 `Assets/Primitives/BasicFloor.E999`를 선택하고 **Place**를 누릅니다.
 4. **Import…**로 모델 GLB를 가져오고 **Place**로 배치합니다.
@@ -58,7 +60,7 @@
 
 ### 바로 실행할 수 있는 예제
 
-File 메뉴에서 아래 항목을 고르고 각각 빈 폴더에 저장합니다. 기존 게임 폴더를 실험용 예제로 덮어쓰지 않도록 별도 폴더를 쓰세요.
+File 메뉴에서 아래 항목을 고르고 이름과 위치를 정하면 새 폴더에 만들어집니다. 같은 이름의 폴더에 다른 파일이 있으면 만들지 않으므로 기존 게임 폴더를 덮어쓰지 않습니다.
 
 | File 메뉴 항목 | 확인할 내용 |
 |---|---|
