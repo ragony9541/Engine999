@@ -10,3 +10,4 @@
 *.log
 /nrc_session_log.txt
 /GpuDebuggingLog.txt
+desktop.ini
