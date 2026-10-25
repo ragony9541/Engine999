@@ -110,22 +110,26 @@ float3 DirectRtxdi(uint2 pixel,RAB_Surface surface,float3 previousPosition,out f
         float3 motion=float3((previousUv-currentUv)*parameters.xy,length(previousPosition-previousEye.xyz)-surface.depth);
         RTXDI_RuntimeParameters runtime=(RTXDI_RuntimeParameters)0;runtime.neighborOffsetMask=255;runtime.frameIndex=uint(parameters.z);
         RTXDI_DISpatioTemporalResamplingParameters reuse=(RTXDI_DISpatioTemporalResamplingParameters)0;reuse.depthThreshold=.03;reuse.normalThreshold=.9;reuse.biasCorrectionMode=RTXDI_BIAS_CORRECTION_RAY_TRACED;/* PAIRWISE measured slower here (trace 7.22 -> 7.80 ms) and larger */reuse.maxHistoryLength=4;reuse.numSamples=4;reuse.numDisocclusionBoostSamples=4;reuse.samplingRadius=8;reuse.enableMaterialSimilarityTest=1;
-        // Reservoirs below are stored before the final shadow test, including occluded
-        // samples. The temporal visibility shortcut requires a previously visible
-        // sample; using it here skips a required MIS visibility term and feeds energy
-        // back into history. Always evaluate that term for this reservoir layout.
-        reuse.enableVisibilityShortcut=0;
+        // Stored reservoirs carry their final visibility (occluded samples dropped, see the end of this
+        // function), which is what the temporal visibility shortcut assumes.
+        reuse.enableVisibilityShortcut=1;
         // RR needs temporal variation even when the camera is still. Permute the
         // history lookup rather than repeatedly inheriting the same pixel's sample.
         reuse.enablePermutationSampling=pathOptions.w>.5;
         reuse.uniformRandomNumber=RTXDI_JenkinsHash(uint(parameters.z));
         int2 temporalPixel;reservoir=RTXDI_DISpatioTemporalResampling(pixel,surface,initial,rng,motion,side^1,runtime,buffers,reuse,temporalPixel,selected);
     }
+    if(!RTXDI_IsValidDIReservoir(reservoir)){RTXDI_StoreDIReservoir(reservoir,buffers,pixel,side);return 0;}
+    selected=RAB_SamplePolymorphicLight(RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir),false),surface,RTXDI_GetDIReservoirSampleUV(reservoir));ApplyEmissionMap(selected,RTXDI_GetDIReservoirLightIndex(reservoir),RTXDI_GetDIReservoirSampleUV(reservoir));
+    const float3 visibility=selected.shadow?ShadowTransmittance(OffsetRayOrigin(surface.position,surface.normal),selected.position):1;
+    const float invPdf=RTXDI_GetDIReservoirInvPdf(reservoir);
+    // Final visibility reuse: the stored reservoir carries this pixel's shadow result and an occluded
+    // sample is dropped (M kept). Reusing occluded light samples temporally and spatially made
+    // penumbrae and lamp-lit interiors boil (one frame a neighbour's visible light, the next its
+    // shadowed one).
+    RTXDI_StoreVisibilityInDIReservoir(reservoir,visibility,true);
     RTXDI_StoreDIReservoir(reservoir,buffers,pixel,side);
-    if(!RTXDI_IsValidDIReservoir(reservoir))return 0;selected=RAB_SamplePolymorphicLight(RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir),false),surface,RTXDI_GetDIReservoirSampleUV(reservoir));ApplyEmissionMap(selected,RTXDI_GetDIReservoirLightIndex(reservoir),RTXDI_GetDIReservoirSampleUV(reservoir));
-    bool shadow=selected.shadow;
-    float3 visibility=shadow?ShadowTransmittance(OffsetRayOrigin(surface.position,surface.normal),selected.position):1;
-    diffuseLight=selected.diffuse*RTXDI_GetDIReservoirInvPdf(reservoir)*visibility;return selected.contribution*RTXDI_GetDIReservoirInvPdf(reservoir)*visibility;
+    diffuseLight=selected.diffuse*invPdf*visibility;return selected.contribution*invPdf*visibility;
 }
 
 

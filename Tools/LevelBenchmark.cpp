@@ -116,7 +116,9 @@ int wmain(int argc,wchar_t** argv){try{
     Save(out/(std::string(pass?"raster-baked":"raster")+"-ev15.png"),Pixels(device,context,target.Get()),Width,Height);pipeline.SetAutoExposureEnabled(true);}}}
  // RT Ultra.
  if(device.GetRaytracingTier()>=D3D12_RAYTRACING_TIER_1_1&&!std::getenv("E999_BENCH_QUICK")){
-  const auto prepare=Clock::now();D3D12RtRenderer renderer(device);renderer.Resize(Width,Height);renderer.SetPathOptions(true,3,true);renderer.SetReStirEnabled(device,context,true);renderer.SetReStirGiEnabled(context,true);renderer.SetBloom(true,.09f);renderer.SetFog(true,.0008f,6);
+  // Isolation switches: E999_BENCH_BOUNCES (1..8), E999_BENCH_DI=0, E999_BENCH_GI=0 (ReSTIR GI), E999_BENCH_PATHGI=0 (no indirect at all).
+  const auto option=[](const char* name,int fallback){const char* v=std::getenv(name);return v?std::atoi(v):fallback;};
+  const auto prepare=Clock::now();D3D12RtRenderer renderer(device);renderer.Resize(Width,Height);renderer.SetPathOptions(option("E999_BENCH_PATHGI",1)!=0,unsigned(option("E999_BENCH_BOUNCES",3)),true);renderer.SetReStirEnabled(device,context,option("E999_BENCH_DI",1)!=0);renderer.SetReStirGiEnabled(context,option("E999_BENCH_GI",1)!=0);renderer.SetBloom(true,.09f);renderer.SetFog(true,.0008f,6);
   AtmosphereSettings sky;sky.enabled=true;sky.timeOfDay=15;sky.azimuth=30;renderer.SetAtmosphere(context,sky);renderer.SetAutoExposure(true,1.5f);
   // E999_BENCH_DENOISER=nrd forces NRD (what a game without nvngx_dlssd.dll gets).
   const char* denoiser=std::getenv("E999_BENCH_DENOISER");
@@ -130,15 +132,20 @@ int wmain(int argc,wchar_t** argv){try{
    std::string detail="trace "+std::to_string(sections[2]/count)+" / dlss "+std::to_string(sections[6]/count)+" / setup "+std::to_string(sections[0]/count)+" ms";
    auto image=Pixels(device,context,target.Get());
    if(!moving){
-    // Temporal noise of the converged still image: mean / 99th percentile luminance change between
-    // consecutive frames (8-bit display values); a perfectly stable image scores 0.
-    std::vector<float> change;
-    for(int extra=0;extra<4;++extra){if(device.Dlss())device.Dlss()->Begin(warmup+count+extra);context.RenderRt(display.Source(),renderer,level,camera.GetViewProjection(aspect),camera.GetPosition(),true,&display,target.Get());if(device.Dlss()){device.Dlss()->Present(false);device.Dlss()->Present(true);}
-     const auto next=Pixels(device,context,target.Get());
-     if(extra==3&&std::getenv("E999_BENCH_DIFF")){std::vector<unsigned char> diff(next.size());for(size_t i=0;i<next.size();i+=4){for(int c=0;c<3;++c)diff[i+c]=(unsigned char)std::min(255,std::abs(int(next[i+c])-int(image[i+c]))*8);diff[i+3]=255;}Save(out/"rt-frame-difference.png",diff,Width,Height);}
-     for(size_t i=0;i<next.size();i+=4*7){const float a=.2126f*image[i]+.7152f*image[i+1]+.0722f*image[i+2],b=.2126f*next[i]+.7152f*next[i+1]+.0722f*next[i+2];change.push_back(std::abs(a-b));}image=next;}
-    std::sort(change.begin(),change.end());const double mean=std::accumulate(change.begin(),change.end(),0.0)/change.size();
-    detail+=" / temporal noise mean "+std::to_string(mean)+" p99 "+std::to_string(change[change.size()*99/100])+" / NRD dispatches "+std::to_string(renderer.NrdDispatchCount())+" / accumulated "+std::to_string(renderer.AccumulatedSamples());}
+    // Flicker ("sizzle") of the still image: per-pixel standard deviation of display luminance
+    // (8-bit) over 16 frames, on flat surfaces only - pixels whose 16-frame mean has a strong
+    // local gradient (geometric / texture edges, where sub-pixel jitter legitimately moves
+    // colour) are left out. The heat map (rt-flicker.png, std x 16) shows where it sizzles.
+    constexpr int frames=16;const size_t pixels=size_t(Width)*Height;std::vector<float> sum(pixels),sumSquares(pixels);
+    for(int extra=0;extra<frames;++extra){if(device.Dlss())device.Dlss()->Begin(warmup+count+extra);context.RenderRt(display.Source(),renderer,level,camera.GetViewProjection(aspect),camera.GetPosition(),true,&display,target.Get());if(device.Dlss()){device.Dlss()->Present(false);device.Dlss()->Present(true);}
+     image=Pixels(device,context,target.Get());for(size_t i=0;i<pixels;++i){const float l=.2126f*image[i*4]+.7152f*image[i*4+1]+.0722f*image[i*4+2];sum[i]+=l;sumSquares[i]+=l*l;}}
+    std::vector<float> deviation,heat(pixels);
+    for(UINT y=1;y+1<Height;++y)for(UINT x=1;x+1<Width;++x){const size_t i=size_t(y)*Width+x;const auto mean=[&](size_t k){return sum[k]/frames;};
+     const float gradient=std::max(std::abs(mean(i+1)-mean(i-1)),std::abs(mean(i+Width)-mean(i-Width)));const float sd=std::sqrt(std::max(0.f,sumSquares[i]/frames-mean(i)*mean(i)));heat[i]=sd;
+     if(gradient<6)deviation.push_back(sd);}
+    std::vector<unsigned char> map(pixels*4);for(size_t i=0;i<pixels;++i){const auto v=static_cast<unsigned char>(std::min(255.f,heat[i]*16));map[i*4]=v;map[i*4+1]=v;map[i*4+2]=v;map[i*4+3]=255;}Save(out/"rt-flicker.png",map,Width,Height);
+    std::sort(deviation.begin(),deviation.end());const double meanDeviation=std::accumulate(deviation.begin(),deviation.end(),0.0)/std::max<size_t>(1,deviation.size());
+    detail+=" / flat flicker sd mean "+std::to_string(meanDeviation)+" p95 "+std::to_string(deviation[deviation.size()*95/100])+" p99 "+std::to_string(deviation[deviation.size()*99/100])+" (flat "+std::to_string(100*deviation.size()/pixels)+"%) / accumulated "+std::to_string(renderer.AccumulatedSamples());}
    Save(out/(std::string("rt-ultra-")+(moving?"moving":"still")+".png"),image,Width,Height);report("rt-ultra",moving?"moving":"still",frames,gpu,detail);}}
  std::cout<<"done\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
