@@ -465,9 +465,9 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     m_ObjectDirty[slot].clear();
     FrameGpu frame{}; XMStoreFloat4x4(&frame.inverse,XMMatrixInverse(nullptr,XMLoadFloat4x4(&vp)));
     const bool rr=m_Dlss&&m_Dlss->RayReconstructionActive();
-    // NRD while the view moves; once it has been still for 16 frames the edge-aware spatial filter over the
-    // progressive accumulation converges far cleaner (NRD history correlates frames), so hand over to it.
-    const bool settled=m_Accumulate&&m_Samples>=16&&std::memcmp(&vp,&m_LastVp,sizeof(vp))==0;const bool nrd=m_UseNrd&&!rr&&!settled;const bool filter=m_Denoise&&!rr&&!nrd;
+    // Only native rendering builds the progressive average below. SR disables it,
+    // so a stationary SR camera must keep NRD instead of switching to raw samples.
+    const bool settled=!m_ActiveQuality&&m_Accumulate&&m_Samples>=16&&std::memcmp(&vp,&m_LastVp,sizeof(vp))==0;const bool nrd=m_UseNrd&&!rr&&!settled;const bool filter=m_Denoise&&!rr&&!nrd;
     frame.skinOptions={m_SkinRandomWalk?1.f:0.f,m_SkinMeanFreePath,m_SkinAnisotropy,float(m_SkinSteps)};frame.lightingOptions={float(m_EmissiveCount),float(m_TextureFilter),m_Character?1.f:0.f,m_Ctf?1.f:0.f};frame.pathOptions={m_DiffuseGi?1.f:0.f,float(m_Bounces),(filter||nrd)?1.f:0.f,rr?1.f:0.f};frame.eye={eye.x,eye.y,eye.z,1}; frame.counts.x=float(scene.GetLights().size());
     frame.counts.y=std::exp2(m_ExposureEV);frame.counts.z=float(m_Width);frame.counts.w=float(m_Height);frame.current=vp;frame.previous=m_HasHistory?m_LastVp:vp;frame.previousEye={m_HasHistory?m_PreviousEye.x:eye.x,m_HasHistory?m_PreviousEye.y:eye.y,m_HasHistory?m_PreviousEye.z:eye.z,1};
     auto halton=[](UINT n,UINT base){float result=0,f=1;while(n){f/=base;result+=f*(n%base);n/=base;}return result;};bool guides=bool(m_Depth);frame.jitter={halton(UINT(m_Serial%64)+1,2)-.5f,halton(UINT(m_Serial%64)+1,3)-.5f,(m_ActiveQuality||(m_NativeHair&&m_HairReconstruction))?1.f:0.f,guides?1.f:0.f};bool reset=!m_HasHistory||XMVectorGetX(XMVector3Length(XMLoadFloat3(&eye)-XMLoadFloat3(&m_PreviousEye)))>3;

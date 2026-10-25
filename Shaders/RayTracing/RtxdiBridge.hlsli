@@ -109,12 +109,19 @@ float3 DirectRtxdi(uint2 pixel,RAB_Surface surface,float3 previousPosition,out f
         float4 currentClip=mul(float4(surface.position,1),currentVp),previousClip=mul(float4(previousPosition,1),previousVp);float2 currentUv=currentClip.xy/currentClip.w*float2(.5,-.5)+.5,previousUv=previousClip.w>1e-6?previousClip.xy/previousClip.w*float2(.5,-.5)+.5:currentUv;
         float3 motion=float3((previousUv-currentUv)*parameters.xy,length(previousPosition-previousEye.xyz)-surface.depth);
         RTXDI_RuntimeParameters runtime=(RTXDI_RuntimeParameters)0;runtime.neighborOffsetMask=255;runtime.frameIndex=uint(parameters.z);
-        RTXDI_DISpatioTemporalResamplingParameters reuse=(RTXDI_DISpatioTemporalResamplingParameters)0;reuse.depthThreshold=.03;reuse.normalThreshold=.9;reuse.biasCorrectionMode=RTXDI_BIAS_CORRECTION_RAY_TRACED;/* PAIRWISE measured slower here (trace 7.22 -> 7.80 ms) and larger */reuse.maxHistoryLength=4;/* short history: an overweighted light sample cannot persist as a speckle */reuse.numSamples=4;reuse.numDisocclusionBoostSamples=4;reuse.samplingRadius=8;reuse.enableMaterialSimilarityTest=1;/* the temporal sample that was selected already passed its shadow test */reuse.enableVisibilityShortcut=1;
+        RTXDI_DISpatioTemporalResamplingParameters reuse=(RTXDI_DISpatioTemporalResamplingParameters)0;reuse.depthThreshold=.03;reuse.normalThreshold=.9;reuse.biasCorrectionMode=RTXDI_BIAS_CORRECTION_RAY_TRACED;/* PAIRWISE measured slower here (trace 7.22 -> 7.80 ms) and larger */reuse.maxHistoryLength=4;reuse.numSamples=4;reuse.numDisocclusionBoostSamples=4;reuse.samplingRadius=8;reuse.enableMaterialSimilarityTest=1;
+        // Reservoirs below are stored before the final shadow test, including occluded
+        // samples. The temporal visibility shortcut requires a previously visible
+        // sample; using it here skips a required MIS visibility term and feeds energy
+        // back into history. Always evaluate that term for this reservoir layout.
+        reuse.enableVisibilityShortcut=0;
+        // RR needs temporal variation even when the camera is still. Permute the
+        // history lookup rather than repeatedly inheriting the same pixel's sample.
+        reuse.enablePermutationSampling=pathOptions.w>.5;
+        reuse.uniformRandomNumber=RTXDI_JenkinsHash(uint(parameters.z));
         int2 temporalPixel;reservoir=RTXDI_DISpatioTemporalResampling(pixel,surface,initial,rng,motion,side^1,runtime,buffers,reuse,temporalPixel,selected);
     }
     RTXDI_StoreDIReservoir(reservoir,buffers,pixel,side);
-    // Fresh independent samples avoid a fully temporally correlated input to RR.
-    if(pathOptions.w>.5&&RTXDI_GetNextRandom(rng)<.5)reservoir=initial;
     if(!RTXDI_IsValidDIReservoir(reservoir))return 0;selected=RAB_SamplePolymorphicLight(RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir),false),surface,RTXDI_GetDIReservoirSampleUV(reservoir));ApplyEmissionMap(selected,RTXDI_GetDIReservoirLightIndex(reservoir),RTXDI_GetDIReservoirSampleUV(reservoir));
     bool shadow=selected.shadow;
     float3 visibility=shadow?ShadowTransmittance(OffsetRayOrigin(surface.position,surface.normal),selected.position):1;

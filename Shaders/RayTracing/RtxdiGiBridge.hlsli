@@ -29,12 +29,13 @@ float3 IndirectRtxdi(uint2 pixel,RAB_Surface surface,float3 previousPosition,flo
         RTXDI_GISpatioTemporalResamplingParameters reuse=(RTXDI_GISpatioTemporalResamplingParameters)0;
         reuse.depthThreshold=.02;reuse.normalThreshold=.95;reuse.biasCorrectionMode=RTXDI_BIAS_CORRECTION_RAY_TRACED;
         reuse.numSamples=4;reuse.samplingRadius=8;reuse.maxHistoryLength=8;reuse.maxReservoirAge=8;
+        // Match RR's decorrelation requirement with a frame-wide permutation key.
+        reuse.enablePermutationSampling=pathOptions.w>.5;
+        reuse.uniformRandomNumber=RTXDI_JenkinsHash(uint(parameters.z));
         reservoir=RTXDI_GISpatioTemporalResampling(pixel,surface,side^1,motion,initial,rng,runtime,buffers,reuse);
     }
     RTXDI_StoreGIReservoir(reservoir,buffers,pixel,side);
     if(giOptions.z>.5)RTXDI_StoreGIReservoir(initial,buffers,pixel,2);
-    // RR requires independently varying input; select either estimator rather than blending correlated history.
-    if(pathOptions.w>.5&&RTXDI_GetNextRandom(rng)<.5)reservoir=initial;
     if(!RTXDI_IsValidGIReservoir(reservoir)||reservoir.weightSum<=0||!any(reservoir.radiance>0))return 0;
     if(specularDistance>0)specularDistance=length(reservoir.position-surface.position);
     return GiReflectedRadiance(reservoir.position,reservoir.radiance,surface)*reservoir.weightSum*ShadowTransmittance(OffsetRayOrigin(surface.position,surface.normal),reservoir.position);

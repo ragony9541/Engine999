@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Engine_999_V3 VERSION 1.0.0.0 LANGUAGES CXX RC)
+project(Engine_999_V3 VERSION 1.0.2.0 LANGUAGES CXX RC)
 if(MSVC)
  # Keep Ninja's /showIncludes parser independent of the Windows display language.
  # Existing compiler caches may contain a corrupted localized prefix.
@@ -1679,13 +1679,19 @@ if(BUILD_TESTING)
  add_test(NAME NtcMaterialGpuTests COMMAND NtcMaterialGpuTests "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Assets/NtcAlbedo.png" "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Assets/NtcAlbedo.ntc" "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Assets/NtcGradient.ntc" --quick) # full GBV hung the GPU (TDR) in the NRC stage on 2026-10-16
  set_tests_properties(NtcMaterialGpuTests PROPERTIES TIMEOUT 5400 LABELS gpu RUN_SERIAL TRUE)
 endif()
-# Manual static-camera stability probe (DLSS jitter, fireflies); not a CTest.
+# Static-camera stability probe and long-history floor energy regression.
 if(TARGET DxrShaders AND TARGET DlssRuntime)
  add_executable(DlssStabilityProbe Tests/DlssStabilityProbe.cpp)
  target_link_libraries(DlssStabilityProbe PRIVATE EngineRuntime wintrust)
  target_include_directories(DlssStabilityProbe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${E999_STREAMLINE_ROOT}/include")
  target_compile_options(DlssStabilityProbe PRIVATE /utf-8)
  add_dependencies(DlssStabilityProbe DxrShaders DlssRuntime)
+ if(BUILD_TESTING)
+  add_test(NAME RtTemporalEnergyTests COMMAND DlssStabilityProbe "${CMAKE_CURRENT_BINARY_DIR}/tests/rt-temporal-energy" default-floor 4096 1.5)
+  set_tests_properties(RtTemporalEnergyTests PROPERTIES TIMEOUT 240 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS "GPU" ENVIRONMENT "E999_BACKGROUND=1;E999_PSO_WARMUP=0")
+  add_test(NAME RtSrDenoiseStabilityTests COMMAND DlssStabilityProbe "${CMAKE_CURRENT_BINARY_DIR}/tests/rt-sr-denoise" default-floor-no-rr 1024 1.5)
+  set_tests_properties(RtSrDenoiseStabilityTests PROPERTIES TIMEOUT 240 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS "GPU" ENVIRONMENT "E999_BACKGROUND=1;E999_PSO_WARMUP=0")
+ endif()
 endif()
 # Collect every e999_dxr_shader output; keep this after the last variant.
 if(TARGET DxrShaders)

@@ -85,8 +85,14 @@ def configure_graphics
   # graphics.rt.ray_reconstruction = true # DLSS RR: 아래 dlss=true, DLAA 또는 SR 선택 필요.
   # 둘 다 켜면 RR 경로가 우선하고, RR을 쓸 수 없는 GPU에서는 NRD가 대신 동작합니다(RR 동작 중 NRD 비용 없음).
   # NRD는 확산/정반사만 걸러냅니다. 유리·안개·볼륨 성분은 카메라/조명/물체가 멈춰 있는 동안 점진 누적됩니다.
+  # RR을 끄고 DLSS SR을 사용할 때도 NRD는 정지 상태에서 계속 동작합니다.
+  # 네이티브 해상도에서만 정지 후 점진 누적이 NRD를 대신합니다.
   # 반딧불 억제(항상 적용): 두 번째 반사 이후 간접광과 안개 산란 샘플은 노출 기준 밝기 상한으로 제한됩니다.
   # graphics.rt.restir_di = true # RTXDI 직접광 재사용. 4K/DLSS Quality 기준 약 3ms.
+  # DI 재사용은 이전 프레임 샘플의 가시성을 다시 검사합니다. 가려진 샘플도 이력에 보관하므로
+  # 가시성 검사 생략 최적화는 사용하지 않습니다(시간 경과에 따른 직접광 증폭 방지).
+  # RR과 DI/GI를 함께 쓰면 이전 프레임의 재사용 위치를 프레임마다 섞어,
+  # 정지 화면에서 같은 노이즈 패턴이 시간 이력에 고정되는 것을 줄입니다. 별도 설정은 없습니다.
   # graphics.rt.regir = false # 직접광용 카메라 중심 조명 그리드. restir_di=true와 함께 사용.
   # 카메라 중심 16^3 셀(4m), 셀당 조명 512개. 조명이 많은 씬에서 켜세요(4K 기준 약 0.2ms).
   # graphics.rt.restir_gi = true # 거친 표면 간접광 재사용. gi=true, bounces>=2. 약 1.3ms.
