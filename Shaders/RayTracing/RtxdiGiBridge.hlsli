@@ -28,7 +28,7 @@ float3 IndirectRtxdi(uint2 pixel,RAB_Surface surface,float3 previousPosition,flo
         RTXDI_RuntimeParameters runtime=(RTXDI_RuntimeParameters)0;runtime.neighborOffsetMask=255;runtime.frameIndex=uint(parameters.z);
         RTXDI_GISpatioTemporalResamplingParameters reuse=(RTXDI_GISpatioTemporalResamplingParameters)0;
         reuse.depthThreshold=.02;reuse.normalThreshold=.95;reuse.biasCorrectionMode=RTXDI_BIAS_CORRECTION_RAY_TRACED;
-        /* one spatial sample: four spread a lucky path over a blotch that boils under RR */reuse.numSamples=1;reuse.samplingRadius=8;reuse.maxHistoryLength=8;reuse.maxReservoirAge=8;
+        /* one spatial sample: four spread a lucky path over a blotch that boils under RR */reuse.numSamples=1;reuse.samplingRadius=8;reuse.maxHistoryLength=2;reuse.maxReservoirAge=8;
         // Match RR's decorrelation requirement with a frame-wide permutation key.
         reuse.enablePermutationSampling=pathOptions.w>.5;
         reuse.uniformRandomNumber=RTXDI_JenkinsHash(uint(parameters.z));
