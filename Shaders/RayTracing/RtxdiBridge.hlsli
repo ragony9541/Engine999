@@ -21,6 +21,10 @@ RWStructuredBuffer<RTXDI_PackedDIReservoir> diReservoirs : register(u12);
 RWStructuredBuffer<RAB_Surface> diSurfaces : register(u13);
 StructuredBuffer<float2> diNeighborOffsets : register(RT_NEIGHBOR_REGISTER);
 StructuredBuffer<uint2> emissiveTriangles : register(RT_TRIANGLE_REGISTER);
+// World-space vertices of every emissive triangle, written by EmissiveCacheMain before the main pass
+// each frame: [6t .. 6t+2] current a, b, c and [6t+3 .. 6t+5] previous. Light candidates read these
+// instead of indices, vertex buffers and two object matrices per candidate.
+RWStructuredBuffer<float4> emissiveCache : register(u0, space10);
 #define RTXDI_LIGHT_RESERVOIR_BUFFER diReservoirs
 #define RTXDI_NEIGHBOR_OFFSETS_BUFFER diNeighborOffsets
 RAB_Surface RAB_EmptySurface(){return (RAB_Surface)0;}
@@ -41,11 +45,9 @@ RAB_LightInfo RAB_LoadLightInfo(uint index,bool previous){RAB_LightInfo light;li
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light,RAB_Surface surface,float2 uv){
     RAB_LightSample sample=RAB_EmptyLightSample();sample.receiverOrigin=OffsetRayOrigin(surface.position,dot(surface.geometry.xyz,surface.geometry.xyz)>0?surface.geometry.xyz:surface.normal);float3 incident=0;bool meshLight=light.index>=uint(counts.x);sample.shadow=meshLight;
     if(meshLight){
-        uint2 triangleData=emissiveTriangles[light.index-uint(counts.x)];ObjectData o=objects[triangleData.x];uint mesh=uint(o.uvMesh.z),t=triangleData.y*3;
-        uint i0=indices[NonUniformResourceIndex(mesh)][t],i1=indices[NonUniformResourceIndex(mesh)][t+1],i2=indices[NonUniformResourceIndex(mesh)][t+2];
+        const uint emitter=light.index-uint(counts.x);uint2 triangleData=emissiveTriangles[emitter];ObjectData o=objects[triangleData.x];
         float u=sqrt(uv.x);float3 bary=float3(1-u,u*(1-uv.y),u*uv.y);if(!AcceptAlpha(triangleData.x,triangleData.y,bary.yz))return sample;
-        float3 a,b,c;if(light.previous){a=mul(float4(VertexPreviousPosition(mesh,i0),1),o.previousWorld).xyz;b=mul(float4(VertexPreviousPosition(mesh,i1),1),o.previousWorld).xyz;c=mul(float4(VertexPreviousPosition(mesh,i2),1),o.previousWorld).xyz;}
-        else {a=mul(float4(VertexPosition(mesh,i0),1),o.world).xyz;b=mul(float4(VertexPosition(mesh,i1),1),o.world).xyz;c=mul(float4(VertexPosition(mesh,i2),1),o.world).xyz;}
+        const uint cached=emitter*6+(light.previous?3:0);const float3 a=emissiveCache[cached].xyz,b=emissiveCache[cached+1].xyz,c=emissiveCache[cached+2].xyz;
         sample.position=a*bary.x+b*bary.y+c*bary.z;float3 areaNormal=cross(b-a,c-a),delta=sample.position-surface.position;float squaredDistance=dot(delta,delta),twiceArea=length(areaNormal);if(squaredDistance<1e-8||twiceArea<1e-8)return sample;
         // Candidate generation and resampling use the constant emission as target function
         // (map code inside RTXDI's inlined candidate loops cost ~5% frame time); callers that
@@ -102,7 +104,7 @@ float3 DirectRtxdi(uint2 pixel,RAB_Surface surface,float3 previousPosition,out f
     uint side=uint(diOptions.z),lightCount=uint(counts.x+diOptions.w);diSurfaces[side*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=surface;
     RTXDI_RandomSamplerState rng=RTXDI_InitRandomSampler(pixel,uint(parameters.z),1);RTXDI_DIReservoir initial=RTXDI_EmptyDIReservoir();RAB_LightSample selected=RAB_EmptyLightSample();
     RTXDI_LocalLightSelectionContext selection=RegirSelection(surface,rng);
-    if(lightCount>0)for(uint i=0;i<8;++i){uint light;float invSourcePdf;RAB_LightInfo info;RTXDI_SelectNextLocalLight(selection,RTXDI_GetNextRandom(rng),info,light,invSourcePdf);float2 uv=float2(RTXDI_GetNextRandom(rng),RTXDI_GetNextRandom(rng));RAB_LightSample candidate=RAB_SamplePolymorphicLight(info,surface,uv);if(RTXDI_StreamSample(initial,light,uv,RTXDI_GetNextRandom(rng),RAB_GetLightSampleTargetPdfForSurface(candidate,surface),invSourcePdf))selected=candidate;}
+    if(lightCount>0)for(uint i=0;i<16;++i){uint light;float invSourcePdf;RAB_LightInfo info;RTXDI_SelectNextLocalLight(selection,RTXDI_GetNextRandom(rng),info,light,invSourcePdf);float2 uv=float2(RTXDI_GetNextRandom(rng),RTXDI_GetNextRandom(rng));RAB_LightSample candidate=RAB_SamplePolymorphicLight(info,surface,uv);if(RTXDI_StreamSample(initial,light,uv,RTXDI_GetNextRandom(rng),RAB_GetLightSampleTargetPdfForSurface(candidate,surface),invSourcePdf))selected=candidate;}
     RTXDI_FinalizeResampling(initial,1,initial.M);RTXDI_DIReservoir reservoir=initial;
     RTXDI_ReservoirBufferParameters buffers=DiBufferParameters();
     if(diOptions.y>.5&&lightCount>0){

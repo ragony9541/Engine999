@@ -860,7 +860,12 @@ float3 BloomAt(uint level,float2 uv){
 // One group: 4096 stratified samples of the post input, centre weighted, reduced to a
 // log-average luminance. The EV moves toward key 0.18 (+compensation) with exponential
 // adaptation; the first frame or a reset snaps.
-groupshared float exposureLogs[256];groupshared float exposureWeights[256];
+groupshared float exposureLogs[256];groupshared float exposureWeights[256];
+// Emissive triangle cache (see RtxdiBridge.hlsli): one thread per emissive triangle.
+[numthreads(64,1,1)]void EmissiveCacheMain(uint3 thread:SV_DispatchThreadID){/* triangle count from the frame (a root SRV has no size for GetDimensions) */if(thread.x>=uint(diOptions.w))return;
+    const uint2 triangleData=emissiveTriangles[thread.x];const ObjectData o=objects[triangleData.x];const uint mesh=uint(o.uvMesh.z),t=triangleData.y*3;
+    const uint i[3]={indices[NonUniformResourceIndex(mesh)][t],indices[NonUniformResourceIndex(mesh)][t+1],indices[NonUniformResourceIndex(mesh)][t+2]};
+    [unroll]for(uint k=0;k<3;++k){emissiveCache[thread.x*6+k]=float4(mul(float4(VertexPosition(mesh,i[k]),1),o.world).xyz,0);emissiveCache[thread.x*6+3+k]=float4(mul(float4(VertexPreviousPosition(mesh,i[k]),1),o.previousWorld).xyz,0);}}
 [numthreads(256,1,1)]
 void ExposureMain(uint3 thread:SV_GroupThreadID){
     uint i=thread.x;float sum=0,weight=0;uint2 size=uint2(counts.zw);

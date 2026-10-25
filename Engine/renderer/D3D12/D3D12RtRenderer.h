@@ -205,7 +205,7 @@ private:
     DirectX::XMFLOAT3 m_PreviousEye{};bool m_GuideRead=false,m_FilterRead=false;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_Heap;
     Microsoft::WRL::ComPtr<ID3D12Resource> m_Output,m_History,m_EmissiveObjects,m_MeshStrides;UINT m_EmissiveCount=0,m_EmissiveTriangleCount=0;
-    Microsoft::WRL::ComPtr<ID3D12Resource> m_DiReservoirs,m_DiSurfaces,m_DiNeighbors,m_EmissiveTriangles;bool m_ReStir=false,m_ReStirGi=false;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_DiReservoirs,m_DiSurfaces,m_DiNeighbors,m_EmissiveTriangles,m_EmissiveCache;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_EmissiveCacheState;bool m_ReStir=false,m_ReStirGi=false;
     Microsoft::WRL::ComPtr<ID3D12Resource> m_GiReservoirs,m_ReGirRis;bool m_ReGir=false;UINT64 m_ReGirDispatches=0;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_Objects;std::vector<unsigned char> m_ObjectData;std::vector<DirectX::XMFLOAT4X4> m_PreviousTransforms;
     // Persistently mapped per-slot object buffers; only objects changed since the slot's last

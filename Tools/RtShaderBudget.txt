@@ -12,6 +12,8 @@
 PureRt.cso 862416
 PureRtBloom.cso 9937
 PureRtDenoise.cso 6422
+# 2026-10-25: emissive triangle world-vertex cache pass (8288 B + 5%).
+PureRtEmissiveCache.cso 8702
 PureRtGiSpatial.cso 91653
 PureRtHistorySurface.cso 45197
 PureRtMotionBlur.cso 13322
