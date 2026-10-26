@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -105,8 +106,12 @@ int main(int argc,char** argv){try{
     else if(config=="dlss")renderer.SetDlssOptions(device,context,2,0,1,false);
     else if(config=="dlss-rr"){renderer.SetReStirEnabled(device,context,true);renderer.SetDlssOptions(device,context,2,0,1,true);}
     else if(config!="native-denoise")throw std::invalid_argument("unknown config");
+    // Diagnostics: E999_PROBE_DI=0 / E999_PROBE_GI=0 override the default-* ReSTIR switches.
+    if(config.rfind("default-",0)==0){if(const char* v=std::getenv("E999_PROBE_DI"))renderer.SetReStirEnabled(device,context,std::atoi(v)!=0);if(const char* v=std::getenv("E999_PROBE_GI"))renderer.SetReStirGiEnabled(context,std::atoi(v)!=0);}
     Camera camera;SetGalleryCamera(camera);
     if(config.rfind("default-floor",0)==0)camera.LookAt({6.6f,3.5f,-10.5f},{4,0,-6});
+    // E999_PROBE_CAMERA="ex ey ez tx ty tz" replaces the camera (artifact hunting at a reported view).
+    if(const char* text=std::getenv("E999_PROBE_CAMERA")){float v[6]{};std::istringstream in(text);for(auto& x:v)in>>x;if(in)camera.LookAt({v[0],v[1],v[2]},{v[3],v[4],v[5]});}
     unsigned serial=0;
     auto frame=[&](ID3D12Resource* destination,bool present){window.PollEvents();if(config.find("moving")!=std::string::npos){const bool fast=config.find("fast")!=std::string::npos;camera.Rotate((fast?.8f:.15f)*std::cos(float(serial)*.03f),(fast?.2f:.05f)*std::sin(float(serial)*.03f));}if(device.Dlss())device.Dlss()->Begin(serial++);context.RenderRt(destination,renderer,scene,camera.GetViewProjection(float(width)/height),camera.GetPosition(),present);if(device.Dlss())device.Dlss()->Present(false);swap.Present();if(device.Dlss())device.Dlss()->Present(true);};
     double referenceHdr=0;
