@@ -860,7 +860,7 @@ float3 BloomAt(uint level,float2 uv){
 // One group: 4096 stratified samples of the post input, centre weighted, reduced to a
 // log-average luminance. The EV moves toward key 0.18 (+compensation) with exponential
 // adaptation; the first frame or a reset snaps.
-groupshared float exposureLogs[256];groupshared float exposureWeights[256];
+groupshared float exposureLogs[256];groupshared float exposureWeights[256];
 // Emissive triangle cache (see RtxdiBridge.hlsli): one thread per emissive triangle.
 [numthreads(64,1,1)]void EmissiveCacheMain(uint3 thread:SV_DispatchThreadID){/* triangle count from the frame (a root SRV has no size for GetDimensions) */if(thread.x>=uint(diOptions.w))return;
     const uint2 triangleData=emissiveTriangles[thread.x];const ObjectData o=objects[triangleData.x];const uint mesh=uint(o.uvMesh.z),t=triangleData.y*3;
@@ -896,12 +896,15 @@ float3 HdrDisplay(float3 color){
     [branch]if(gradeOptions.w>.5){const float l=dot(c,float3(.2126,.7152,.0722));c=max(l+(c-l)*gradeOptions.x,0);c=.18*pow(max(c,0)/.18,gradeOptions.y);}
     return min(c,limit);
 }
+// Static triangular dither of +-1 8-bit step: dark smooth gradients otherwise quantise into contour
+// blotches (visible since RR output became smoother in 1.1.0). Fixed per pixel, so it adds no flicker.
+float Dither(uint2 p){uint h=p.x*1973u+p.y*9277u+0x68e31da4u;h=(h^(h>>16))*0x7feb352du;h=(h^(h>>15))*0x846ca68bu;h^=h>>16;return (float(h&0xffffu)+float(h>>16))/65535.-1;}
 [numthreads(8,8,1)]
 void ToneMain(uint3 dispatch:SV_DispatchThreadID){
     uint2 pixel=dispatch.xy;if(any(pixel>=uint2(counts.zw)))return;float3 color=PostHdr(pixel)*SceneExposure();
     if(postOptions.x>0){float3 bloom=0;float2 uv=(float2(pixel)+.5)/counts.zw;for(uint level=0;level<6;++level)bloom+=BloomAt(level,uv);color+=bloom*(postOptions.x/6);}
     [branch]if(hdrOptions.x>.5){outputImage[pixel]=float4(HdrDisplay(WhiteBalance(color))*hdrOptions.y,1);return;}
-    outputImage[pixel]=float4(Srgb(Grade(Filmic(WhiteBalance(color)))),1);
+    outputImage[pixel]=float4(saturate(Srgb(Grade(Filmic(WhiteBalance(color))))+Dither(pixel)/255),1);
 }
 
 // RT-owned edge-aware spatial filter. Raw accumulation is never fed back from filtered pixels.
