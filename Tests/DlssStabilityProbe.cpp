@@ -173,6 +173,15 @@ int main(int argc,char** argv){try{
             const float previous=(a*(1-fx)+b*fx)*(1-fy)+(c*(1-fx)+d*fx)*fy;errors.push_back(std::abs(lum(f,x,y)-previous));
         }
         if(errors.empty())throw std::runtime_error("No flat floor samples for motion compensated noise measurement");double sum=0;for(float v:errors)sum+=v;std::sort(errors.begin(),errors.end());std::cout<<"floorReprojectedMean="<<sum/errors.size()<<" floorReprojectedP95="<<errors[size_t(errors.size()*.95)]<<" samples="<<errors.size()<<std::endl;
+        // E999_PROBE_MVSCAN=1: reprojection error on edges (gradient > 8) with the motion vectors scaled by
+        // 0.8..1.2 and offset by +-0.5 output pixels; correct vectors give the minimum at scale 1, offset 0.
+        if(std::getenv("E999_PROBE_MVSCAN"))for(float scale:{.8f,.9f,1.f,1.1f,1.2f})for(float offset:{-.5f,0.f,.5f})for(int axis=0;axis<(offset==0?1:2);++axis){double edge=0;size_t count=0;
+         for(size_t f=1;f<frames.size();++f)for(UINT y=4;y+4<height;y+=2)for(UINT x=4;x+4<width;x+=2){
+          if(std::max(std::abs(lum(f,int(x)-1,y)-lum(f,int(x)+1,y)),std::abs(lum(f,x,int(y)-1)-lum(f,x,int(y)+1)))<8)continue;
+          const UINT ix=std::min(renderer.InputWidth()-1,x*renderer.InputWidth()/width),iy=std::min(renderer.InputHeight()-1,y*renderer.InputHeight()/height);const size_t m=(size_t(iy)*renderer.InputWidth()+ix)*2;
+          const float px=float(x)+motionFrames[f][m]*width*scale+(axis==0?offset:0),py=float(y)+motionFrames[f][m+1]*height*scale+(axis==1?offset:0);if(px<1||py<1||px>=width-2||py>=height-2)continue;const int bx=int(std::floor(px)),by=int(std::floor(py));const float fx=px-bx,fy=py-by;
+          const float previous=(lum(f-1,bx,by)*(1-fx)+lum(f-1,bx+1,by)*fx)*(1-fy)+(lum(f-1,bx,by+1)*(1-fx)+lum(f-1,bx+1,by+1)*fx)*fy;edge+=std::abs(lum(f,x,y)-previous);++count;}
+         std::cout<<"mvscan scale="<<scale<<" offset"<<(axis?"Y":"X")<<"="<<offset<<" edgeError="<<edge/std::max<size_t>(count,1)<<std::endl;}
     }
     context.WaitForGpu();return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

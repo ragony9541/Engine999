@@ -122,7 +122,8 @@ int wmain(int argc,wchar_t** argv){try{
   AtmosphereSettings sky;sky.enabled=true;sky.timeOfDay=15;sky.azimuth=30;renderer.SetAtmosphere(context,sky);renderer.SetAutoExposure(true,1.5f);
   // E999_BENCH_DENOISER=nrd forces NRD (what a game without nvngx_dlssd.dll gets).
   const char* denoiser=std::getenv("E999_BENCH_DENOISER");
-  const bool rr=device.Dlss()&&device.Dlss()->RayReconstructionSupported()&&!(denoiser&&std::string(denoiser)=="nrd");if(rr)renderer.SetDlssOptions(device,context,2,0,1,true);else renderer.SetNrdEnabled(context,true);
+  const bool rr=device.Dlss()&&device.Dlss()->RayReconstructionSupported()&&!(denoiser&&std::string(denoiser)=="nrd");// E999_BENCH_DLSS=1..5 picks the DLSS mode (1 DLAA, 2 Quality default).
+  if(rr)renderer.SetDlssOptions(device,context,unsigned(option("E999_BENCH_DLSS",2)),0,1,true);else renderer.SetNrdEnabled(context,true);
   renderer.Prepare(device,context,level);context.WaitForGpu();std::cout<<"RT prepare (BLAS/TLAS, tables): "<<Ms(prepare)/1000<<" s, "<<(rr?"DLSS RR Quality":"NRD")<<'\n';
   D3D12DisplayScaler display(device);display.Resize(Width,Height,Width,Height);
   for(const bool moving:{false,true}){Camera camera;camera.SetFov(60);place(camera,.25f);std::vector<double> frames,gpu;std::array<double,D3D12RtRenderer::RtTimingMarks-1> sections{};
