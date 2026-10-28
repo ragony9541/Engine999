@@ -296,6 +296,11 @@ float LightTarget(LightData l,float3 p){float3 d=l.positionRange.xyz-p;float dis
 // Secondary path vertices (bounce >= 1) take one RIS-selected light instead of the full loop: their
 // contribution is already an indirect estimate, so per-light shadow rays there cost far more than they add.
 static bool rtIndirectLights=false;
+// Distance to the light behind the strongest primary direct-light highlight. A highlight on a glossy
+// floor is the light's mirror image, so it is DLSS RR's specular hit distance where no specular ray was
+// traced; with 0 RR moved highlights with the floor and they tore and trailed while the camera moved.
+static float rtLightSpecularPeak=0,rtLightSpecularDistance=0;
+void NoteLightHighlight(float3 specular,float distance){const float peak=dot(specular,float3(.2126,.7152,.0722));if(peak>rtLightSpecularPeak){rtLightSpecularPeak=peak;rtLightSpecularDistance=distance;}}
 uint LightLoopCount(){const uint count=uint(counts.x);if(rtIndirectLights)return min(count,1u);return count<=RT_FULL_LIGHT_LOOP?count:RT_LIGHT_SAMPLES;}
 // Light index for loop iteration k and its estimator weight (exactly 1 in the full loop).
 uint LightLoopIndex(uint k,float3 p,inout uint seed,out float weight){
@@ -337,7 +342,7 @@ float3 Direct(float3 p,float3 n,float3 v,float3 color,float roughness,float meta
             float3 emitter=l.positionRange.xyz+radius*(cos(angle)*tangent+sin(angle)*cross(direction,tangent));
             visibility=ShadowTransmittance(OffsetRayOrigin(p,n),emitter);
         }
-        float3 lighting=l.colorIntensity.rgb*l.colorIntensity.w*(fade*fade/max(distance*distance,.04))*ndl*cone*visibility*lightWeight;result+=brdf*lighting;diffuseLight+=DiffuseBrdf(n,v,direction,color,metallic)*lighting;
+        float3 lighting=l.colorIntensity.rgb*l.colorIntensity.w*(fade*fade/max(distance*distance,.04))*ndl*cone*visibility*lightWeight;result+=brdf*lighting;if(!rtIndirectLights)NoteLightHighlight(specular*lighting,distance);diffuseLight+=DiffuseBrdf(n,v,direction,color,metallic)*lighting;
     }
     return result;
 }
@@ -441,7 +446,7 @@ float3 VolumeResidual(uint2 pixel,float3 residual){if(nrdOptions.x>.5){if(nrdOpt
 float3 ClampIndirect(float3 contribution,uint bounce){return bounce==0?contribution:ClampExposed(contribution,1.5);}
 float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal,out uint firstId,out float firstDistance,out float4 materialNormal,out float3 diffuseGuide,out float3 specularGuide,out float specularDistance,out float3 previousPosition,out float3 diffuseRadiance,out float3 specularRadiance,out float diffuseDistance,out float3 giDiffuseFraction) {
     giDiffuseFraction=-1;diffuseRadiance=0;specularRadiance=0;diffuseDistance=0;float3 primaryDiffuse=0,primarySpecularRadiance=0,primaryEmission=0,primaryDiffuseFraction=0;
-    previousPosition=0;materialNormal=0;diffuseGuide=0;specularGuide=0;specularDistance=0;bool primarySpecular=false;
+    previousPosition=0;materialNormal=0;diffuseGuide=0;specularGuide=0;specularDistance=0;bool primarySpecular=false;rtLightSpecularPeak=0;
     firstNormal=0;firstId=0;firstDistance=300;
     float coneWidth=0,coneAngle=2/max(parameters.y,1);
     uint mediumIds[8];float mediumIors[8];float3 mediumAbsorption[8];uint mediumDepth=0;int spectralChannel=-1;
@@ -621,9 +626,11 @@ uint flags=(uint)o.uvMesh.w;
             continue;
         }
         float emissionWeight=1;/* flag 16384: emissive but not in the light list (particles) */if(!previousDelta&&lightingOptions.x>0&&any(o.emissionGlass.rgb>0)&&(flags&16384)==0)emissionWeight=PowerHeuristic(previousPdf,EmissivePdf(id,(q.CommittedPrimitiveIndex()+q.CommittedGeometryIndex()),previousSurface,p));
-        float3 direct,directDiffuse=0,emissiveDiffuse=0,skyDiffuse=0;
-        if(bounce==0&&diOptions.x>.5&&character==0){RAB_Surface surface=RAB_EmptySurface();surface.position=p;surface.depth=length(p-eye.xyz);surface.normal=n;surface.roughness=roughness;surface.color=color;surface.metallic=metallic;surface.view=-ray.Direction;surface.objectId=id+1;direct=DirectRtxdi(pixel,surface,previousPosition,directDiffuse);restirPrimaryUsed=true;}
-        else {rtIndirectLights=bounce>0;direct=Direct(p,n,-ray.Direction,color,roughness,metallic,seed,directDiffuse);rtIndirectLights=false;if(pathOptions.x>.5)direct+=DirectEmissive(p,n,-ray.Direction,color,roughness,metallic,seed,bounce+1<(uint)pathOptions.y,emissiveDiffuse);directDiffuse+=emissiveDiffuse;}
+        float3 direct=0,directDiffuse=0,emissiveDiffuse=0,skyDiffuse=0;const bool rtxdiDirect=bounce==0&&diOptions.x>.5&&character==0;
+        if(rtxdiDirect){RAB_Surface surface=RAB_EmptySurface();surface.position=p;surface.depth=length(p-eye.xyz);surface.normal=n;surface.roughness=roughness;surface.color=color;surface.metallic=metallic;surface.view=-ray.Direction;surface.objectId=id+1;direct=DirectRtxdi(pixel,surface,previousPosition,directDiffuse);restirPrimaryUsed=true;}
+        // With ReSTIR DI, a few analytic lights are still shaded exactly here (RtxdiFirstLight).
+        if(!rtxdiDirect||RtxdiExactAnalyticLights()){float3 analyticDiffuse;rtIndirectLights=bounce>0;direct+=Direct(p,n,-ray.Direction,color,roughness,metallic,seed,analyticDiffuse);rtIndirectLights=false;directDiffuse+=analyticDiffuse;}
+        if(!rtxdiDirect){if(pathOptions.x>.5)direct+=DirectEmissive(p,n,-ray.Direction,color,roughness,metallic,seed,bounce+1<(uint)pathOptions.y,emissiveDiffuse);directDiffuse+=emissiveDiffuse;}
         direct+=DirectSky(p,n,-ray.Direction,color,roughness,metallic,seed,bounce+1<(uint)pathOptions.y,skyDiffuse,pathOptions.x>.5);directDiffuse+=skyDiffuse;
         {float3 fireDiffuse;direct+=FluidFireDirect(p,n,-ray.Direction,color,roughness,metallic,seed,fireDiffuse);directDiffuse+=fireDiffuse;}
         bool skinWalk=skinOptions.x>.5&&character==1&&front&&o.materialOptions.x<.5&&pathOptions.x>.5;
@@ -725,6 +732,7 @@ uint flags=(uint)o.uvMesh.w;
     giDiffuseFraction=primaryDiffuseFraction;
 #endif
     float3 indirect=radiance-primaryDiffuse-primarySpecularRadiance-primaryEmission;diffuseRadiance=max(primaryDiffuse+primaryDiffuseFraction*indirect,0);specularRadiance=max(primarySpecularRadiance+(1-primaryDiffuseFraction)*indirect,0);
+    if(nrdOptions.x<.5&&rtLightSpecularPeak>0)specularDistance=rtLightSpecularDistance;
     return min(radiance,10000);
 }
 float3 Filmic(float3 c) { c=max(c,0); return saturate((c*(2.51*c+.03))/(c*(2.43*c+.59)+.14)); }

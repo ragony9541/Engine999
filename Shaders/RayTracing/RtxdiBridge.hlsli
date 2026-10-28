@@ -40,6 +40,11 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel,bool previous){
     uint side=uint(diOptions.z)^(previous?1:0);
     return diSurfaces[side*(uint(parameters.x)*uint(parameters.y))+uint(pixel.y)*uint(parameters.x)+uint(pixel.x)];
 }
+// Up to RT_FULL_LIGHT_LOOP analytic lights are shaded exactly by Direct() (one shadow ray each), so
+// ReSTIR DI resamples only the mesh lights after them. Picking one of a handful of spot lights per
+// pixel left coarse noise in lit floor pools that DLSS RR smeared into wrinkles while the camera moved.
+uint RtxdiFirstLight(){return uint(counts.x)<=RT_FULL_LIGHT_LOOP?uint(counts.x):0;}
+bool RtxdiExactAnalyticLights(){return RtxdiFirstLight()>0;}
 int RAB_TranslateLightIndex(uint index,bool currentToPrevious){return index<uint(counts.x+diOptions.w)?int(index):-1;}
 RAB_LightInfo RAB_LoadLightInfo(uint index,bool previous){RAB_LightInfo light;light.index=index;light.previous=previous;return light;}
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light,RAB_Surface surface,float2 uv){
@@ -88,7 +93,7 @@ float RAB_GetLightTargetPdfForVolume(RAB_LightInfo info,float3 center,float radi
 }
 #include <Rtxdi/LightSampling/PresamplingFunctions.hlsli>
 ReGIR_Parameters RegirParameters(){ReGIR_Parameters p=(ReGIR_Parameters)0;p.commonParams.centerX=eye.x;p.commonParams.centerY=eye.y;p.commonParams.centerZ=eye.z;p.commonParams.lightsPerCell=RT_REGIR_LIGHTS_PER_CELL;p.commonParams.cellSize=4;p.commonParams.samplingJitter=.5;p.commonParams.numRegirBuildSamples=8;p.gridParams.cellsX=p.gridParams.cellsY=p.gridParams.cellsZ=16;return p;}
-RTXDI_LightBufferRegion RegirLights(){RTXDI_LightBufferRegion r=(RTXDI_LightBufferRegion)0;r.numLights=uint(counts.x+diOptions.w);return r;}
+RTXDI_LightBufferRegion RegirLights(){RTXDI_LightBufferRegion r=(RTXDI_LightBufferRegion)0;r.firstLightIndex=RtxdiFirstLight();r.numLights=uint(counts.x+diOptions.w)-r.firstLightIndex;return r;}
 RTXDI_LocalLightSelectionContext RegirSelection(RAB_Surface surface,inout RTXDI_RandomSamplerState rng){
  RTXDI_LocalLightSelectionContext selection=RTXDI_InitializeLocalLightSelectionContextUniform(RegirLights());
  if(regirOptions.x>.5){ReGIR_Parameters p=RegirParameters();float3 jitter=float3(RTXDI_GetNextRandom(rng),RTXDI_GetNextRandom(rng),RTXDI_GetNextRandom(rng))-.5;int cell=RTXDI_ReGIR_WorldPosToCellIndex(p,surface.position+jitter*(p.commonParams.cellSize*p.commonParams.samplingJitter));if(cell>=0){RTXDI_RISTileInfo tile;tile.risTileSize=p.commonParams.lightsPerCell;tile.risTileOffset=uint(cell)*tile.risTileSize;selection=RTXDI_InitializeLocalLightSelectionContextRIS(tile);}}
@@ -101,7 +106,7 @@ RTXDI_ReservoirBufferParameters DiBufferParameters(){RTXDI_ReservoirBufferParame
 void StoreEmptyDi(uint2 pixel){if(giOptions.x>.5){RTXDI_StoreGIReservoir(RTXDI_EmptyGIReservoir(),DiBufferParameters(),pixel,uint(diOptions.z));if(giOptions.z>.5)RTXDI_StoreGIReservoir(RTXDI_EmptyGIReservoir(),DiBufferParameters(),pixel,2);}if(diOptions.x<.5&&giOptions.x<.5&&ptOptions.x<.5)return;diSurfaces[uint(diOptions.z)*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=RAB_EmptySurface();if(diOptions.x>.5)RTXDI_StoreDIReservoir(RTXDI_EmptyDIReservoir(),DiBufferParameters(),pixel,uint(diOptions.z));}
 float3 DirectRtxdi(uint2 pixel,RAB_Surface surface,float3 previousPosition,out float3 diffuseLight){
     diffuseLight=0;
-    uint side=uint(diOptions.z),lightCount=uint(counts.x+diOptions.w);diSurfaces[side*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=surface;
+    uint side=uint(diOptions.z),lightCount=uint(counts.x+diOptions.w)-RtxdiFirstLight();diSurfaces[side*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=surface;
     RTXDI_RandomSamplerState rng=RTXDI_InitRandomSampler(pixel,uint(parameters.z),1);RTXDI_DIReservoir initial=RTXDI_EmptyDIReservoir();RAB_LightSample selected=RAB_EmptyLightSample();
     RTXDI_LocalLightSelectionContext selection=RegirSelection(surface,rng);
     if(lightCount>0)for(uint i=0;i<16;++i){uint light;float invSourcePdf;RAB_LightInfo info;RTXDI_SelectNextLocalLight(selection,RTXDI_GetNextRandom(rng),info,light,invSourcePdf);float2 uv=float2(RTXDI_GetNextRandom(rng),RTXDI_GetNextRandom(rng));RAB_LightSample candidate=RAB_SamplePolymorphicLight(info,surface,uv);if(RTXDI_StreamSample(initial,light,uv,RTXDI_GetNextRandom(rng),RAB_GetLightSampleTargetPdfForSurface(candidate,surface),invSourcePdf))selected=candidate;}
@@ -130,7 +135,7 @@ float3 DirectRtxdi(uint2 pixel,RAB_Surface surface,float3 previousPosition,out f
     // penumbrae and lamp-lit interiors boil (one frame a neighbour's visible light, the next its
     // shadowed one).
     RTXDI_StoreVisibilityInDIReservoir(reservoir,visibility,true);
-    RTXDI_StoreDIReservoir(reservoir,buffers,pixel,side);
+    RTXDI_StoreDIReservoir(reservoir,buffers,pixel,side);NoteLightHighlight((selected.contribution-selected.diffuse)*invPdf*visibility,length(selected.position-surface.position));
     diffuseLight=selected.diffuse*invPdf*visibility;return selected.contribution*invPdf*visibility;
 }
 
