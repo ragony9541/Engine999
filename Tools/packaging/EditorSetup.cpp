@@ -16,6 +16,7 @@
 #define NOMINMAX
 #include "GamePackage.h"
 #include "Engine/core/BuildVersion.h"
+#include "License.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -114,26 +115,28 @@ void Install(const Job& job,const e999::package::Progress& progress={}){
  e999::package::Extract(index,dir,progress);std::uint64_t bytes=0;for(auto& entry:index.entries)bytes+=entry.size;
  // Uninstaller: this stub without the appended package.
  {std::ifstream in(job.self,std::ios::binary);std::vector<char> stub(std::size_t(index.start));in.read(stub.data(),std::streamsize(stub.size()));Need(bool(in),"Cannot write the uninstaller.");std::ofstream out(dir/L"Uninstall.exe",std::ios::binary|std::ios::trunc);out.write(stub.data(),std::streamsize(stub.size()));Need(bool(out),"Cannot write the uninstaller.");}
- {std::ofstream out(dir/Manifest,std::ios::binary|std::ios::trunc);out<<"NightNine "<<e999::BuildVersion<<"\n";for(auto& entry:index.entries)out<<entry.name<<"\n";out<<"Uninstall.exe\n";Need(bool(out),"Cannot write the install manifest.");}
+ // License.txt (both languages, UTF-8 with BOM for Notepad) is listed in the manifest so uninstall removes it.
+ {std::ofstream out(dir/L"License.txt",std::ios::binary|std::ios::trunc);const auto text=e999::package::Utf8(std::wstring(e999::setup::LicenseKorean)+L"\r\n\r\n"+e999::setup::LicenseEnglish);out<<"\xEF\xBB\xBF"<<text;}
+ {std::ofstream out(dir/Manifest,std::ios::binary|std::ios::trunc);out<<"NightNine "<<e999::BuildVersion<<"\n"<<"License.txt\n";for(auto& entry:index.entries)out<<entry.name<<"\n";out<<"Uninstall.exe\n";Need(bool(out),"Cannot write the install manifest.");}
  if(job.registerShell)Register(dir,bytes);
  RemoveLegacy(job.migrate,dir,job.registerShell);}
 // Wizard texts (Korean for a Korean Windows display language).
-struct Texts{const wchar_t *setup,*welcomeTitle,*welcomeBody,*updateBody,*betaNote,*folderTitle,*folderBody,*browse,*adminNote,*space,*progressTitle,*copying,*doneTitle,*doneBody,*updatedBody,*launch,*failedTitle,*back,*next,*install,*update,*cancel,*finish,*close,*pickTitle,*font;};
+struct Texts{const wchar_t *setup,*welcomeTitle,*welcomeBody,*updateBody,*betaNote,*folderTitle,*folderBody,*browse,*adminNote,*space,*progressTitle,*copying,*doneTitle,*doneBody,*updatedBody,*launch,*failedTitle,*back,*next,*install,*update,*cancel,*finish,*close,*pickTitle,*font,*licenseTitle,*agree,*license;};
 const Texts Korean{L"설치",L"NightNine 설치를 시작합니다",L"이 마법사가 NightNine 에디터를 컴퓨터에 설치합니다.\n\n만들어 둔 프로젝트 파일은 건드리지 않습니다.\n\n계속하려면 [다음]을 누르세요.",L"설치된 NightNine %OLD%을(를) %NEW%(으)로 업데이트합니다.\n\n위치: %DIR%\n\n바뀐 파일만 교체하며 프로젝트 파일은 건드리지 않습니다.",L"\n\n예전 베타(Engine Studio)는 설치 후 지웁니다.",
  L"설치 위치 선택",L"NightNine을 설치할 폴더를 고르세요.",L"찾아보기...",L"Program Files에 설치하면 관리자 권한을 묻습니다.",L"필요한 공간: 약 %MB% MB",L"설치하는 중",L"파일 복사 중... %DONE% / %TOTAL%",L"설치 완료",L"NightNine %NEW% 설치가 끝났습니다.\n\n시작 메뉴의 NightNine으로 실행할 수 있습니다.",L"NightNine이 %NEW%(으)로 업데이트되었습니다.",L"지금 NightNine 실행",L"설치하지 못했습니다",
- L"< 뒤로",L"다음 >",L"설치",L"업데이트",L"취소",L"마침",L"닫기",L"NightNine을 설치할 위치",L"Malgun Gothic"};
+ L"< 뒤로",L"다음 >",L"설치",L"업데이트",L"취소",L"마침",L"닫기",L"NightNine을 설치할 위치",L"Malgun Gothic",L"사용권 계약",L"위 사용권 계약에 동의합니다",e999::setup::LicenseKorean};
 const Texts English{L"Setup",L"Welcome to NightNine Setup",L"This wizard installs the NightNine editor on your computer.\n\nYour project files are not touched.\n\nClick Next to continue.",L"NightNine %OLD% will be updated to %NEW%.\n\nLocation: %DIR%\n\nOnly changed files are replaced; your project files are not touched.",L"\n\nThe Engine Studio beta is removed after the install.",
  L"Choose install location",L"Choose the folder to install NightNine in.",L"Browse...",L"Installing into Program Files asks for administrator permission.",L"Space required: about %MB% MB",L"Installing",L"Copying files... %DONE% / %TOTAL%",L"Setup complete",L"NightNine %NEW% is installed.\n\nStart it from NightNine in the Start menu.",L"NightNine was updated to %NEW%.",L"Start NightNine now",L"Setup failed",
- L"< Back",L"Next >",L"Install",L"Update",L"Cancel",L"Finish",L"Close",L"Install NightNine to",L"Segoe UI"};
+ L"< Back",L"Next >",L"Install",L"Update",L"Cancel",L"Finish",L"Close",L"Install NightNine to",L"Segoe UI",L"License agreement",L"I accept the license agreement above",e999::setup::LicenseEnglish};
 // 1.1.1.0 -> 1.1.1 for display (the file version keeps four parts).
 std::wstring ShortVersion(std::wstring version){if(std::count(version.begin(),version.end(),L'.')==3&&version.size()>2&&version.compare(version.size()-2,2,L".0")==0)version.resize(version.size()-2);return version;}
 std::wstring Fill(std::wstring text,std::initializer_list<std::pair<const wchar_t*,std::wstring>> values){for(auto& [key,value]:values)for(size_t at;(at=text.find(key))!=std::wstring::npos;)text.replace(at,wcslen(key),value);return text;}
-enum Page{Welcome,Folder,Copying,Done,Failed};
-enum Control{BackId=101,NextId,CancelId,BrowseId,PathId,LaunchId};
+enum Page{Welcome,License,Folder,Copying,Done,Failed};
+enum Control{BackId=101,NextId,CancelId,BrowseId,PathId,LaunchId,LicenseId,AgreeId};
 constexpr UINT ProgressMessage=WM_APP,FinishedMessage=WM_APP+1,StartMessage=WM_APP+2;
 struct Wizard{
  const Texts* text=&English;Job job;bool update=false,elevated=false;std::wstring version,previous;float scale=1;int page=Welcome,exitCode=1;
- HWND window=nullptr,title=nullptr,body=nullptr,path=nullptr,browse=nullptr,note=nullptr,bar=nullptr,status=nullptr,launch=nullptr,back=nullptr,next=nullptr,cancel=nullptr;
+ HWND window=nullptr,title=nullptr,body=nullptr,path=nullptr,browse=nullptr,note=nullptr,bar=nullptr,status=nullptr,launch=nullptr,terms=nullptr,agree=nullptr,back=nullptr,next=nullptr,cancel=nullptr;
  HFONT font=nullptr,bold=nullptr,logo=nullptr,minor=nullptr;std::thread worker;std::atomic<size_t> done{0},total{1};std::wstring error;bool installing=false;
  int S(int value)const{return int(value*scale+.5f);}
 } wizard;
@@ -141,16 +144,18 @@ void Show(int page){
  auto& w=wizard;w.page=page;const auto& t=*w.text;auto visible=[](HWND control,bool on){ShowWindow(control,on?SW_SHOW:SW_HIDE);};
  std::wstring title,body;
  if(page==Welcome){title=t.welcomeTitle;body=w.update?Fill(t.updateBody,{{L"%OLD%",w.previous},{L"%NEW%",w.version},{L"%DIR%",w.job.dir.wstring()}}):t.welcomeBody;if(!w.job.migrate.empty())body+=t.betaNote;}
+ else if(page==License)title=t.licenseTitle;
  else if(page==Folder){title=t.folderTitle;body=t.folderBody;}
  else if(page==Copying)title=t.progressTitle;
  else if(page==Done){title=t.doneTitle;body=Fill(w.update?t.updatedBody:t.doneBody,{{L"%NEW%",w.version}});}
  else{title=t.failedTitle;body=w.error;}
  SetWindowTextW(w.title,title.c_str());SetWindowTextW(w.body,body.c_str());
- visible(w.path,page==Folder);visible(w.browse,page==Folder);visible(w.note,page==Folder);visible(w.bar,page==Copying);visible(w.status,page==Copying);visible(w.launch,page==Done);
- visible(w.back,page==Folder);visible(w.cancel,page<=Folder);EnableWindow(w.next,page!=Copying);visible(w.next,true);
- SetWindowTextW(w.next,page==Welcome?(w.update?t.update:t.next):page==Folder?t.install:page==Copying?t.install:page==Done?t.finish:t.close);
+ visible(w.path,page==Folder);visible(w.browse,page==Folder);visible(w.note,page==Folder);visible(w.bar,page==Copying);visible(w.status,page==Copying);visible(w.launch,page==Done);visible(w.body,page!=License);visible(w.terms,page==License);visible(w.agree,page==License);
+ // Installing requires accepting the license (a silent or elevated run was started after that page).
+ visible(w.back,page==License||page==Folder);visible(w.cancel,page<=Folder);EnableWindow(w.next,page!=Copying&&(page!=License||SendMessageW(w.agree,BM_GETCHECK,0,0)==BST_CHECKED));visible(w.next,true);
+ SetWindowTextW(w.next,page==Welcome?t.next:page==License?(w.update?t.update:t.next):page==Folder?t.install:page==Copying?t.install:page==Done?t.finish:t.close);
  if(page==Folder){std::uint64_t bytes=0;for(auto& entry:w.job.index->entries)bytes+=entry.size;SetWindowTextW(w.note,(std::wstring(t.adminNote)+L"\n\n"+Fill(t.space,{{L"%MB%",std::to_wstring(bytes>>20)}})).c_str());SetWindowTextW(w.path,w.job.dir.wstring().c_str());}
- SetFocus(w.next);}
+ SetFocus(page==License&&!IsWindowEnabled(w.next)?w.agree:w.next);}
 void StartInstall(){
  auto& w=wizard;
  if(w.page==Folder){wchar_t text[32768]{};GetWindowTextW(w.path,text,32768);if(!*text)return;w.job.dir=text;}
@@ -176,6 +181,8 @@ LRESULT CALLBACK WizardProc(HWND window,UINT message,WPARAM wParam,LPARAM lParam
   w.path=make(L"EDIT",WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,200,128,304,25,PathId);w.browse=make(L"BUTTON",WS_TABSTOP|BS_PUSHBUTTON,512,127,88,27,BrowseId);SetWindowTextW(w.browse,t.browse);
   w.note=make(L"STATIC",0,200,168,400,80);w.status=make(L"STATIC",0,200,90,400,22);w.bar=make(PROGRESS_CLASSW,0,200,118,400,20);SendMessageW(w.bar,PBM_SETRANGE32,0,1000);
   w.launch=make(L"BUTTON",WS_TABSTOP|BS_AUTOCHECKBOX,200,190,400,24,LaunchId);SetWindowTextW(w.launch,t.launch);SendMessageW(w.launch,BM_SETCHECK,BST_CHECKED,0);
+  w.terms=make(L"EDIT",WS_BORDER|WS_VSCROLL|WS_TABSTOP|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,200,64,400,240,LicenseId,w.minor);SetWindowTextW(w.terms,t.license);
+  w.agree=make(L"BUTTON",WS_TABSTOP|BS_AUTOCHECKBOX,200,312,400,24,AgreeId);SetWindowTextW(w.agree,t.agree);
   w.back=make(L"BUTTON",WS_TABSTOP|BS_PUSHBUTTON,322,362,92,28,BackId);SetWindowTextW(w.back,t.back);w.next=make(L"BUTTON",WS_VISIBLE|WS_TABSTOP|BS_DEFPUSHBUTTON,420,362,92,28,NextId);w.cancel=make(L"BUTTON",WS_TABSTOP|BS_PUSHBUTTON,524,362,84,28,IDCANCEL);SetWindowTextW(w.cancel,t.cancel);
   Show(w.elevated?Copying:Welcome);if(w.elevated)PostMessageW(window,StartMessage,0,0);return 0;}
  case StartMessage:StartInstall();return 0;
@@ -197,12 +204,14 @@ LRESULT CALLBACK WizardProc(HWND window,UINT message,WPARAM wParam,LPARAM lParam
  case WM_COMMAND:
   switch(LOWORD(wParam)){
   case NextId:
-   if(w.page==Welcome){if(w.update)StartInstall();else Show(Folder);}
+   if(w.page==Welcome)Show(License);
+   else if(w.page==License){if(w.update)StartInstall();else Show(Folder);}
    else if(w.page==Folder)StartInstall();
    else if(w.page==Done){if(SendMessageW(w.launch,BM_GETCHECK,0,0)==BST_CHECKED){const auto dir=std::filesystem::absolute(w.job.dir).lexically_normal();ShellExecuteW(nullptr,L"open",(dir/L"Editor.exe").c_str(),nullptr,dir.c_str(),SW_SHOWNORMAL);}DestroyWindow(window);}
    else if(w.page==Failed)DestroyWindow(window);
    return 0;
-  case BackId:Show(Welcome);return 0;
+  case BackId:Show(w.page==Folder?License:Welcome);return 0;
+  case AgreeId:EnableWindow(w.next,SendMessageW(w.agree,BM_GETCHECK,0,0)==BST_CHECKED);return 0;
   case BrowseId:{wchar_t text[32768]{};GetWindowTextW(w.path,text,32768);const auto chosen=PickFolder(window,text,t.pickTitle);if(!chosen.empty())SetWindowTextW(w.path,chosen.wstring().c_str());return 0;}
   case IDCANCEL:if(!w.installing&&w.page<=Folder)DestroyWindow(window);return 0;}
   break;

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Engine_999_V3 VERSION 1.1.3.0 LANGUAGES CXX RC)
+project(Engine_999_V3 VERSION 1.1.4.0 LANGUAGES CXX RC)
 if(MSVC)
  # Keep Ninja's /showIncludes parser independent of the Windows display language.
  # Existing compiler caches may contain a corrupted localized prefix.
@@ -678,6 +678,8 @@ if(E999_FXC)
     "PostProcess:TaaPS:ps_5_1"
     "Cube:ProbeFilterPS:ps_5_1"
     "Display:CSMain:cs_5_1"
+    "Display:VSOverlay:vs_5_1"
+    "Display:PSOverlay:ps_5_1"
  )
  set(raster_outputs)
  foreach(item IN LISTS raster_entries)

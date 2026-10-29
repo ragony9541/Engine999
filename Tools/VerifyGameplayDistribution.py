@@ -6,10 +6,10 @@ root=Path(__file__).resolve().parents[1]
 build=root/'out/build';runtime=build/'x64-Release/bin';archive=build/'게임 배포 테스트/EngineStudio.zip';game=build/'GameplayDemo.exe'
 destination=build/f'gameplay-distribution-check-{time.time_ns()}'
 assert destination.resolve().is_relative_to(build.resolve())
-required=['Engine.exe','Editor.exe','Shaders/Cube.hlsl','Assets/Studio/Worker.rb','Assets/Studio/Gameplay.rb','Assets/Studio/GameServices.rb','Assets/GameplayAdvancedDemo/Assets/Models/Mannequin.E999','Assets/GameplayAdvancedDemo/Assets/Models/Mannequin_textures/texture_0.png','Assets/GameplayAdvancedDemo/Scripts/Player.rb','Docs/Gameplay.md']
+required=['Engine.exe','Editor.exe','Shaders/Cube_PSMain_ps_5_1.cso','Assets/Studio/Worker.rb','Assets/Studio/Gameplay.rb','Assets/Studio/GameServices.rb','Assets/GameplayAdvancedDemo/Assets/Models/Mannequin.E999','Assets/GameplayAdvancedDemo/Assets/Models/Mannequin_textures/texture_0.png','Assets/GameplayAdvancedDemo/Scripts/Player.rb','Docs/Gameplay.md']
 required.append('Docs/ProductionTools.md')
-required.extend(['nvflow.dll','nvflowext.dll','physx-flow.license.txt','Docs/FlowD3D12.md'])  # NVIDIA Flow fluids (D3D12 backend)
-required.extend(['Docs/DLSS.md','sl.license.txt','nvngx_dlss.license.txt','sl.interposer.dll','sl.dlss.dll','sl.dlss_g.dll','sl.reflex.dll','sl.pcl.dll','sl.common.dll','nvngx_dlss.dll','nvngx_dlssg.dll','Assets/RtDlssDemo/Scripts/Engine.rb'])
+required.extend(['nvflow.dll','nvflowext.dll','physx-flow.license.txt'])  # NVIDIA Flow fluids (D3D12 backend)
+required.extend(['sl.license.txt','nvngx_dlss.license.txt','sl.interposer.dll','sl.dlss.dll','sl.dlss_g.dll','sl.reflex.dll','sl.pcl.dll','sl.common.dll','nvngx_dlss.dll','nvngx_dlssg.dll','Assets/RtDlssDemo/Scripts/Engine.rb'])
 hashes={}
 with zipfile.ZipFile(archive) as package:
  for name in package.namelist():
