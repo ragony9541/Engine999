@@ -149,9 +149,9 @@ namespace e999
                 break;
 
             case WM_LBUTTONUP:
-                if(window->pointer){MSG event{handle,message,wParam,lParam};if(window->pointer(event))return 0;}return 0;
+                Input::SetKeyDown(VK_LBUTTON,false);if(window->pointer){MSG event{handle,message,wParam,lParam};if(window->pointer(event))return 0;}if(GetCapture()==handle)ReleaseCapture();return 0;
             case WM_LBUTTONDOWN:
-                SetFocus(handle);if(window->pointer){MSG event{handle,message,wParam,lParam};if(window->pointer(event))return 0;} if(window->pick) window->pick(GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)); return 0;
+                SetFocus(handle);Input::SetKeyDown(VK_LBUTTON,true);if(window->pointer){MSG event{handle,message,wParam,lParam};if(window->pointer(event))return 0;} SetCapture(handle);if(window->pick) window->pick(GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)); return 0;
             case WM_MBUTTONDOWN:
                 SetFocus(handle);SetCapture(handle);Input::ResetMouseDelta();Input::SetMousePosition(GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam));Input::SetKeyDown(VK_MBUTTON,true);return 0;
             case WM_MBUTTONUP:
@@ -193,7 +193,7 @@ namespace e999
 
             case WM_CAPTURECHANGED:
                 if(window->pointer){MSG event{handle,message,wParam,lParam};window->pointer(event);}
-                Input::SetKeyDown(VK_MBUTTON,false);Input::SetKeyDown(VK_RBUTTON, false);
+                Input::SetKeyDown(VK_LBUTTON,false);Input::SetKeyDown(VK_MBUTTON,false);Input::SetKeyDown(VK_RBUTTON, false);
                 Input::ResetMouseDelta();
                 return 0;
 
