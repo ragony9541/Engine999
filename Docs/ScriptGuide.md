@@ -1,0 +1,397 @@
+# 스크립트 문법과 게임 만드는 법
+
+NightNine으로 게임을 만들 때 무엇을 어디에 쓰는지 정리한 안내서입니다. 게임 규칙은 전부 Ruby 스크립트로 쓰고, 에디터는 장면을 배치하고 실행하는 데 씁니다. 각 기능의 세부 옵션과 숫자 범위는 마지막의 참고 문서에 있습니다.
+
+## 1. 전체 구조
+
+| 파일 | 언제 실행되나 | 무엇을 쓰나 |
+|---|---|---|
+| `Scripts/Engine.rb` | 프로젝트에 하나, 항상 실행 | 그래픽 설정, 게임 전체 규칙(퀘스트, 화면 UI, 저장) |
+| `Scripts/Player.rb` 같은 객체 스크립트 | Inspector의 Script에 연결한 물체마다 하나씩 실행 | 그 물체의 동작. `entity`가 자기 자신 |
+
+스크립트에는 아래 메서드만 정의하면 엔진이 알아서 부릅니다. 필요 없는 것은 쓰지 않아도 됩니다.
+
+| 메서드 | 불리는 때 |
+|---|---|
+| `configure_graphics` | 시작할 때 (`Engine.rb`). 에디터 미리보기도 이 내용을 읽음 |
+| `start` | Run을 시작할 때 한 번 |
+| `update(dt)` | 매 프레임. `dt`는 지난 프레임부터 흐른 초 |
+| `on_collision(other_id)` | 객체 스크립트: 다른 물체와 닿기 시작할 때 |
+| `on_collision(a, b)` | `Engine.rb`: 물체 둘이 닿기 시작할 때 |
+
+- 한 프레임의 실행 순서: 게임 UI 입력 → `gameplay` → `Engine.rb`의 `update` → 객체 스크립트의 `update` → 길찾기 → 컷신 → 애니메이션 → 카메라.
+- 편집 중에는 게임 코드가 돌지 않습니다. `start`와 `update`는 Run을 눌러야 실행됩니다.
+- 실행 중 Ctrl+S로 저장하면 바뀐 코드가 바로 적용되고 변수 값은 유지됩니다. 단, `start`는 다시 불리지 않으므로 초기화 코드를 고쳤다면 Stop 후 다시 Run하세요.
+
+## 2. 게임을 만드는 순서
+
+1. **New project…** 에서 Empty scene이나 Starter로 프로젝트를 만듭니다.
+2. 장면을 배치합니다. 바닥, 모델, 조명, 시작 카메라를 놓습니다.
+3. 물체 이름을 정합니다. 스크립트에서 이 이름으로 찾습니다. (예: `Player`, `Door`)
+4. 물리를 지정합니다. Inspector의 **GPU rigid body**에서 바닥과 벽은 Static으로 둡니다. **눈에 보이는 바닥이라도 물리를 지정하지 않으면 캐릭터가 통과해 떨어집니다.**
+5. `Engine.rb`의 `configure_graphics`에서 그래픽 프리셋을 고릅니다.
+6. 플레이어 스크립트를 만들어 물체에 연결합니다. 이동부터 확인하세요.
+7. 물체별 동작을 스크립트로 하나씩 붙이고, 그때마다 Run으로 확인합니다.
+8. 게임 규칙(퀘스트, UI, 저장)을 `Engine.rb`에 씁니다.
+9. **Save and validate project**로 검사한 뒤 게임으로 내보냅니다. (`Exporting.md`)
+
+## 3. 작은 게임 하나 완성하기
+
+플레이어가 걸어 다니고, 문을 열고, 수정을 주우면 저장되는 게임입니다. 장면에 `Player`, `Door`, `Crystal`이라는 이름의 물체와 Static 바닥이 있다고 가정합니다.
+
+**Scripts/Player.rb** (`Player`에 연결). `character`가 물리 몸체, 이동, 점프를 한 번에 설정합니다.
+
+<!-- run -->
+```ruby
+# Player.rb
+def start
+  @controller = character(speed: 4, jump: 5).camera_relative(camera)
+  camera.orbit(entity.id, input: input, distance: 4.5, height: 0.55)
+end
+
+def update(dt)
+  @controller.speed = input.down?(:shift) ? 7 : 4   # WASD 이동, Space 점프는 @controller가 처리
+  @controller.update(dt)
+  entity.rotation[1] = @controller.heading if @controller.moving
+end
+```
+
+**Scripts/Door.rb** (`Door`에 연결). 가까이에서 E를 누르면 열리고 닫힙니다.
+
+<!-- run -->
+```ruby
+# Door.rb
+def start
+  @player = find('Player')
+  @closed_angle = entity.rotation[1]
+  @open = false
+end
+
+def update(dt)
+  @open = !@open if input.pressed?(:e) && distance(entity.world_position, @player.world_position) < 2.5
+  target = @closed_angle + (@open ? radians(90) : 0)
+  entity.rotation[1] = lerp(entity.rotation[1], target, 1 - Math.exp(-8 * dt))
+end
+```
+
+**Scripts/Engine.rb**. 게임 전체 규칙입니다.
+
+<!-- run -->
+```ruby
+# Engine.rb
+def configure_graphics
+  graphics.preset = :high
+end
+
+def start
+  @player = find('Player')
+  crystal = find('Crystal')
+  gameplay.vitals(@player.id, health: 100, faction: 'player')
+  if gameplay.item_count('crystal') == 0        # 저장에서 불러온 뒤에는 다시 두지 않음
+    gameplay.interactable(crystal.id, label: 'E: 수정 줍기', once: true) do |_, target|
+      gameplay.give('crystal')
+      scene.destroy(target)
+      state.save
+    end
+  end
+  ui.button('quit', '처음부터', rect: [1100, 20, 160, 40])
+end
+
+def update(dt)
+  ui.progress('hp', gameplay.health(@player.id) / 100.0, rect: [20, 20, 260, 24])
+  ui.label('tip', gameplay.interaction_label(@player.id) || "수정: #{gameplay.item_count('crystal')}개", rect: [20, 60, 400, 36])
+  gameplay.interact(@player.id) if input.pressed?(:e)
+  if ui.clicked?('quit')
+    state.delete
+    state.clear
+    gameplay.restore_state
+  end
+end
+```
+
+## 4. 문법 규칙
+
+| 항목 | 규칙 | 예 |
+|---|---|---|
+| 좌표, 색 | 배열. 위치는 미터, 색은 0..1 | `[1, 0, 2]`, `[1, 0.5, 0]` |
+| 방향 | Y가 위쪽 | `[0, 1, 0]` |
+| 회전 | **라디안**. Inspector만 도 단위 | `radians(90)` |
+| 켜기, 끄기 | `true` / `false` (소문자) | `graphics.raster.ssr = true` |
+| 선택지 | 콜론으로 시작하는 심볼 | `type: :dynamic`, `:ultra` |
+| 옵션 인수 | `이름: 값`. 순서 상관없고 생략 가능 | `audio.play(path, volume: 0.5)` |
+| 물체 지정 | 대부분의 API는 물체가 아니라 **번호(id)** 를 받음 | `physics.move(door.id, [0, 0, 1])` |
+| 질문 메서드 | `?`로 끝나면 true/false를 돌려줌 | `input.down?(:w)`, `gameplay.alive?(id)` |
+| 파일 경로 | 프로젝트 기준 `Assets/...`, `/` 사용 | `'Assets/Audio/hit.wav'` |
+
+### 물체 찾기
+
+번호 대신 이름으로 찾으세요. 번호를 코드에 직접 쓰면 물체를 다시 만들 때 틀어집니다.
+
+```ruby
+door  = find('Door')          # 이름이 같은 첫 물체. 없으면 nil
+coins = find_all('Coin')      # 이름이 같은 물체 모두
+same  = entity_by_id(door.id) # 번호로 찾기. 없으면 nil
+door.position[1] += 1         # 찾은 물체는 entity처럼 쓸 수 있음
+```
+
+찾은 물체와 `entity`에는 `id`, `name`, `position`, `rotation`, `scale`, `color`, `world_position`이 있습니다. `position`은 부모 기준이고 `world_position`은 장면 전체 기준이며 읽기 전용으로 쓰세요. 프리팹으로 새로 만든 물체는 프리팹 안에서 정한 이름으로 찾을 수 있습니다.
+
+### 위치 계산
+
+위치는 배열이라서 `+`를 쓰면 더해지지 않고 **이어 붙습니다.** `[1,2,3] + [1,1,1]`은 6칸짜리 배열이 되어 오류가 납니다. 아래 함수를 쓰세요. 모든 스크립트에서 바로 부를 수 있고, 같은 이름의 메서드를 직접 정의하면 그쪽이 우선합니다.
+
+| 함수 | 결과 |
+|---|---|
+| `add(a, b)` / `sub(a, b)` | 더하기 / 빼기 |
+| `mul(a, 2)` | 배수 |
+| `length(a)` | 길이 |
+| `distance(a, b)` | 두 점 사이 거리 |
+| `normalize(a)` | 길이 1로 맞춤 (길이 0이면 `[0, 0, 0]`) |
+| `direction(from, to)` | from에서 to로 향하는 길이 1 방향 |
+| `lerp(a, b, t)` | 사이 값. 숫자와 배열 모두 가능 |
+| `move_towards(현재, 목표, 이동량)` | 목표를 지나치지 않고 다가감. 숫자와 배열 모두 가능 |
+| `radians(도)` / `degrees(라디안)` | 각도 변환 |
+
+```ruby
+def update(dt)
+  entity.position = move_towards(entity.position, [10, 0, 0], 3 * dt)  # 초속 3 m
+end
+```
+
+### 키 이름
+
+`input.down?(키)`는 누르고 있는 동안, `input.pressed?(키)`는 누른 순간 한 번만 true입니다.
+
+- 글자와 숫자: `:a`..`:z`, `'1'`
+- 특수 키: `:space :enter :escape :tab :backspace :delete :insert :home :end :page_up :page_down :shift :ctrl :alt :left :right :up :down :f1`..`:f12`
+- 마우스: `:mouse_left :mouse_right :mouse_middle`
+- 이동 입력: `input.axis(:a, :d)`는 -1, 0, 1을 돌려줍니다.
+- 그 밖에: `input.mouse_delta`, `input.wheel`, `input.cursor`, `input.gamepad(0)`
+
+에디터 실행 중에는 Esc가 Run을 멈추고, F5·F10·F11은 스크립트 디버거 키와 겹칠 수 있으니 게임 조작에는 다른 키를 권장합니다.
+
+### 결과가 나중에 오는 호출
+
+아래 호출은 결과가 바로 나오지 않습니다. 돌려받은 값을 변수에 넣어 두고 **다음 프레임부터** 확인합니다.
+
+| 호출 | 확인 |
+|---|---|
+| `physics.cast(...)` | `hit.ready?` 후 `hit.id`, `hit.distance`, `hit.position`, `hit.normal` |
+| `scene.spawn(...)` | `spawned.ready?` 후 `spawned.id` |
+| `nav.build(...)` | `nav.ready?` |
+| `nav.path(...)` | `path.ready?` 후 `path.found?`, `path.points` |
+
+```ruby
+def update(dt)
+  @hit ||= physics.cast(entity.world_position, [0, -1, 0], distance: 10, ignore: entity.id)
+  if @hit.ready?
+    debug.watch('바닥까지', @hit.distance)
+    @hit = nil
+  end
+end
+```
+
+### 시간 재기
+
+타이머 전용 기능은 없습니다. 변수에서 `dt`를 빼서 잽니다.
+
+```ruby
+def start
+  @cooldown = 0
+end
+
+def update(dt)
+  @cooldown -= dt
+  if input.pressed?(:mouse_left) && @cooldown <= 0
+    @cooldown = 0.5
+    audio.play('Assets/Audio/shot.wav')
+  end
+end
+```
+
+### 이름이 비슷해서 헷갈리는 것
+
+| 호출 | 뜻 |
+|---|---|
+| `audio.stop(id)` | 소리 하나 정지. `id`는 `audio.play`가 돌려준 번호이며 물체 번호가 아님 |
+| `animation.stop` | 재생 중인 키프레임 애니메이션 **전부** 정지 |
+| `skeletal.stop(id)` | 그 캐릭터의 뼈 애니메이션 정지 |
+| `animation.play('이름')` | 키프레임 클립 재생. **재생 중인 다른 클립은 서서히 멈춤.** 물체 여러 개를 따로 움직이려면 3장의 문처럼 값을 직접 바꾸세요 |
+| `skeletal.play(id, '클립')` | 캐릭터 하나의 뼈 애니메이션 재생. 다른 캐릭터에 영향 없음 |
+| `ui.text('id', '글자')` | 이미 만든 UI의 글자를 **바꿈** |
+| `input.text` | 이번 프레임에 입력한 글자를 **읽음** |
+| `state.load` / `scene.load('파일')` / `animation.load('파일')` | 저장 불러오기 / 장면 전환 / 클립 파일 읽기 |
+
+### 권장 표기
+
+예전 표기도 계속 동작하므로 기존 프로젝트를 고칠 필요는 없습니다. 새로 쓸 때는 오른쪽을 쓰세요.
+
+| 예전 표기 | 권장 표기 |
+|---|---|
+| `graphics.ssao = true` | `graphics.raster.ssao = true` |
+| `graphics.rt_gi = true` | `graphics.rt.gi = true` |
+| `graphics.renderer = :rt` | `graphics.preset = :ultra` 또는 `graphics.use_rt = true` |
+| `input.pressed?(116)` | `input.pressed?(:f5)` |
+| `gameplay.vitals(3, ...)` | `gameplay.vitals(find('Enemy').id, ...)` |
+| `@controller.update` | `@controller.update(dt)` |
+
+## 5. 기능별 사용법
+
+### 그래픽
+
+`configure_graphics`에 값을 직접 씁니다. 에디터 미리보기가 코드를 실행하지 않고 읽기 때문에 변수, 조건문, 함수 호출은 미리보기에 반영되지 않습니다.
+
+```ruby
+def configure_graphics
+  graphics.preset = :ultra             # :ultra(RT) / :high / :medium / :low
+  graphics.resolution = [2560, 1440]
+  graphics.rt.exposure = 1.5           # RT에서만 적용
+  graphics.raster.exposure = -0.3      # Raster에서만 적용
+end
+```
+
+Raster와 RT는 설정이 따로 저장됩니다. 프리셋 아래에 쓴 줄이 프리셋보다 우선합니다. 쓸 수 있는 옵션 전체와 범위는 새 프로젝트의 `Scripts/Engine.rb`에 주석으로 들어 있습니다.
+
+### 이동과 물리
+
+```ruby
+def start
+  physics.body(entity.id, type: :dynamic, mass: 5)   # :none / :static / :dynamic / :kinematic
+  physics.impulse(entity.id, [0, 3, 0])
+end
+```
+
+| 만들 것 | 쓸 것 |
+|---|---|
+| 조작하는 캐릭터 | `character(speed:, jump:)` (3장 참고) |
+| 굴러가고 떨어지는 물체 | `:dynamic`, `physics.force`, `physics.impulse`, `physics.velocity` |
+| 스크립트로 옮기는 발판, 문 | `:kinematic` 몸체를 주고 `entity.position`을 변경 |
+| 움직이지 않는 벽, 바닥 | `:static`. 복잡한 모델은 `physics.mesh(id)`로 실제 모양 충돌 |
+| 맞았는지 검사 | `physics.cast`, `on_collision` |
+| 적의 길찾기 | `nav.build`, `nav.path`, `nav.walk` |
+
+`:dynamic` 물체의 위치는 물리가 정합니다. 옮기려면 `entity.position`을 바꾸지 말고 `physics.teleport`나 `physics.move`를 쓰세요. 물리 몸체는 부모가 없는 최상위 물체에만 지정할 수 있습니다.
+
+### 카메라
+
+```ruby
+def start
+  camera.follow(entity.id, offset: [0, 3, -6])    # 뒤따라가기
+  # camera.orbit(entity.id, input: input)         # 오른쪽 마우스로 돌리기
+  # camera.look_at([0, 2, -5], [0, 1, 0])         # 고정 시점
+  camera.fov = 60
+end
+```
+
+### 전투, 아이템, 퀘스트
+
+`gameplay`는 자주 만드는 규칙을 모아 둔 기능입니다. 쓰지 않고 직접 만들어도 됩니다.
+
+```ruby
+def start
+  player = find('Player').id
+  enemy  = find('Enemy').id
+  gameplay.vitals(player, health: 100, faction: 'player')
+  gameplay.vitals(enemy, health: 50, faction: 'enemy') { |id, _| skeletal.ragdoll(id) }
+  gameplay.enemy(enemy, target: player, vision: 10)
+  gameplay.quest('hunt', objectives: { 'kill:enemy' => 1 }, reward: -> { gameplay.give('token') })
+end
+```
+
+공격은 `gameplay.attack(id, damage: 25)`, 대화는 `gameplay.dialogue`와 `gameplay.talk`, 체크포인트는 `gameplay.checkpoint`와 `gameplay.restore_checkpoint`입니다.
+
+### 저장
+
+`state`에 넣은 값은 장면이 바뀌어도 유지되고, `state.save`를 불러야 디스크에 저장됩니다. Run을 시작하면 기본 슬롯을 자동으로 읽습니다.
+
+```ruby
+def start
+  state['score'] ||= 0                                   # 저장이 없을 때만 0
+  entity.position = state['pos'] if state['pos']
+end
+
+def update(dt)
+  if input.pressed?(:f2)
+    state['pos'] = entity.position
+    state.save                                           # state.save('slot2') 처럼 슬롯 지정 가능
+  end
+end
+```
+
+저장되는 것은 `state`에 넣은 숫자, 글자, 배열, 해시뿐입니다. **물체 상태는 자동으로 저장되지 않으므로** 복원할 값을 직접 넣고 `start`에서 적용하세요. `gameplay`의 아이템, 퀘스트, 체크포인트는 `state`에 함께 들어갑니다.
+
+### 화면 UI
+
+화면은 항상 1280×720 기준이고 창 크기에 맞춰 늘어납니다. `rect`는 `[x, y, 너비, 높이]`입니다. 만들기 호출은 같은 id로 다시 부르면 갱신되므로 `update`에서 매번 불러도 됩니다.
+
+```ruby
+def update(dt)
+  ui.label('score', "점수 #{state['score']}", rect: [20, 20, 200, 40])
+  ui.button('save', '저장', rect: [20, 70, 120, 40])
+  state.save if ui.clicked?('save')
+end
+```
+
+`ui.panel`, `ui.progress`, `ui.image`, `ui.text_input`, `ui.scroll_list`, 자동 배치 `ui.stack` / `ui.grid`도 있습니다.
+
+### 소리
+
+```ruby
+def start
+  audio.music('Assets/Audio/theme.ogg', volume: 0.5)
+  @engine = audio.play('Assets/Audio/motor.wav', loop: true, position: entity.world_position)
+end
+
+def update(dt)
+  audio.update(@engine, position: entity.world_position)   # 소리 위치를 물체에 맞춤
+end
+```
+
+### 애니메이션과 컷신
+
+```ruby
+def start
+  skeletal.play(entity.id, 'Idle')                # 모델에 들어 있는 뼈 애니메이션 클립
+  sequencer.define('intro', duration: 4) do |s|   # 카메라, 자막, 페이드를 묶은 컷신
+    s.camera(0..4, eye: [[0, 2, -8], [4, 3, -6]], target: [0, 1, 0], ease: :in_out)
+    s.fade(0..1, from: 1, to: 0)
+  end
+  sequencer.play('intro')
+end
+```
+
+### 물체 만들기, 장면 전환
+
+```ruby
+def update(dt)
+  @bullet = scene.spawn('Assets/Bullet.e999prefab', position: entity.world_position) if input.pressed?(:f2)
+  scene.load('Second.e999project') if input.pressed?(:f3)
+end
+```
+
+장면을 바꾸면 스크립트가 처음부터 다시 시작합니다. 이어 가야 할 값은 `state`에 넣으세요.
+
+## 6. 문제가 생겼을 때
+
+| 증상 | 확인할 것 |
+|---|---|
+| 오류 위치를 모르겠음 | Issues 패널의 항목을 더블클릭하면 해당 줄로 이동 |
+| `undefined method ... for nil` | `find`가 nil을 돌려줌. 물체 이름 오타이거나, `Engine.rb`에서 `entity`를 씀 (`entity`는 객체 스크립트 전용) |
+| `Unknown input key` | 오류 메시지에 쓸 수 있는 키 목록이 나옴 |
+| `Unknown raster graphics property` | 옵션 이름 오타. `Engine.rb` 기본 템플릿과 비교 |
+| 값을 눈으로 보고 싶음 | `debug.watch('이름', 값)`은 Runtime inspection에, `puts`는 Console에 표시 |
+| 줄 단위로 따라가고 싶음 | F9로 중단점, F10으로 한 줄씩 (`EditorUserGuide.md` 12장) |
+| 캐릭터가 바닥을 통과 | 바닥에 Static 물리 지정 |
+| 스크립트가 실행되지 않음 | Inspector에서 Script를 연결했는지, Run 중인지 확인 |
+| 물체가 스크립트대로 안 움직임 | `:dynamic`이면 물리가 위치를 정함 (5장 "이동과 물리") |
+| 그래픽 값이 미리보기에 안 보임 | `configure_graphics`에 값을 직접 썼는지, 렌더러에 맞는 그룹(`raster` / `rt`)인지 확인 |
+
+## 7. 참고 문서
+
+| 문서 | 내용 |
+|---|---|
+| `EditorUserGuide.md` | 에디터 전체 사용법 |
+| `GameSystems.md` | 저장, 소리, 파티클, 연기와 불, 지형, 길찾기, 컷신, 네트워크, UI, 게임패드, 애니메이션, 물리의 세부 옵션과 범위 |
+| `Gameplay.md` | 전투, 적, 대화, 퀘스트, 캐릭터 고도화 |
+| `SkeletalAnimation.md` | 뼈 애니메이션, IK, 래그돌 |
+| `Exporting.md` | 게임 내보내기 |

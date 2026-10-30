@@ -14,10 +14,10 @@ int main(){try{
     std::cout.setf(std::ios::unitbuf);
     wchar_t temp[MAX_PATH]{};GetTempPathW(MAX_PATH,temp);auto root=std::filesystem::path(temp)/(L"e999-ruby-scale-"+std::to_wstring(GetCurrentProcessId()));std::filesystem::remove_all(root);std::filesystem::create_directories(root/"Scripts");
     struct Cleanup{std::filesystem::path path;~Cleanup(){std::error_code e;std::filesystem::remove_all(path,e);}} cleanup{root};
-    {std::ofstream(root/"Scripts"/"Engine.rb")<<"def start\n physics.particle_system('sparks', capacity: 512, radius: 0.02, emissive: 20, lifetime: 1)\n fluid.emitter('torch', position: [0,0.5,0], radius: 0.2, fuel: 1.2, velocity: [0,3,0])\n fluid.emitter('gone', position: [1,0,0])\n fluid.clear\nend\ndef update(dt)\n fluid.remove('gone')\n physics.emit_particles('sparks', position: [0,1,0], velocity: [0,2,0], count: 4)\nend\n";}
+    {std::ofstream(root/"Scripts"/"Engine.rb")<<"def start\n raise 'find failed' unless find('\xEB\xAC\xB8').id==6&&find_all('Object').size==19999&&find('none').nil?&&entity_by_id(6).name=='\xEB\xAC\xB8'\n find('\xEB\xAC\xB8').position[1]=42\n physics.particle_system('sparks', capacity: 512, radius: 0.02, emissive: 20, lifetime: 1)\n fluid.emitter('torch', position: [0,0.5,0], radius: 0.2, fuel: 1.2, velocity: [0,3,0])\n fluid.emitter('gone', position: [1,0,0])\n fluid.clear\nend\ndef update(dt)\n fluid.remove('gone')\n physics.emit_particles('sparks', position: [0,1,0], velocity: [0,2,0], count: 4)\nend\n";}
     {std::ofstream(root/"Scripts"/"Mover.rb")<<"def update(dt)\n entity.position[0]+=1.0\nend\n";}
     AuthoringSession session;session.assetRoot=root;const unsigned count=20000;
-    for(unsigned i=0;i<count;++i){AuthoringObject o;o.id=i+1;o.position={float(i%200),0,float(i/200)};if(i==0)o.script="Mover.rb";session.objects.push_back(o);}
+    for(unsigned i=0;i<count;++i){AuthoringObject o;o.id=i+1;o.position={float(i%200),0,float(i/200)};if(i==0)o.script="Mover.rb";if(i==5)o.name="\xEB\xAC\xB8";session.objects.push_back(o);}
     EngineControls controls;RubyRunner ruby;ruby.ClearState();ruby.Start(root,session,&controls);std::string log;
     auto wait=[&](double limitMs){auto start=std::chrono::steady_clock::now();do{if(!ruby.Tick(session,0,log))throw std::runtime_error("Ruby tick failed: "+log);Sleep(0);}while(ruby.Pending()&&std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<limitMs);
         Need(!ruby.Pending(),"Ruby reply timed out: "+log);return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();};
@@ -29,6 +29,8 @@ int main(){try{
     std::cout<<count<<" entities: startup "<<startup<<" ms, tick round trip mean "<<total/ticks<<" ms, worst "<<worst<<" ms, scripted x "<<moved<<'\n';
     Need(moved>=ticks-1,"Script changes did not reach the engine");Need(session.objects[1].position[0]==1&&session.objects[19999].position[2]==99,"Unscripted entities changed");
     Need(total/ticks<25,"Tick round trip scales with the entity count");
+    // find() located the object by its Korean name and the script's change reached it.
+    Need(session.objects[5].position[1]==42,"Object found by name did not move: "+log);
     // Particle commands from Ruby reach the session (physics would consume them while playing).
     Need(session.particleSystems.count("sparks")&&session.particleSystems.at("sparks").capacity==512&&session.particleSystems.at("sparks").emissive==20,"Ruby particle system did not reach the engine");
     Need(!session.particleEmits.empty()&&session.particleEmits.back().count==4&&session.particleEmits.back().velocity[1]==2,"Ruby particle emits did not reach the engine");session.particleEmits.clear();

@@ -61,6 +61,8 @@ void RubyRunner::SendEntities(std::ostream& out,const AuthoringSession& session)
   const bool fresh=!m_Known.count(o.id);auto& known=m_Known[o.id];
   if(fresh||known.values!=values){out<<"ENTITY\t"<<o.id;for(float f:values)out<<'\t'<<f;out<<'\n';known.values=values;}
   if(fresh||known.world!=world){out<<"WORLD\t"<<o.id<<'\t'<<world[0]<<'\t'<<world[1]<<'\t'<<world[2]<<'\n';known.world=world;}
+  // Object name, hex encoded like typed text so Korean names survive the pipe (find('Door') in scripts).
+  if(fresh){static const char digits[]="0123456789abcdef";out<<"NAME\t"<<o.id<<'\t';for(unsigned char c:o.name)out<<digits[c>>4]<<digits[c&15];out<<'\n';}
   // Audio source nodes: once per run (Worker.rb plays autoplay ones and keeps spatial ones on the node).
   if(fresh&&o.primitive==8&&!o.audio.empty())out<<"AUDIO_SOURCE\t"<<o.id<<'\t'<<o.audio<<'\t'<<o.audioVolume<<'\t'<<int(o.audioLoop)<<'\t'<<int(o.audioSpatial)<<'\t'<<int(o.audioAutoplay)<<'\t'<<o.audioBus<<'\n';}
 }

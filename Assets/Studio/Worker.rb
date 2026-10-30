@@ -12,6 +12,7 @@ class StudioEntity
   attr_reader :id
   attr_accessor :world_position
   attr_accessor :position, :rotation, :scale, :color
+  attr_accessor :name # Scene objects name from the editor; find('Door') looks it up.
   def initialize(id, values)
     @id=id; assign(values);@world_position=position.dup
   end
@@ -231,7 +232,7 @@ class StudioFluid
   def fluid_name(name);text=name.to_s;raise 'Fluid emitter name must be 1..64 characters without spaces or tabs' unless text.size.between?(1,64)&&!text.match?(/[\t\r\n ]/);text;end
 end
 class StudioPhysics
-  attr_reader :commands,:nav,:fluid
+  attr_reader :commands,:nav,:fluid,:entities
   def capsule(id,radius:0.35,height:1.8,step:0.3,slope:50)
     @entities.fetch(id);raise "Invalid capsule settings" unless [radius,height,step,slope].all? { |v| v.is_a?(Numeric)&&v.finite? }&&radius.between?(0.05,10)&&height.between?(radius*2,30)&&step.between?(0,1)&&slope.between?(1,80)
     @commands<<["COLLIDER",id,radius,height,step,slope]
@@ -285,11 +286,11 @@ class StudioPhysics
   def particle_name(name);text=name.to_s;raise 'Particle system name must be 1..64 characters without tabs' unless text.size.between?(1,64)&&!text.match?(/[\t\r\n]/);text;end
 end
 class StudioInput
-  KEYS={space:32,shift:16,ctrl:17,left:37,up:38,right:39,down:40,mouse_left:1,mouse_right:2}
+  KEYS={space:32,shift:16,ctrl:17,alt:18,enter:13,escape:27,tab:9,backspace:8,delete:46,insert:45,home:36,end:35,page_up:33,page_down:34,left:37,up:38,right:39,down:40,mouse_left:1,mouse_right:2,mouse_middle:4}.merge((1..12).to_h { |n| [:"f#{n}",111+n] }).freeze
   attr_reader :mouse_delta
   def initialize; @down=Array.new(256,false);@pressed=Array.new(256,false);@mouse_delta=[0,0];end
   def assign(fields);@mouse_delta=fields.shift(2).map { |v| Float(v) };256.times { |i| @down[i]=fields.shift=='1';@pressed[i]=fields.shift=='1' };end
-  def code(key); return key if key.is_a?(Integer)&&key.between?(0,255);return KEYS.fetch(key) if key.is_a?(Symbol)&&KEYS.key?(key);text=key.to_s.upcase;raise 'Unknown input key' unless text.size==1&&text.ord.between?(48,90);text.ord;end
+  def code(key); return key if key.is_a?(Integer)&&key.between?(0,255);return KEYS.fetch(key) if key.is_a?(Symbol)&&KEYS.key?(key);text=key.to_s.upcase;raise "Unknown input key: #{key.inspect} (letters, digits or #{KEYS.keys.map(&:inspect).join(' ')})" unless text.size==1&&text.ord.between?(48,90);text.ord;end
   # While a UI text field has focus (ui.typing?), keyboard keys read as up for scripts; mouse buttons stay.
   attr_accessor :typing
   def down?(key);c=code(key);return false if @typing&&!MOUSE.include?(c);@down[c];end
@@ -503,7 +504,32 @@ class StudioMotionMachine
   def change(name);settings=@states.fetch(name);@state=name;@skeletal.play(@id,settings.fetch(:clip),loop:settings.fetch(:loop,true),speed:settings.fetch(:speed,1),fade:settings.fetch(:fade,0.15));end
   def update;@transitions.each { |from,to,condition| if from==@state&&condition.call;change(to);break;end };end
 end
+# Script conveniences (Docs/ScriptGuide.md). Positions are [x, y, z] arrays, and Array#+ joins
+# arrays instead of adding them, so vector math goes through these. A script's own method of the
+# same name takes priority, so existing projects keep working.
+module StudioScriptHelpers
+  def add(a,b);a.zip(b).map { |x,y| x+y };end
+  def sub(a,b);a.zip(b).map { |x,y| x-y };end
+  def mul(a,scale);a.map { |x| x*scale };end
+  def length(a);Math.sqrt(a.sum { |x| x*x });end
+  def distance(a,b);length(sub(a,b));end
+  def normalize(a);size=length(a);size<1e-6 ? a.map { 0.0 } : mul(a,1.0/size);end
+  def direction(from,to);normalize(sub(to,from));end
+  def lerp(a,b,t);a.is_a?(Array) ? a.zip(b).map { |x,y| x+(y-x)*t } : a+(b-a)*t;end
+  # Moves at most step toward target, without overshooting (numbers or [x, y, z]).
+  def move_towards(current,target,step)
+    return current+(target-current).clamp(-step,step) unless current.is_a?(Array)
+    gap=distance(current,target);gap<=step ? target.dup : lerp(current,target,step/gap)
+  end
+  def radians(degrees);degrees*Math::PI/180;end
+  def degrees(radians);radians*180/Math::PI;end
+  # Scene objects by the name shown in the editor: find is the first match or nil.
+  def find(name);physics.entities.each_value { |e| return e if e.name==name };nil;end
+  def find_all(name);physics.entities.values.select { |e| e.name==name };end
+  def entity_by_id(id);physics.entities[id];end
+end
 class StudioBehaviour
+  include StudioScriptHelpers
   attr_reader :entity, :graphics, :physics, :input, :camera, :scene, :debug, :state, :audio, :ui, :animation, :skeletal, :gameplay, :net, :sequencer
   def initialize(entity,graphics=nil,physics=nil,input=nil,camera=nil,scene=nil,debug=nil,state=nil,audio=nil,ui=nil,animation=nil,skeletal=nil,gameplay=nil,net=nil,sequencer=nil); @net=net;@sequencer=sequencer;@gameplay=gameplay;@entity=entity; @graphics=graphics; @physics=physics;@input=input;@camera=camera;@scene=scene;@debug=debug;@state=state;@audio=audio;@ui=ui;@animation=animation;@skeletal=skeletal; end
   def nav;physics&.nav;end
@@ -576,6 +602,8 @@ while (line=STDIN.gets)
       scene.resolve(Integer(fields[0]),Integer(fields[1]))
     when 'WORLD'
       entities.fetch(Integer(fields[0])).world_position=fields.drop(1).map { |v| Float(v) }
+    when 'NAME'
+      entity=entities[Integer(fields[0])];entity.name=[fields[1]||''].pack('H*').force_encoding('UTF-8').scrub('') if entity
     when 'AUDIO_SOURCE'
       id=Integer(fields[0]);audio.add_source(id,fields[1],Float(fields[2]),fields[3]=='1',fields[4]=='1',fields[5]=='1',Integer(fields[6]),entities[id]&.world_position)
     when 'INPUT'
