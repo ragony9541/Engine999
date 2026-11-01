@@ -1,11 +1,11 @@
 #pragma once
-// NightNine / Engine 999 end-user licence shown by the setup wizard and installed as License.txt.
+// Engine999 end-user licence shown by the setup wizard and installed as License.txt.
 // Edit the text here only; the installer and the installed file both use it.
 namespace e999::setup {
 inline constexpr wchar_t LicenseKorean[]=
- L"NightNine / Engine 999 최종 사용자 사용권 계약\r\n"
+ L"Engine999 최종 사용자 사용권 계약\r\n"
  L"Copyright (C) 2026 Ragony. All rights reserved.\r\n\r\n"
- L"NightNine 에디터와 Engine 999 엔진(실행 파일, 라이브러리, 셰이더, 스크립트, 문서, 이미지를 포함한 \"소프트웨어\")은 Ragony의 저작물입니다. 설치하거나 사용하면 이 계약에 동의한 것으로 봅니다.\r\n\r\n"
+ L"Engine999 에디터와 엔진(실행 파일, 라이브러리, 셰이더, 스크립트, 문서, 이미지를 포함한 \"소프트웨어\")은 Ragony의 저작물입니다. 설치하거나 사용하면 이 계약에 동의한 것으로 봅니다.\r\n\r\n"
  L"1. 사용 허락\r\n"
  L"소프트웨어를 설치해 본인의 프로젝트와 게임을 만드는 데 사용할 수 있습니다.\r\n\r\n"
  L"2. 금지 사항 (Ragony의 서면 허락 없이)\r\n"
@@ -22,9 +22,9 @@ inline constexpr wchar_t LicenseKorean[]=
  L"6. 종료\r\n"
  L"이 계약을 어기면 사용 권리는 자동으로 끝나며, 소프트웨어를 지워야 합니다.\r\n";
 inline constexpr wchar_t LicenseEnglish[]=
- L"NightNine / Engine 999 End-User License Agreement\r\n"
+ L"Engine999 End-User License Agreement\r\n"
  L"Copyright (C) 2026 Ragony. All rights reserved.\r\n\r\n"
- L"The NightNine editor and the Engine 999 engine (including executables, libraries, shaders, scripts, documents and images, the \"Software\") are the work of Ragony. By installing or using the Software you agree to this agreement.\r\n\r\n"
+ L"The Engine999 editor and engine (including executables, libraries, shaders, scripts, documents and images, the \"Software\") are the work of Ragony. By installing or using the Software you agree to this agreement.\r\n\r\n"
  L"1. License\r\n"
  L"You may install the Software and use it to create your own projects and games.\r\n\r\n"
  L"2. Restrictions (without Ragony's written permission)\r\n"

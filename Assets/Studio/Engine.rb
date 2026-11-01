@@ -1,4 +1,4 @@
-# NightNine 기본 씬/그래픽 설정. Ruby 불리언은 true / false (대문자 True/False 사용 금지).
+# Engine999 기본 씬/그래픽 설정. Ruby 불리언은 true / false (대문자 True/False 사용 금지).
 # 저장하면 정지 상태의 미리보기가 설정을 읽습니다. 게임 코드는 Run에서만 실행됩니다.
 # configure_graphics에는 아래처럼 직접 대입하세요. 조건문/변수/함수 호출은 미리보기에서 해석하지 않습니다.
 # Raster/RT는 별개의 렌더러입니다. 선택한 그룹만 적용되며 반대 그룹의 값은 보관됩니다.

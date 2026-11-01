@@ -58,7 +58,7 @@ namespace e999
         PhysicsWorld physics;GameAudio audio;
         std::uint64_t applied=0;
         PreviewScene selected=PreviewScene::Gallery;
-        std::unique_ptr<Window> ownedWindow;if(!host.window)ownedWindow=std::make_unique<Window>(1280, 720, L"Engine 999",host.viewportParent);
+        std::unique_ptr<Window> ownedWindow;if(!host.window)ownedWindow=std::make_unique<Window>(1280, 720, L"Engine999",host.viewportParent);
         Window& window=host.window?*host.window:*ownedWindow;
         // Callbacks capture this frame's locals; a borrowed window outlives them.
         struct WindowCallbacks {Window& window;~WindowCallbacks(){window.pick=nullptr;window.wheel=nullptr;window.character=nullptr;window.composition=nullptr;window.filter=nullptr;window.pointer=nullptr;}} windowCallbacks{window};

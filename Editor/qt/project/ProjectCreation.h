@@ -1,6 +1,6 @@
 #pragma once
 // New projects: a project is always <location>/<name>/<name>.e999project. The dialog asks for the
-// name and the parent folder (default Documents/NightNine Projects) and creates the folder, so the
+// name and the parent folder (default Documents/Engine999 Projects) and creates the folder, so the
 // user no longer has to prepare an empty folder; Save As of a temporary project uses the same dialog.
 #include <QString>
 #include <QWidget>

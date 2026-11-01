@@ -60,12 +60,12 @@ static QPixmap SplashImage(){
  QLinearGradient sky(0,0,0,360);sky.setColorAt(0,QColor("#0b0e1a"));sky.setColorAt(1,QColor("#1c2240"));p.fillRect(image.rect(),sky);
  for(int i=0;i<60;++i){const int x=(i*197)%640,y=(i*83)%220;p.setPen(QColor(255,255,255,40+(i*37)%120));p.drawPoint(x,y);}
  QPainterPath moon;moon.addEllipse(QPointF(118,150),58,58);QPainterPath bite;bite.addEllipse(QPointF(142,132),52,52);p.fillPath(moon.subtracted(bite),QColor("#e9e2c8"));
- p.setPen(QColor("#f1f3f8"));QFont title("Segoe UI",44,QFont::DemiBold);p.setFont(title);p.drawText(QRect(200,100,420,70),Qt::AlignLeft|Qt::AlignVCenter,"NightNine");
- p.setPen(QColor("#9aa6bd"));QFont sub("Segoe UI",13);p.setFont(sub);p.drawText(QRect(204,170,420,30),Qt::AlignLeft|Qt::AlignVCenter,"Engine 999  ·  "+QCoreApplication::applicationVersion());
+ p.setPen(QColor("#f1f3f8"));QFont title("Segoe UI",44,QFont::DemiBold);p.setFont(title);p.drawText(QRect(200,100,420,70),Qt::AlignLeft|Qt::AlignVCenter,"Engine999");
+ p.setPen(QColor("#9aa6bd"));QFont sub("Segoe UI",13);p.setFont(sub);p.drawText(QRect(204,170,420,30),Qt::AlignLeft|Qt::AlignVCenter,QCoreApplication::applicationVersion());
  p.setPen(QColor(255,255,255,28));p.drawLine(0,318,640,318);return image;}
 static void SplashMessage(QSplashScreen* splash,const QString& text){if(!splash)return;splash->showMessage(text,Qt::AlignLeft|Qt::AlignBottom,QColor("#c9d1e0"));QApplication::processEvents();}
 static bool Welcome(std::filesystem::path& project){
- QDialog dialog;dialog.setWindowTitle("NightNine — Projects");dialog.resize(640,420);auto* layout=new QVBoxLayout(&dialog);layout->addWidget(new QLabel("Open a project to develop it. Export a game EXE from the Project menu.",&dialog));auto* list=new QListWidget(&dialog);layout->addWidget(list);QSettings settings;
+ QDialog dialog;dialog.setWindowTitle("Engine999 — Projects");dialog.resize(640,420);auto* layout=new QVBoxLayout(&dialog);layout->addWidget(new QLabel("Open a project to develop it. Export a game EXE from the Project menu.",&dialog));auto* list=new QListWidget(&dialog);layout->addWidget(list);QSettings settings;
  for(auto file:settings.value("projects/recent").toStringList()){auto* item=new QListWidgetItem(QFileInfo(file).completeBaseName()+"\n"+file,list);item->setData(Qt::UserRole,file);if(!QFileInfo::exists(file))item->setFlags(item->flags()&~Qt::ItemIsEnabled);}
  auto open=[&](QString file){if(file.isEmpty())return;try{e999::ProjectDocument check;check.Load(file.toStdWString());project=file.toStdWString();dialog.accept();}catch(const std::exception& error){QMessageBox::warning(&dialog,"Cannot open project",QString::fromUtf8(error.what()));}};
  auto* recent=new QPushButton("Open selected recent project",&dialog);layout->addWidget(recent);QObject::connect(recent,&QPushButton::clicked,&dialog,[&]{if(auto* item=list->currentItem())open(item->data(Qt::UserRole).toString());});QObject::connect(list,&QListWidget::itemDoubleClicked,&dialog,[&](QListWidgetItem* item){open(item->data(Qt::UserRole).toString());});
@@ -84,5 +84,5 @@ int main(int argc,char** argv){e999::crash::Install(L"Editor");e999::texturecook
  if(interactive){splash=std::make_unique<QSplashScreen>(SplashImage());splash->show();SplashMessage(splash.get(),"Starting…");QElapsedTimer shown;shown.start();while(shown.elapsed()<700)QApplication::processEvents(QEventLoop::AllEvents,50);}
  if(project.empty()&&!test&&!qEnvironmentVariableIsSet("E999_EDITOR_BENCHMARK")){if(splash)splash->hide();if(!Welcome(project))return 0;if(splash)splash->show();}
  SplashMessage(splash.get(),project.empty()?"Preparing a temporary project…":"Opening "+QFileInfo(QString::fromStdWString(project.wstring())).completeBaseName()+"…");
- std::cout<<"NightNine "<<e999::BuildVersion<<" log: "<<e999::studiolog::Path().toStdString()<<std::endl;
- e999::QtStudioApplication studio(test,project);if(splash){SplashMessage(splash.get(),"Starting the renderer…");QTimer::singleShot(0,splash.get(),[&]{splash->finish(&studio);});}return studio.Run();}catch(const std::exception& e){std::cerr<<e.what()<<'\n';if(!test)QMessageBox::critical(nullptr,"NightNine could not start",QString::fromUtf8(e.what()));return 1;}}
+ std::cout<<"Engine999 "<<e999::BuildVersion<<" log: "<<e999::studiolog::Path().toStdString()<<std::endl;
+ e999::QtStudioApplication studio(test,project);if(splash){SplashMessage(splash.get(),"Starting the renderer…");QTimer::singleShot(0,splash.get(),[&]{splash->finish(&studio);});}return studio.Run();}catch(const std::exception& e){std::cerr<<e.what()<<'\n';if(!test)QMessageBox::critical(nullptr,"Engine999 could not start",QString::fromUtf8(e.what()));return 1;}}

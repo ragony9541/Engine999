@@ -40,7 +40,7 @@ const std::vector<ProjectTemplate>& ProjectTemplates(){
   {"rt","Ray tracing / DLSS","Standalone RT and DLSS 4.5 test scene."}};
  return templates;}
 QString DefaultProjectLocation(){QSettings settings;const auto last=settings.value("projects/location").toString();if(!last.isEmpty()&&QDir(last).exists())return QDir::toNativeSeparators(last);
- return QDir::toNativeSeparators(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)+"/NightNine Projects");}
+ return QDir::toNativeSeparators(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)+"/Engine999 Projects");}
 bool ChooseProjectLocation(QWidget* parent,const QString& title,const QString& defaultName,std::filesystem::path& file,QString* templateId,const QString& preselected){
  QDialog dialog(parent);dialog.setWindowTitle(title);dialog.resize(560,templateId?440:200);auto* layout=new QVBoxLayout(&dialog);auto* form=new QFormLayout;layout->addLayout(form);
  const auto location=DefaultProjectLocation();QString name=ValidName(defaultName)?defaultName:"MyGame";
@@ -72,7 +72,7 @@ void CreateProjectFromTemplate(const std::filesystem::path& bin,const std::files
  const Source* source=nullptr;for(const auto& s:Sources)if(templateId==s.id)source=&s;if(!source)throw std::runtime_error("Unknown project template.");
  const auto folder=file.parent_path();if(!Usable(folder))throw std::runtime_error("Choose an empty or new folder so existing files are preserved.");
  std::filesystem::create_directories(folder);ProjectDocument next;
- if(*source->scene){const auto scene=bin/Path(source->scene);if(!std::filesystem::is_regular_file(scene))throw std::runtime_error("Template is missing from this NightNine install: "+Text(scene).toStdString());next.Load(scene);}
+ if(*source->scene){const auto scene=bin/Path(source->scene);if(!std::filesystem::is_regular_file(scene))throw std::runtime_error("Template is missing from this Engine999 install: "+Text(scene).toStdString());next.Load(scene);}
  else if(templateId=="empty")next.Empty();else if(templateId=="starter")next.Starter();else next.Gallery();
  // Save copies the template's Scripts (a loaded template's root is its own folder).
  next.Save(file);

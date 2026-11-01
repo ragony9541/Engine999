@@ -22,11 +22,11 @@ int wmain(int argc,wchar_t** argv){try{
  struct Cleanup{std::filesystem::path path;~Cleanup(){std::error_code e;std::filesystem::remove_all(path,e);}} cleanup{root};
  Write(root/"kit/Editor.exe","editor v1");Write(root/"kit/Assets/Studio/Worker.rb","worker");Write(root/L"kit/Docs/설명.md","guide");
  std::vector<Source> files{{root/"kit/Editor.exe","Editor.exe"},{root/"kit/Assets/Studio/Worker.rb","Assets/Studio/Worker.rb"},{root/L"kit/Docs/설명.md",Utf8(L"Docs/설명.md")}};
- const auto setup=root/"NightNineSetup.exe";Build(argv[1],files,setup);
- const auto install=root/L"설치 폴더"/L"NightNine";
+ const auto setup=root/"Engine999Setup.exe";Build(argv[1],files,setup);
+ const auto install=root/L"설치 폴더"/L"Engine999";
  Check(Run(setup,L"--silent --no-register --dir \""+install.wstring()+L"\"")==0,"Silent install failed.");
  Check(Text(install/"Editor.exe")=="editor v1"&&Text(install/L"Docs/설명.md")=="guide"&&std::filesystem::is_regular_file(install/"Assets/Studio/Worker.rb"),"Installed files missing.");
- Check(std::filesystem::is_regular_file(install/"NightNine.install")&&std::filesystem::is_regular_file(install/"Uninstall.exe"),"Manifest or uninstaller missing.");
+ Check(std::filesystem::is_regular_file(install/"Engine999.install")&&std::filesystem::is_regular_file(install/"Uninstall.exe"),"Manifest or uninstaller missing.");
  Check(std::filesystem::file_size(install/"Uninstall.exe")<std::filesystem::file_size(setup),"Uninstaller still carries the package.");
  // User data inside the folder is never part of the manifest.
  Write(install/"Projects/MyGame.e999project","user project");
@@ -37,16 +37,20 @@ int wmain(int argc,wchar_t** argv){try{
  Check(!std::filesystem::exists(install/L"Docs/설명.md")&&Text(install/"Assets/Studio/Worker.rb")=="worker","Update did not delete a removed file or lost an unchanged one.");
  Check(Run(install/"Uninstall.exe",L"--uninstall --silent --no-register")==0,"Uninstall failed.");
  for(int i=0;i<100&&std::filesystem::exists(install/"Uninstall.exe");++i)Sleep(100);
- Check(!std::filesystem::exists(install/"Editor.exe")&&!std::filesystem::exists(install/"Assets")&&!std::filesystem::exists(install/"Docs")&&!std::filesystem::exists(install/"NightNine.install"),"Uninstall left installed files.");
+ Check(!std::filesystem::exists(install/"Editor.exe")&&!std::filesystem::exists(install/"Assets")&&!std::filesystem::exists(install/"Docs")&&!std::filesystem::exists(install/"Engine999.install"),"Uninstall left installed files.");
  Check(!std::filesystem::exists(install/"Uninstall.exe"),"Uninstaller did not remove itself.");
  Check(Text(install/"Projects/MyGame.e999project")=="user project","Uninstall removed the user's file.");
  // A folder holding an editor copy that setup did not install is refused.
  Write(root/"foreign/Editor.exe","other");Check(Run(setup,L"--silent --no-register --dir \""+(root/"foreign").wstring()+L"\"")!=0&&Text(root/"foreign/Editor.exe")=="other","Setup overwrote an unmanaged editor copy.");
- // The "Engine Studio" beta is removed after a NightNine install: its manifest files go, its user files stay.
+ // The "Engine Studio" beta is removed after an Engine999 install: its manifest files go, its user files stay.
  {const auto beta=root/L"베타"/L"Engine Studio";Write(beta/"Editor.exe","beta editor");Write(beta/"Assets/Studio/Worker.rb","beta worker");Write(beta/"Projects/Old.e999project","beta project");
-  Write(beta/"EngineStudio.install","Engine Studio 1.5.0.0\nEditor.exe\nAssets/Studio/Worker.rb\n");const auto fresh=root/"NightNine";
+  Write(beta/"EngineStudio.install","Engine Studio 1.5.0.0\nEditor.exe\nAssets/Studio/Worker.rb\n");const auto fresh=root/"Engine999";
   Check(Run(setup,L"--silent --no-register --dir \""+fresh.wstring()+L"\" --migrate-from \""+beta.wstring()+L"\"")==0,"Install with beta migration failed.");
   Check(Text(fresh/"Editor.exe")=="editor v2"&&!std::filesystem::exists(beta/"Editor.exe")&&!std::filesystem::exists(beta/"Assets")&&!std::filesystem::exists(beta/"EngineStudio.install"),"Beta files were not removed.");
   Check(Text(beta/"Projects/Old.e999project")=="beta project","Beta migration removed a user file.");}
+ // So is an install under the NightNine name; a second --migrate-from covers both at once.
+ {const auto old=root/"Old NightNine";const auto older=root/"Old Studio";Write(old/"Editor.exe","old editor");Write(old/"Projects/Mine.e999project","mine");Write(old/"NightNine.install","NightNine 1.1.5.0\nEditor.exe\n");Write(older/"Editor.exe","older editor");Write(older/"EngineStudio.install","Engine Studio 1.5.0.0\nEditor.exe\n");const auto fresh=root/"Engine999 Migrated";
+  Check(Run(setup,L"--silent --no-register --dir \""+fresh.wstring()+L"\" --migrate-from \""+old.wstring()+L"\" --migrate-from \""+older.wstring()+L"\"")==0,"Install with NightNine migration failed.");
+  Check(!std::filesystem::exists(old/"Editor.exe")&&!std::filesystem::exists(old/"NightNine.install")&&!std::filesystem::exists(older/"Editor.exe")&&Text(old/"Projects/Mine.e999project")=="mine","NightNine migration failed.");}
  std::cout<<"Editor installer: silent install, Unicode paths, manifest, stub uninstaller, reinstall keeps user files, uninstall, foreign folder refused, beta removal passed.\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

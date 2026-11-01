@@ -28,10 +28,10 @@ void QtMessages(QtMsgType type,const QMessageLogContext& context,const QString& 
 void Start(){
  if(file)return;folder=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/Logs";if(!QDir().mkpath(folder))return;
  // Keep the 20 newest session logs (editor sessions and older Studio-*.log files).
- QDir directory(folder);auto old=directory.entryList({"NightNine-*.log","Studio-*.log"},QDir::Files,QDir::Time);while(old.size()>=20)directory.remove(old.takeLast());
- path=folder+"/NightNine-"+QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss")+"-"+QString::number(GetCurrentProcessId())+".log";
+ QDir directory(folder);auto old=directory.entryList({"Engine999-*.log","NightNine-*.log","Studio-*.log"},QDir::Files,QDir::Time);while(old.size()>=20)directory.remove(old.takeLast());
+ path=folder+"/Engine999-"+QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss")+"-"+QString::number(GetCurrentProcessId())+".log";
  file=_wfsopen(reinterpret_cast<const wchar_t*>(QDir::toNativeSeparators(path).utf16()),L"ab",_SH_DENYNO);if(!file)return;
- const auto header=("NightNine session "+QDateTime::currentDateTime().toString(Qt::ISODate)+"\n").toUtf8();Append(header.constData(),size_t(header.size()));
+ const auto header=("Engine999 session "+QDateTime::currentDateTime().toString(Qt::ISODate)+"\n").toUtf8();Append(header.constData(),size_t(header.size()));
  static Tee out(std::cout.rdbuf()),error(std::cerr.rdbuf()),log(std::clog.rdbuf());std::cout.rdbuf(&out);std::cerr.rdbuf(&error);std::clog.rdbuf(&log);
  previousHandler=qInstallMessageHandler(QtMessages);}
 QString Path(){return path;}
