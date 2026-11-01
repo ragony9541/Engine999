@@ -9,6 +9,7 @@ class D3D12Device;
 struct ApplicationHost {
  D3D12Device* renderDevice=nullptr; // Borrowed from editor across preview/play sessions.
  HWND viewportParent=nullptr;
+ Window* window=nullptr; // Borrowed so a standalone game keeps its window across scene switches.
  bool validateGpu=false;
  bool previewOnly=false;
  bool escapeQuits=true;

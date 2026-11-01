@@ -799,6 +799,11 @@ set_tests_properties(RtHistoryTests PROPERTIES TIMEOUT 1800 LABELS gpu RUN_SERIA
  add_test(NAME CpuPhysicsFallbackTests COMMAND PhysicsTests --cpu-only)
  set_tests_properties(CpuPhysicsFallbackTests PROPERTIES TIMEOUT 90 LABELS cpu)
  set_tests_properties(PhysicsTests PROPERTIES TIMEOUT 90 LABELS gpu)
+ add_executable(SceneSwitchTests Tests/SceneSwitchTests.cpp)
+ target_link_libraries(SceneSwitchTests PRIVATE EngineRuntime)
+ add_dependencies(SceneSwitchTests Engine StudioAssets)
+ add_test(NAME SceneSwitchTests COMMAND SceneSwitchTests)
+ set_tests_properties(SceneSwitchTests PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS gpu)
 endif()
 add_custom_target(PhysicsDemo ALL
  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Assets/PhysicsDemo" "$<TARGET_FILE_DIR:Editor>/Assets/PhysicsDemo" VERBATIM)

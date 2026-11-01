@@ -431,7 +431,7 @@ def start
 end
 ```
 
-삼각형 collider는 root Static model만 지원한다. 모델의 각 part transform과 object scale을 반영하고 GPU collision 데이터를 만든다. 한 collider 최대 100만 vertex / 100만 triangle이다. 최초 생성 때 cooking 비용이 있으므로 세부 모델 전체를 무조건 충돌 지형으로 쓰지 않는다. Dynamic 모델은 box/capsule/sphere proxy를 사용한다. 물리 노드는 부모 없는 root mesh여야 한다.
+삼각형 collider는 Static model만 지원한다. 모델의 각 part transform과 object scale을 반영하고 GPU collision 데이터를 만든다. 한 collider 최대 100만 vertex / 100만 triangle이다. 최초 생성 때 cooking 비용이 있으므로 세부 모델 전체를 무조건 충돌 지형으로 쓰지 않는다. Dynamic 모델은 box/capsule/sphere proxy를 사용한다. 물리 노드는 부모 없는 root mesh여야 한다.
 
 카메라는 target에서 원하는 eye까지 sphere sweep으로 벽 앞에 멈추며 추적 대상은 제외한다. collision:false로 끌 수 있다. 벽은 물리 body가 있어야 감지된다. radius는 0.05..2다. 일반 `camera.look_at`도 follow에서 켠 collision 설정을 적용받는다.
 

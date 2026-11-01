@@ -1,5 +1,6 @@
 #include "Engine/physics/PhysicsWorld.h"
 #include "Engine/authoring/ProjectDocument.h"
+#include "Engine/authoring/RuntimeScene.h"
 #include "Engine/scripting/RubyRunner.h"
 #include <fstream>
 #include <iostream>
@@ -8,7 +9,29 @@
 using namespace e999;
 static AuthoringSession Scene(){AuthoringSession s;s.playing=true;AuthoringObject floor;floor.id=1;floor.position={0,-.5f,0};floor.scale={20,1,20};floor.body=BodyType::Static;s.objects.push_back(floor);AuthoringObject cube;cube.id=2;cube.position={0,4,0};cube.body=BodyType::Dynamic;s.objects.push_back(cube);return s;}
 static void Require(bool condition,const char* message){if(!condition)throw std::runtime_error(message);}
+static float Hit(PhysicsWorld& world,AuthoringSession& scene,std::array<float,3> origin,std::uint64_t& id){scene.queryResults.clear();scene.queries.push_back({7,0,origin,{0,-1,0},30,0});world.Step(scene,0);Require(scene.queryResults.size()==1,"Parented query returned no result.");id=scene.queryResults[0].id;return scene.queryResults[0].position[1];}
+static void ParentedBodies(){
+ AuthoringSession s;s.playing=true;AuthoringObject group;group.id=10;group.position={0,3,0};s.objects.push_back(group);
+ AuthoringObject floor;floor.id=1;floor.parent=10;floor.position={0,-.5f,0};floor.scale={20,1,20};floor.body=BodyType::Static;s.objects.push_back(floor);
+ AuthoringObject cube;cube.id=2;cube.parent=10;cube.position={0,2,0};cube.body=BodyType::Dynamic;s.objects.push_back(cube);
+ AuthoringObject lift;lift.id=3;lift.parent=10;lift.position={30,0,0};lift.scale={2,1,2};lift.body=BodyType::Kinematic;s.objects.push_back(lift);
+ PhysicsWorld world;world.SetBackend(PhysicsWorld::Backend::CpuOnly);for(int i=0;i<240;++i)world.Step(s,1.0/120);
+ // The floor collides at its world height, and the dynamic child's result is written back as local.
+ Require(s.objects[2].position[1]>.4f&&s.objects[2].position[1]<.65f,"Dynamic child did not land on the parented floor.");std::uint64_t id=0;Require(std::abs(Hit(world,s,{5,10,0},id)-3)<.01f&&id==1,"Static child collider is not at its world pose.");
+ s.objects[0].position[0]=5;s.Changed();for(int i=0;i<30;++i)world.Step(s,1.0/120);
+ Require(std::abs(s.objects[2].position[0]+5)<.05f,"A dynamic child must keep its world position when its parent moves.");Require(std::abs(s.objects[3].position[0]-30)<1e-5f,"Kinematic child transform must stay owned by the hierarchy.");
+ Require(std::abs(Hit(world,s,{35,10,0},id)-3.5f)<.01f&&id==3,"Kinematic child did not follow its parent.");
+ s.objects[2].position={0,3,0};s.Changed();world.Step(s,1.0/120);Require(s.objects[2].position[1]>2.9f&&std::abs(s.objects[2].position[0])<.05f,"Script move of a dynamic child failed.");
+ AuthoringSession scaled;scaled.playing=true;group.position={0,0,0};group.scale={2,2,2};scaled.objects.push_back(group);floor.position={0,0,0};floor.scale={1,1,1};scaled.objects.push_back(floor);PhysicsWorld scaledWorld;scaledWorld.SetBackend(PhysicsWorld::Backend::CpuOnly);scaledWorld.Step(scaled,1.0/120);
+ Require(std::abs(Hit(scaledWorld,scaled,{.9f,10,0},id)-1)<.01f,"Child collider ignored its parent's scale.");
+ // A spawned multi-part prefab keeps its child bodies.
+ const auto root=std::filesystem::temp_directory_path()/(L"EnginePrefabPhysics-"+std::to_wstring(GetCurrentProcessId()));std::filesystem::create_directories(root/"Assets");
+ {ProjectDocument source;source.Empty();source.root=root;source.file=root/"Source.e999project";source.Add(0);auto parent=source.session.selected;source.Add(0);auto part=source.session.selected;for(auto& node:source.session.objects){if(node.id==parent||node.id==part){node.position={0,0,0};node.scale={1,1,1};}if(node.id==part){node.position={4,0,0};node.body=BodyType::Static;}}source.SetParent(part,parent);std::ofstream file(root/"Assets/Parts.e999prefab",std::ios::binary);file<<source.PrefabData(parent);}
+ AuthoringSession game;game.playing=true;game.assetRoot=root;SpawnPrefab(game,"Assets/Parts.e999prefab",{10,0,0});PhysicsWorld gameWorld;gameWorld.SetBackend(PhysicsWorld::Backend::CpuOnly);gameWorld.Step(game,1.0/120);
+ const float top=Hit(gameWorld,game,{14,10,0},id);std::error_code ignored;std::filesystem::remove_all(root,ignored);Require(std::abs(top-.5f)<.01f&&id!=0,"Spawned prefab child has no collider.");
+}
 static void CpuFallback(){
+ ParentedBodies();
  auto scene=Scene();PhysicsWorld world;world.SetBackend(PhysicsWorld::Backend::CpuOnly);
  for(int i=0;i<240;++i)world.Step(scene,1.0/120);
  Require(!world.UsesGpu()&&world.StepCount()==240&&world.ActorCount()==2,"CPU physics backend/counts failed.");

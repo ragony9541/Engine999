@@ -270,7 +270,9 @@ end
 | 맞았는지 검사 | `physics.cast`, `on_collision` |
 | 적의 길찾기 | `nav.build`, `nav.path`, `nav.walk` |
 
-`:dynamic` 물체의 위치는 물리가 정합니다. 옮기려면 `entity.position`을 바꾸지 말고 `physics.teleport`나 `physics.move`를 쓰세요. 물리 몸체는 부모가 없는 최상위 물체에만 지정할 수 있습니다.
+`:dynamic` 물체의 위치는 물리가 정합니다. 옮기려면 `entity.position`을 바꾸지 말고 `physics.teleport`나 `physics.move`를 쓰세요.
+
+물리 몸체는 자식 물체에도 지정할 수 있어서 발판 여러 개를 묶은 프리팹도 그대로 충돌합니다. `:static`과 `:kinematic` 자식은 부모를 따라 움직입니다. `:dynamic` 자식은 물리가 위치를 정하므로 부모가 움직여도 따라가지 않습니다. 충돌 크기에는 부모의 크기까지 반영되지만, 크기가 축마다 다른 부모 아래에서 자식을 돌리면 충돌 상자는 근사치가 됩니다. 조명·카메라·그룹 노드에는 몸체를 지정할 수 없습니다.
 
 ### 카메라
 
