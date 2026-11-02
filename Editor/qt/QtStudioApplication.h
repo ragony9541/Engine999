@@ -30,6 +30,7 @@ protected:
 private:
  struct Document {std::filesystem::path path;QPlainTextEdit* editor;QByteArray disk;};
  void PersistProject();void SaveFileAs(const QString& target={});bool SaveProjectAs(const QString& target={});void ReloadFile();void RestoreBackup();void Snapshot();void RecoverFiles(bool startup=false);void Indicators();void RecentProjects();void RememberProject();
+ void ShareProject();void OpenSharedProject();void SyncProject();
  void LoadProject(const std::filesystem::path&);void ExportGame();void ExportEditor();void Export(bool editor);void RestoreTabs();void RememberTabs();
  void PreviewAsset(const std::string&);void ReturnScene();void PreviewAnimation(const std::filesystem::path&,const SkeletalRequest&);PerformanceDock* m_Performance=nullptr;
  void NewFromTemplate(const QString& templateId,const QString& title,const QString& defaultName,const QString& message);void NewRtDlssProject();void NewGameplayProject();void NewGameSystemsProject();void NewSkeletalProject();void NewAdvancedGameplayProject();void NewScene();void RefreshScenes();void UpdateDebug();

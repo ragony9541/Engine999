@@ -5,6 +5,13 @@
 #include "Engine/core/CrashReport.h"
 #include "QtStudioApplication.h"
 #include "project/ProjectCreation.h"
+#include "project/ProjectShare.h"
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QHeaderView>
+#include <QMap>
+#include <QTableWidget>
+#include <thread>
 #include "storage/StudioLog.h"
 #include "Engine/renderer/D3D12/D3D12Device.h"
 #include "Editor/qt/EditorTiming.h"
@@ -189,6 +196,8 @@ void QtStudioApplication::SetupDiagnostics(){
  auto* systems=m_Ui->fileMenu->addAction("New game systems test project...");connect(systems,&QAction::triggered,this,[this]{Guard([&]{NewGameSystemsProject();});});
  auto* example=m_Ui->fileMenu->addAction("New movement test project...");connect(example,&QAction::triggered,this,[this]{Guard([&]{NewGameplayProject();});});
  auto* gizmoMode=new QComboBox(this);gizmoMode->setObjectName("gizmoMode");gizmoMode->addItems({"Move","Rotate XYZ","Scale","Move + Rotate XYZ"});gizmoMode->setCurrentIndex(3);m_Gizmo->mode=3;m_Ui->mainToolbar->addWidget(gizmoMode);connect(gizmoMode,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int mode){m_Gizmo->Cancel();m_Gizmo->mode=mode;});auto* rotateTool=new QPushButton("Rotate XYZ",this);rotateTool->setToolTip("Drag red X, green Y or blue Z rotation rings");m_Ui->mainToolbar->addWidget(rotateTool);connect(rotateTool,&QPushButton::clicked,this,[gizmoMode]{gizmoMode->setCurrentIndex(1);});auto* axes=new QComboBox(this);axes->setObjectName("gizmoAxes");axes->addItems({"Object XYZ","World XYZ"});m_Ui->mainToolbar->addWidget(axes);connect(axes,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int index){m_Gizmo->Cancel();m_Gizmo->objectAxes=index==0;});auto* snapping=new QCheckBox("Snap",this);snapping->setObjectName("gizmoSnap");snapping->setChecked(false);m_Ui->mainToolbar->addWidget(snapping);connect(snapping,&QCheckBox::toggled,this,[this](bool enabled){m_Gizmo->snap=enabled;});for(int i=0;i<3;++i){auto* step=new QDoubleSpinBox(this);step->setPrefix(QStringList{"Move ","Angle ","Scale "}[i]);step->setRange(.001,1000);step->setDecimals(3);step->setValue(i==0?1:i==1?15:.1);step->setMaximumWidth(125);m_Ui->mainToolbar->addWidget(step);connect(step,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this,i](double value){if(i==0)m_Gizmo->moveStep=value;else if(i==1)m_Gizmo->angleStep=value;else m_Gizmo->scaleStep=value;});}
+ auto* shareMenu=m_Ui->projectMenu->addMenu("Share");auto* shareStart=shareMenu->addAction("Share this project...");auto* shareOpen=shareMenu->addAction("Open shared project...");auto* shareSync=shareMenu->addAction("Sync with team...");connect(shareStart,&QAction::triggered,this,[this]{Guard([&]{ShareProject();});});connect(shareOpen,&QAction::triggered,this,[this]{Guard([&]{OpenSharedProject();});});connect(shareSync,&QAction::triggered,this,[this]{Guard([&]{SyncProject();});});
+ connect(shareMenu,&QMenu::aboutToShow,this,[this,shareStart,shareOpen,shareSync]{const bool idle=!m_Playing&&!m_Exporting;QString remote;try{remote=share::Remote(m_Project.root);}catch(const std::exception&){}shareStart->setEnabled(idle&&!m_TemporaryProject&&remote.isEmpty());shareOpen->setEnabled(idle);shareSync->setEnabled(idle&&!remote.isEmpty());shareSync->setToolTip(remote);});
  auto* newScene=m_Ui->projectMenu->addAction("New scene...");connect(newScene,&QAction::triggered,this,[this]{Guard([&]{NewScene();});});m_Scenes=new QComboBox(this);m_Scenes->setObjectName("sceneSelector");m_Ui->mainToolbar->addWidget(m_Scenes);connect(m_Scenes,qOverload<int>(&QComboBox::activated),this,[this](int){Guard([&]{if(m_Playing||m_Exporting){RefreshScenes();return;}LoadProject(m_Project.root/std::filesystem::path(m_Scenes->currentData().toString().toStdWString()));});});
  auto* pause=m_Ui->runMenu->addAction("Pause / resume");pause->setObjectName("pauseRun");connect(pause,&QAction::triggered,this,[this]{if(m_Playing){if(m_Ruby.Suspended())Debugger("continue");else m_Control.paused=!m_Control.paused;}});
  // Script debugger while a breakpoint holds the script on its line.
@@ -310,6 +319,41 @@ void QtStudioApplication::CloseEditor(QPlainTextEdit* edit){if(!edit)return;auto
 void QtStudioApplication::ClearFiles(){m_ViewedCamera=0;m_SaveService->Discard(Text(m_Project.file));m_ViewAsset=false;for(auto& d:m_Documents){m_SaveService->Discard(Text(d.path));{auto* tabs=Tabs(d.editor);tabs->removeTab(tabs->indexOf(d.editor));}delete d.editor;}m_Documents.clear();m_Ui->documents->setCurrentWidget(m_Ui->viewportPage);}
 void QtStudioApplication::NewScript(){auto file=QFileDialog::getSaveFileName(this,"New Ruby script",Text(m_Project.root/"Scripts/Script.rb"),"Ruby (*.rb)",nullptr,QFileDialog::DontConfirmOverwrite);if(file.isEmpty())return;if(!file.endsWith(".rb",Qt::CaseInsensitive))file+=".rb";if(!QFile::exists(file)){if(m_TemporaryProject){auto relative=Path(file).lexically_relative(m_Project.root);if(!relative.empty()&&*relative.begin()!=L"..")m_TemporaryEdited=true;}QSaveFile output(file);if(!output.open(QIODevice::WriteOnly)||output.write("# Ruby script\n")<0||!output.commit())throw std::runtime_error("Cannot create script.");}Refresh();OpenFile(Path(file));}
 void QtStudioApplication::SaveProject(){if(m_TemporaryProject&&!m_Test){SaveProjectAs();return;}SaveFiles();PersistProject();Refresh();RememberProject();m_Ui->statusBar->showMessage("All files saved",4000);m_NoticeUntil=GetTickCount64()+4000;}
+// Runs git work off the UI thread behind a modal progress window, so sign-in prompts and long transfers keep the editor alive.
+static void ShareBusy(QWidget* parent,const QString& text,std::function<void()> work){
+ QProgressDialog progress(text,QString(),0,0,parent);progress.setWindowTitle("Share");progress.setWindowModality(Qt::WindowModal);progress.setCancelButton(nullptr);progress.setMinimumDuration(0);progress.show();
+ QEventLoop loop;std::exception_ptr failure;std::thread worker([&]{try{work();}catch(...){failure=std::current_exception();}QMetaObject::invokeMethod(&loop,"quit",Qt::QueuedConnection);});loop.exec(QEventLoop::ExcludeUserInputEvents);worker.join();if(failure)std::rethrow_exception(failure);}
+static QString ShareAuthor(QWidget* parent,const std::filesystem::path& root,bool& cancelled){
+ cancelled=false;if(!share::NeedsAuthor(root))return {};QSettings settings;auto name=QInputDialog::getText(parent,"Share","Your name, shown to the team on your changes:",QLineEdit::Normal,settings.value("share/author",qEnvironmentVariable("USERNAME")).toString(),&cancelled);cancelled=!cancelled||name.trimmed().isEmpty();if(!cancelled)settings.setValue("share/author",name.trimmed());return name.trimmed();}
+static void ShareLarge(QWidget* parent,const share::SyncResult& result){if(!result.large.isEmpty())QMessageBox::warning(parent,"Large files","These files are over 100 MiB. GitHub refuses them unless the repository uses Git LFS:\n\n"+result.large.join('\n'));}
+void QtStudioApplication::ShareProject(){
+ if(share::FindGit().isEmpty())throw std::runtime_error("Git is not installed. Install Git for Windows (git-scm.com) to share projects.");
+ if(!ConfirmFiles(true))return;if(m_TemporaryProject)throw std::runtime_error("Save the project to a permanent folder before sharing it.");
+ bool ok=false;const auto url=QInputDialog::getText(this,"Share this project","Address of an empty Git repository (GitHub, GitLab, shared folder).\nEverything in the project folder is uploaded, apart from .gitignore entries.",QLineEdit::Normal,{},&ok).trimmed();if(!ok)return;share::CheckUrl(url);
+ bool cancelled=false;const auto author=ShareAuthor(this,m_Project.root,cancelled);if(cancelled)return;
+ const auto root=m_Project.root;ShareBusy(this,"Uploading the project...",[=]{share::Start(root,url,author);});Refresh();Log("Project shared with "+url);m_Ui->statusBar->showMessage("Project shared",4000);m_NoticeUntil=GetTickCount64()+4000;}
+void QtStudioApplication::OpenSharedProject(){
+ if(share::FindGit().isEmpty())throw std::runtime_error("Git is not installed. Install Git for Windows (git-scm.com) to share projects.");
+ bool ok=false;const auto url=QInputDialog::getText(this,"Open shared project","Repository address:",QLineEdit::Normal,{},&ok).trimmed();if(!ok)return;share::CheckUrl(url);
+ const auto parent=QFileDialog::getExistingDirectory(this,"Folder to place the project in",DefaultProjectLocation());if(parent.isEmpty())return;
+ const auto folder=Path(parent)/Path(share::RepositoryName(url));std::filesystem::path file;ShareBusy(this,"Downloading the project...",[&]{file=share::Clone(url,folder);});
+ Log("Received shared project "+url);if(file.empty()){const auto chosen=QFileDialog::getOpenFileName(this,"Open project",Text(folder),"Engine project (*.e999project)");if(chosen.isEmpty())return;file=Path(chosen);}LoadProject(file);}
+void QtStudioApplication::SyncProject(){
+ if(!ConfirmFiles(true))return;if(m_TemporaryProject)return;bool cancelled=false;const auto author=ShareAuthor(this,m_Project.root,cancelled);if(cancelled)return;
+ bool ok=false;const auto message=QInputDialog::getText(this,"Sync with team","What did you change? (optional)",QLineEdit::Normal,{},&ok);if(!ok)return;
+ const auto root=m_Project.root;share::SyncResult result;ShareBusy(this,"Syncing with the team...",[&]{result=share::Sync(root,message,author);});
+ if(!result.conflicts.isEmpty()){
+  QDialog dialog(this);dialog.setWindowTitle("Both sides changed the same files");dialog.resize(620,360);auto* layout=new QVBoxLayout(&dialog);auto* note=new QLabel("Choose which version of each file to keep. The other version stays in the Git history.",&dialog);note->setWordWrap(true);layout->addWidget(note);
+  auto* table=new QTableWidget(int(result.conflicts.size()),2,&dialog);table->setHorizontalHeaderLabels({"File","Keep"});table->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);table->verticalHeader()->hide();table->setEditTriggers(QAbstractItemView::NoEditTriggers);layout->addWidget(table);
+  QVector<QComboBox*> choices;for(int i=0;i<result.conflicts.size();++i){table->setItem(i,0,new QTableWidgetItem(result.conflicts[i]));auto* choice=new QComboBox(table);choice->addItems({"Mine","Theirs"});table->setCellWidget(i,1,choice);choices<<choice;}
+  auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);layout->addWidget(buttons);connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+  if(dialog.exec()!=QDialog::Accepted){share::Abort(root);Refresh();m_Ui->statusBar->showMessage("Sync stopped. Your work is saved locally and nothing was uploaded.",6000);m_NoticeUntil=GetTickCount64()+6000;return;}
+  QMap<QString,bool> keepMine;for(int i=0;i<result.conflicts.size();++i)keepMine.insert(result.conflicts[i],choices[i]->currentIndex()==0);
+  ShareBusy(this,"Finishing the sync...",[&]{result=share::Resolve(root,keepMine);});}
+ ShareLarge(this,result);Log("Project synced with the team.");
+ // ConfirmFiles already settled every edit (saved or discarded), so the reload must not ask again.
+ if(result.changed){for(auto& document:m_Documents)document.editor->document()->setModified(false);m_Project.dirty=false;LoadProject(m_Project.file);}else Refresh();
+ m_Ui->statusBar->showMessage(result.changed?"Synced: received the team's changes":"Synced",4000);m_NoticeUntil=GetTickCount64()+4000;}
 void QtStudioApplication::OpenProject(){QSettings settings;auto path=QFileDialog::getOpenFileName(this,"Open project",settings.value("projects/lastFolder").toString(),"Engine project (*.e999project)");if(!path.isEmpty())LoadProject(Path(path));}
 void QtStudioApplication::LoadProject(const std::filesystem::path& source){
  if(m_Playing||m_Exporting)return;auto file=std::filesystem::absolute(source).lexically_normal();
