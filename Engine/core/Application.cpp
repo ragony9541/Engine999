@@ -225,7 +225,10 @@ namespace e999
 
         auto backBufferDescription = swapChain.GetCurrentBackBuffer()->GetDesc();
         mark("scene assets");
-        UINT renderWidth=std::clamp(control.renderWidth,64u,7680u),renderHeight=std::clamp(control.renderHeight,64u,4320u);
+        // renderWidth/Height 0 (graphics.resolution = :window) follow the back buffer: the window or editor viewport.
+        auto requestedSize=[&control](UINT outputWidth,UINT outputHeight){const bool window=control.renderWidth==0||control.renderHeight==0;
+            return std::pair<UINT,UINT>{std::clamp(window?outputWidth:UINT(control.renderWidth),64u,7680u),std::clamp(window?outputHeight:UINT(control.renderHeight),64u,4320u)};};
+        const auto initialSize=requestedSize(UINT(backBufferDescription.Width),backBufferDescription.Height);UINT renderWidth=initialSize.first,renderHeight=initialSize.second;
         D3D12DisplayScaler display(device);display.Resize(renderWidth,renderHeight,static_cast<UINT>(backBufferDescription.Width),backBufferDescription.Height);
         std::unique_ptr<D3D12Pipeline> pipeline;
         mark("display resources");
@@ -440,7 +443,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             if(host.authoring&&failedAuthoredRevision!=host.authoring->revision){try{authoredDirty=authoredBuilder.Update(device,commandContext,*host.authoring,cubeMesh,sphereMesh);if(authoredStructure!=host.authoring->structure){/* Play starts textured: wait for the first scene's streamed textures. Editing keeps streaming. */if(!host.previewOnly&&authoredStructure==0)authoredDirty|=authoredBuilder.FlushTextures(device,commandContext);if(pipeline)pipeline->ResetTaaHistory();authoredStructure=host.authoring->structure;}}catch(const std::exception& error){if(!host.previewOnly)throw;failedAuthoredRevision=host.authoring->revision;status.message=std::string("Asset error: ")+error.what();}}
             if(control.focusSelection&&host.authoring){DirectX::XMFLOAT3 center;float radius=0;if(authoredBuilder.Bounds(host.authoring->selected,center,radius)){const auto forward=camera.GetForward();float distance=radius*3.f+1;camera.LookAt({center.x-forward.x*distance,center.y-forward.y*distance,center.z-forward.z*distance},center);if(pipeline)pipeline->ResetTaaHistory();}control.focusSelection=false;}
             if(host.authoring&&!host.previewOnly&&rtMode&&authored.GetObjects().empty())throw std::runtime_error("Standalone RT scene has no traceable geometry. Stop Run and add a mesh.");
-            const UINT requestedWidth=std::clamp(control.renderWidth,64u,7680u),requestedHeight=std::clamp(control.renderHeight,64u,4320u);
+            const auto requested=requestedSize(width,height);const UINT requestedWidth=requested.first,requestedHeight=requested.second;
             if(renderWidth!=requestedWidth||renderHeight!=requestedHeight) {
                 commandContext.WaitForGpu(); display.Resize(requestedWidth,requestedHeight,width,height);
                 if(rtMode) rtRenderer->Resize(requestedWidth,requestedHeight);else if(pipeline)pipeline->Resize(requestedWidth,requestedHeight);

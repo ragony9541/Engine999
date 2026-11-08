@@ -450,7 +450,7 @@ def configure_graphics
 end
 ```
 
-이 값은 예시이며 모든 장면의 권장값이나 목표 FPS를 보장하는 프리셋이 아닙니다. 렌더 해상도는 창 크기와 독립입니다. 각 축 64~8192 범위에서 지정하고, 결과 화면은 Viewport 크기에 맞춰 표시합니다.
+이 값은 예시이며 모든 장면의 권장값이나 목표 FPS를 보장하는 프리셋이 아닙니다. `graphics.resolution = :window`(새 프로젝트 기본값)는 렌더 해상도를 게임 창이나 에디터 Viewport 크기에 맞춥니다. 4K 모니터의 전체 화면이면 4K로 그립니다. 고정하려면 `[1920, 1080]`처럼 각 축 64~8192 범위의 숫자를 지정하고, 결과 화면은 Viewport 크기에 맞춰 늘이거나 줄여 표시합니다. 예전 기본값 `[1920, 1080]`을 4K 화면에서 쓰면 해상도를 낮춘 게임처럼 흐리게 보입니다. RT에서 DLSS를 켜면 실제 경로 추적 해상도는 이 값보다 낮고(Quality는 약 67%), DLSS가 이 해상도로 키웁니다.
 
 ### 편집 화면 렌더러
 
@@ -468,7 +468,9 @@ end
 
 ### 그래픽 프리셋
 
-`configure_graphics` 첫 줄의 `graphics.preset`이 품질 옵션 묶음을 정합니다. 그 아래 줄에서 개별 옵션을 다시 지정하면 프리셋보다 우선합니다. 노출·하늘·HDRI·안개 밀도·블룸 세기 같은 장면 분위기 값은 프리셋이 바꾸지 않습니다.
+새 프로젝트의 `configure_graphics`는 기능마다 한 줄씩 값을 적어 둡니다(기본값은 `:ultra` 품질). `#`으로 시작하는 줄은 설명일 뿐 적용되지 않으므로, 기능을 바꾸려면 그 줄의 값을 바꿉니다. 품질 묶음을 한 번에 바꾸려면 Graphics 패널의 **Apply preset**을 누르세요. 선택한 프리셋 값이 각 줄에 그대로 써집니다.
+
+직접 `graphics.preset = :high` 같은 줄을 쓰는 방식도 계속 동작합니다. 이 줄은 옵션을 묶음 값으로 정하고, 그 **아래**에 적힌 줄이 다시 우선합니다. 그래서 줄마다 값이 적힌 새 템플릿에서는 프리셋 줄을 맨 위에 두면 아래 줄들이 모두 덮어쓰므로 효과가 없습니다. 노출·하늘·HDRI·안개 밀도·블룸 세기 같은 장면 분위기 값은 프리셋이 바꾸지 않습니다.
 
 | 프리셋 | 렌더러 | 조명 | 내용 |
 |---|---|---|---|
@@ -491,11 +493,11 @@ end
 **View → Graphics** 패널은 Viewport 옆에 붙어 있고 DLSS 패널과 같은 탭 묶음입니다. 값을 바꾸면 미리보기와 실행 중인 게임에 **저장 없이 즉시** 적용됩니다.
 
 - **Viewport preview**: 편집 미리보기를 프로젝트 렌더러 / 래스터 / RT로 바꿉니다(DLSS 패널의 같은 항목과 연동, Run과 Engine.rb는 바꾸지 않음).
-- **Preset / Apply preset**: 선택한 프리셋 줄을 Engine.rb의 `configure_graphics`에 쓰거나 바꿉니다(실행 중이면 바로 다시 읽음).
+- **Preset / Apply preset**: 선택한 프리셋의 값을 Engine.rb `configure_graphics`의 옵션 줄과 `graphics.use_rt` 줄에 씁니다(실행 중이면 바로 다시 읽음). 활성 `graphics.preset` 줄이 있는 예전 스크립트는 그 줄만 바꿉니다.
 - **Preview: Final quality**: 편집 미리보기를 게임과 같은 최종 품질로 그립니다.
 - Raster / Sky 항목: 반사·AO·블룸·안개·빛줄기·로컬 그림자·노출·환경광·태양광·물리 하늘·HDRI.
 - Ray tracing 항목: GI·반사 횟수(1..8)·ReSTIR DI/GI·SHaRC·Ray Reconstruction·NRD·누적·고급 유리·볼륨·RT 노출(-10..10 EV)·태양/하늘 밝기(0..100). RT 미리보기나 RT Run에서 보입니다(편집 미리보기 렌더러는 DLSS 패널의 Viewport preview). **All RT / DLSS options…**는 나머지 모든 RT 옵션이 있는 DLSS 패널을 엽니다.
-- **Save raster / sky settings to Engine.rb**, **Save RT settings to Engine.rb**: 지금 값을 `graphics.raster.*` / `graphics.rt.*` 줄로 `configure_graphics` 끝에 저장합니다. 저장한 줄은 프리셋보다 우선하므로, 나중에 프리셋만으로 바꾸려면 그 줄을 지우세요. 저장하지 않은 값은 프로젝트를 다시 열면 Engine.rb 값으로 돌아갑니다.
+- **Save raster / sky settings to Engine.rb**, **Save RT settings to Engine.rb**: 지금 값을 같은 이름의 `graphics.raster.*` / `graphics.rt.*` 줄에 고쳐 쓰고, 없는 줄은 `configure_graphics` 끝에 추가합니다. 저장하지 않은 값은 프로젝트를 다시 열면 Engine.rb 값으로 돌아갑니다.
 
 ### 구운 조명(Baked lighting)
 

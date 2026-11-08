@@ -24,7 +24,9 @@ comparison=app[app.index('static bool SameGraphics')...app.index('static bool Sa
 bridge.scan(/[bt]=&c\.(\w+)/).flatten.uniq.each { |field| need(comparison.include?("a.#{field}==b.#{field}"),"Preview sync lacks #{field}") }
 # Preview must match actual Ruby execution for both profiles without running game code.
 [false,true].each do |rt|
-  script=template.sub("graphics.preset = :ultra","graphics.preset = #{rt ? ':ultra' : ':high'}");need(script!=template||rt,'Template preset line missing')
+  # Every option is an explicit line; the renderer switch alone selects the profile.
+  need(template.include?("\n  graphics.use_rt = true ")&&!template.match?(/^\s*graphics\.preset\s*=/),'Template must select options per line, not through an active preset')
+  script=template.sub("\n  graphics.use_rt = true ","\n  graphics.use_rt = #{rt} ");need(script!=template||rt,'Template renderer line missing')
   runtime=StudioGraphics.new;context=Object.new;context.define_singleton_method(:graphics){runtime}
   context.instance_eval(script);context.send(:configure_graphics)
   Tempfile.create(['graphics','.rb']) do |f|
@@ -34,6 +36,7 @@ bridge.scan(/[bt]=&c\.(\w+)/).flatten.uniq.each { |field| need(comparison.includ
   end
   output=runtime.drain
   need(output[:renderer]==(rt ? :rt : :raster),'Wrong renderer')
+  need(output[:width]==0&&output[:height]==0,'Template resolution must follow the window')
   need(output[:bloom] && output[:fog],'Default effects missing')
   need(runtime.drain.empty?,'Graphics retransmitted unchanged')
   if rt
@@ -68,4 +71,12 @@ p=StudioGraphics.new;p.preset=:high;p.raster.ssr=false;out=p.drain;need(out[:ren
 p=StudioGraphics.new;p.preset=:low;out=p.drain;need(out[:gtao]==false&&out[:ssr]==false&&out[:local_shadows]==false,'Low preset wrong')
 StudioGraphics::PRESETS.each_value { |preset| [[:raster,StudioGraphics::RASTER],[:rt,StudioGraphics::RT]].each { |scope,map| preset[scope].each_key { |key| need(map.key?(key),"Preset key #{key} unknown") } } }
 rejected=false;begin;StudioGraphics.new.preset=:extreme;rescue StandardError;rejected=true;end;need(rejected,'Unknown preset accepted')
+# The editor's "Apply preset" writes per-line values from a table mirrored in GraphicsDock.cpp.
+dock=File.read(root+'/Editor/qt/tools/GraphicsDock.cpp',encoding:'UTF-8');table=dock[/GraphicsPresetTable=R"\((.*?)\)";/m,1];need(table,'GraphicsDock preset table missing')
+expected=StudioGraphics::PRESETS.flat_map { |name,preset| %i[raster rt].map { |scope| "#{name} #{scope} #{preset[:renderer]==scope ? "use_rt=#{scope==:rt} " : ''}"+preset[scope].map { |key,value| "#{key}=#{value.inspect}" }.join(' ') } }
+need(table.split("\n")==expected,'GraphicsDock preset table differs from Worker.rb PRESETS')
+# Resolution: :window follows the output (0 x 0 on the wire), arrays fix it, anything else is rejected.
+r=StudioGraphics.new;r.resolution=:window;out=r.drain;need(out[:width]==0&&out[:height]==0,'resolution :window failed')
+r.resolution=[2560,1440];out=r.drain;need(out[:width]==2560&&out[:height]==1440,'Fixed resolution failed')
+[:full,[1920],'1920x1080'].each { |bad| rejected=false;begin;StudioGraphics.new.resolution=bad;rescue StandardError;rejected=true;end;need(rejected,"Invalid resolution #{bad.inspect} accepted") }
 puts 'Graphics presets,Graphics template coverage, boolean toggles, renderer isolation, preview/runtime parity and history drain, fluid profiles passed.'

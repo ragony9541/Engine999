@@ -12,6 +12,9 @@ QDockWidget* CreateGraphicsDock(QWidget*,ProjectDocument&,EngineControls&,std::f
 void UpdateGraphicsDock(QDockWidget*,const EngineStatus&,const EngineControls&);
 // Writes `graphics.preset = :name` (and optional graphics.<scope>.key = value overrides) into
 // configure_graphics; returns the new source. Exposed for tests.
+// Per-line scripts (no active preset line) get the preset's values written into each option line.
 QString WritePreset(QString source,const QString& preset);
+// Preset table mirrored from Worker.rb (one "name scope key=value..." row per preset and scope).
+const char* GraphicsPresets();
 QString WriteGraphicsLines(QString source,const QString& scope,const QList<QPair<QString,QString>>& values);
 }

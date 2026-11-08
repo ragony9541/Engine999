@@ -20,6 +20,8 @@ int main(){try{
     // Default project script: preset only.
     Expect("graphics.preset = :ultra\n",false,true,true,false);
     Expect("",false,true,true,false);
+    // Default per-line template: every option written out (frame_multiplier only counts with frame_generation).
+    Expect("graphics.use_rt = true\ngraphics.rt.nrc = false\ngraphics.rt.ray_reconstruction = true\ngraphics.rt.dlss = true\ngraphics.rt.dlss_quality = :quality\ngraphics.rt.frame_generation = false\ngraphics.rt.frame_multiplier = 2\n",false,true,true,false);
     // Comments never count.
     Expect("graphics.preset = :ultra\n# graphics.rt.dlss = false\n# graphics.rt.nrc = true\n",false,true,true,false);
     // Explicitly off.

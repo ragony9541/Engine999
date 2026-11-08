@@ -24,13 +24,34 @@ bool ConfigureBody(const QString& source,int& start,int& end,QString& indent){
 }
 QString Newline(const QString& source){return source.contains("\r\n")?"\r\n":"\n";}
 }
+// Preset values per scope, mirrored from Worker.rb StudioGraphics::PRESETS (GraphicsRubyTests compares them).
+// "use_rt=" marks the renderer the preset selects.
+static const char* const GraphicsPresetTable=R"(ultra raster ssao=false gtao=true ao_samples=32 ssr=true ssr_steps=72 taa=true bloom=true dynamic_probe=false half_fog=false sun_scattering=false local_scattering=false decals=true fluid=false transparency=true transmission=true wind=true lod=true culling=true normal_maps=true local_shadows=true baked_lighting=true
+ultra rt use_rt=true gi=true bounces=3 accumulation=true denoise=true nrd=true ray_reconstruction=true restir_di=true regir=false restir_gi=true restir_pt=false gi_pt_temporal=true gi_motion_spatial=true ser=false omm=false omm_level=6 nrc=false sharc=false sharc_scale=64.0 mega_geometry=false character=true texture_filtering=true texture_filter=1 ctf=false advanced_glass=true advanced_volume=false volume_bounces=3 fluid=true fluid_cell_size=0.02 dlss=true dlss_quality=:quality transformer_model=true frame_generation=false frame_multiplier=2
+high raster use_rt=false ssao=false gtao=true ao_samples=32 ssr=true ssr_steps=72 taa=true bloom=true dynamic_probe=false half_fog=false sun_scattering=false local_scattering=false decals=true fluid=false transparency=true transmission=true wind=true lod=true culling=true normal_maps=true local_shadows=true baked_lighting=true
+high rt gi=true bounces=2 accumulation=true denoise=true nrd=true ray_reconstruction=true restir_di=true regir=false restir_gi=false restir_pt=false gi_pt_temporal=true gi_motion_spatial=true ser=false omm=false omm_level=6 nrc=false sharc=true sharc_scale=64.0 mega_geometry=false character=true texture_filtering=true texture_filter=1 ctf=false advanced_glass=true advanced_volume=false volume_bounces=3 fluid=false fluid_cell_size=0.02 dlss=true dlss_quality=:quality transformer_model=true frame_generation=false frame_multiplier=2
+medium raster use_rt=false ssao=false gtao=true ao_samples=16 ssr=true ssr_steps=48 taa=true bloom=true dynamic_probe=false half_fog=true sun_scattering=false local_scattering=false decals=true fluid=false transparency=true transmission=true wind=true lod=true culling=true normal_maps=true local_shadows=true baked_lighting=true
+medium rt gi=true bounces=2 accumulation=true denoise=true nrd=true ray_reconstruction=true restir_di=true regir=false restir_gi=false restir_pt=false gi_pt_temporal=true gi_motion_spatial=true ser=false omm=false omm_level=6 nrc=false sharc=true sharc_scale=64.0 mega_geometry=false character=true texture_filtering=true texture_filter=1 ctf=false advanced_glass=false advanced_volume=false volume_bounces=3 fluid=false fluid_cell_size=0.02 dlss=true dlss_quality=:balanced transformer_model=true frame_generation=false frame_multiplier=2
+low raster use_rt=false ssao=false gtao=false ao_samples=16 ssr=false ssr_steps=48 taa=true bloom=false dynamic_probe=false half_fog=true sun_scattering=false local_scattering=false decals=true fluid=false transparency=true transmission=false wind=true lod=true culling=true normal_maps=true local_shadows=false baked_lighting=true
+low rt gi=true bounces=1 accumulation=true denoise=true nrd=true ray_reconstruction=true restir_di=true regir=false restir_gi=false restir_pt=false gi_pt_temporal=false gi_motion_spatial=false ser=false omm=false omm_level=6 nrc=false sharc=false sharc_scale=64.0 mega_geometry=false character=true texture_filtering=false texture_filter=1 ctf=false advanced_glass=false advanced_volume=false volume_bounces=3 fluid=false fluid_cell_size=0.02 dlss=true dlss_quality=:performance transformer_model=true frame_generation=false frame_multiplier=2)";
+const char* GraphicsPresets(){return GraphicsPresetTable;}
 QString WritePreset(QString source,const QString& preset){
  if(!QStringList{"ultra","high","medium","low"}.contains(preset))throw std::runtime_error("Unknown graphics preset.");
  int start=0,end=0;QString indent;if(!ConfigureBody(source,start,end,indent))throw std::runtime_error("Add a plain def configure_graphics method in Engine.rb first.");
  QString body=source.mid(start,end-start);QRegularExpression line("(?m)^([ \\t]*graphics\\.preset[ \\t]*=[ \\t]*):[a-z]+");auto found=line.match(body);
- if(found.hasMatch())body.replace(found.capturedStart(),found.capturedLength(),found.captured(1)+":"+preset);
- else body.prepend(Newline(source)+indent+"  graphics.preset = :"+preset);
- return source.replace(start,end-start,body);
+ // Scripts that use an active preset line keep it (lines after it still override single options).
+ if(found.hasMatch()){body.replace(found.capturedStart(),found.capturedLength(),found.captured(1)+":"+preset);return source.replace(start,end-start,body);}
+ // Per-line scripts (the default template): write the preset's values into the option lines themselves.
+ if(!QRegularExpression("(?m)^[ \\t]*graphics\\.(raster|rt)\\.\\w+[ \\t]*=").match(body).hasMatch()){body.prepend(Newline(source)+indent+"  graphics.preset = :"+preset);return source.replace(start,end-start,body);}
+ QString renderer;
+ for(const auto& row:QString::fromLatin1(GraphicsPresetTable).split('\n')){const auto fields=row.split(' ',Qt::SkipEmptyParts);if(fields.size()<3||fields[0]!=preset)continue;QList<QPair<QString,QString>> values;
+  for(int i=2;i<fields.size();++i){const auto pair=fields[i].split('=');if(pair.size()!=2)continue;if(pair[0]=="use_rt")renderer=pair[1];else values.append({pair[0],pair[1]});}
+  source=WriteGraphicsLines(source,fields[1],values);}
+ if(!renderer.isEmpty()){if(!ConfigureBody(source,start,end,indent))throw std::runtime_error("configure_graphics disappeared.");body=source.mid(start,end-start);
+  QRegularExpression rendererLine("(?m)^([ \\t]*graphics\\.use_rt[ \\t]*=[ \\t]*)(true|false)");auto current=rendererLine.match(body);
+  if(current.hasMatch())body.replace(current.capturedStart(),current.capturedLength(),current.captured(1)+renderer);else body.prepend(Newline(source)+indent+"  graphics.use_rt = "+renderer);
+  source.replace(start,end-start,body);}
+ return source;
 }
 QString WriteGraphicsLines(QString source,const QString& scope,const QList<QPair<QString,QString>>& values){
  int start=0,end=0;QString indent;if(!ConfigureBody(source,start,end,indent))throw std::runtime_error("Add a plain def configure_graphics method in Engine.rb first.");
@@ -54,7 +75,7 @@ QDockWidget* CreateGraphicsDock(QWidget* parent,ProjectDocument& project,EngineC
  auto* preset=new QComboBox(host);preset->setObjectName("graphicsPreset");preset->addItems({"Ultra (RT, real-time lighting)","High (raster, baked lighting)","Medium","Low"});
  auto* apply=new QPushButton("Apply preset",host);apply->setObjectName("graphicsApplyPreset");auto* presetRow=new QHBoxLayout;presetRow->addWidget(preset,1);presetRow->addWidget(apply);form->addRow("Preset",presetRow);
  QObject::connect(apply,&QPushButton::clicked,dock,[preset,edit]{const QString names[]={"ultra","high","medium","low"};const auto name=names[std::clamp(preset->currentIndex(),0,3)];
-  edit([name](QString source){return WritePreset(source,name);},"Preset :"+name+" written to Engine.rb (lines after it still override single options).");});
+  edit([name](QString source){return WritePreset(source,name);},"Preset :"+name+" values written to the option lines in Engine.rb.");});
  auto* full=new QCheckBox("Final quality in the editor preview (AO, SSR, bloom, fog, TAA, scattering)",host);full->setObjectName("graphicsFullPreview");full->setChecked(controls.fullPreview);form->addRow("Preview",full);
  QObject::connect(full,&QCheckBox::clicked,dock,[full,&controls]{controls.fullPreview=full->isChecked();controls.Changed();});
  auto check=[&](const char* name,const QString& label,bool& field){auto* box=new QCheckBox(label,host);box->setObjectName(name);box->setChecked(field);QObject::connect(box,&QCheckBox::clicked,dock,[box,&field,&controls]{field=box->isChecked();controls.Changed();});return box;};

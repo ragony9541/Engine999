@@ -77,7 +77,12 @@ class StudioGraphics
     @preset=name;values=PRESETS.fetch(name);self.renderer=values[:renderer]
     values[:raster].each { |key,value| raster.assign(key,value) };values[:rt].each { |key,value| rt.assign(key,value) }
   end
-  def resolution=(size); self.width=size.fetch(0); self.height=size.fetch(1); end
+  # [w, h] fixes the internal render size; :window follows the game window / editor viewport (0 x 0 on the wire).
+  def resolution=(size)
+    if size==:window then self.width=0; self.height=0; return; end
+    raise 'graphics.resolution must be [width, height] or :window' unless size.is_a?(Array) && size.size==2
+    self.width=size.fetch(0); self.height=size.fetch(1)
+  end
   def raster; @raster ||= StudioGraphicsGroup.new(self,:raster); end
   def rt; @rt ||= StudioGraphicsGroup.new(self,:rt); end
   def validate_bool(key,value)

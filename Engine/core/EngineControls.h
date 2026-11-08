@@ -39,7 +39,7 @@ struct EngineControls {
  bool wind=true, transmission=true, normalMaps=true, localShadows=true, pointLight=true, flashlight=true;
  bool gpuProfiling=false, aoDebug=false, motionDebug=false, cascadeDebug=false;
  unsigned aoSamples=16, ssrSteps=48;
- unsigned renderWidth=1920,renderHeight=1080;
+ unsigned renderWidth=1920,renderHeight=1080; // 0 x 0 = follow the window / viewport (graphics.resolution = :window)
  bool preserveAspect=true;
  bool focusSelection=false;
  std::array<bool,256> inputDown{},inputPressed{};float mouseX=0,mouseY=0;

@@ -230,7 +230,7 @@ end
 |---|---|
 | `graphics.ssao = true` | `graphics.raster.ssao = true` |
 | `graphics.rt_gi = true` | `graphics.rt.gi = true` |
-| `graphics.renderer = :rt` | `graphics.preset = :ultra` 또는 `graphics.use_rt = true` |
+| `graphics.renderer = :rt` | `graphics.use_rt = true` |
 | `input.pressed?(116)` | `input.pressed?(:f5)` |
 | `gameplay.vitals(3, ...)` | `gameplay.vitals(find('Enemy').id, ...)` |
 | `@controller.update` | `@controller.update(dt)` |
@@ -243,14 +243,15 @@ end
 
 ```ruby
 def configure_graphics
-  graphics.preset = :ultra             # :ultra(RT) / :high / :medium / :low
-  graphics.resolution = [2560, 1440]
+  graphics.use_rt = true               # true = RT, false = Raster
+  graphics.resolution = :window        # 창/뷰포트 크기를 따름. 고정하려면 [2560, 1440]
+  graphics.rt.restir_di = true         # 기능마다 한 줄: true / false
   graphics.rt.exposure = 1.5           # RT에서만 적용
   graphics.raster.exposure = -0.3      # Raster에서만 적용
 end
 ```
 
-Raster와 RT는 설정이 따로 저장됩니다. 프리셋 아래에 쓴 줄이 프리셋보다 우선합니다. 쓸 수 있는 옵션 전체와 범위는 새 프로젝트의 `Scripts/Engine.rb`에 주석으로 들어 있습니다.
+Raster와 RT는 설정이 따로 저장됩니다. 새 프로젝트의 `Scripts/Engine.rb`에는 쓸 수 있는 옵션이 전부 한 줄씩 값과 함께 들어 있고(기본값은 Ultra 품질), 줄 끝 주석에 범위가 적혀 있습니다. `#`으로 시작하는 줄은 적용되지 않습니다. 품질 묶음을 한 줄로 고르는 `graphics.preset = :high`(`:ultra` / `:high` / `:medium` / `:low`)도 쓸 수 있으며, 그 줄보다 **아래**에 쓴 줄이 우선합니다.
 
 ### 이동과 물리
 
