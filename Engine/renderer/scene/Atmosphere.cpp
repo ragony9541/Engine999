@@ -8,7 +8,7 @@ namespace {
 constexpr double Pi=3.14159265358979323846,GroundRadius=6360e3,TopRadius=6420e3,ViewerAltitude=2;
 // Hillaire 2020 "A Scalable and Production Ready Sky and Atmosphere Rendering Technique" (Earth).
 constexpr double RayleighScattering[3]={5.802e-6,13.558e-6,33.1e-6},MieScattering=3.996e-6,MieExtinction=4.40e-6,OzoneAbsorption[3]={.650e-6,1.881e-6,.085e-6};
-constexpr double RayleighHeight=8000,MieHeight=1200,MieG=.8,GroundAlbedo=.3,SolarIrradiance=3.2;
+constexpr double RayleighHeight=8000,MieHeight=1200,MieG=.8,GroundAlbedo=.1,SolarIrradiance=3.2;
 constexpr double SolarColor[3]={1.0,.97,.93},NightRadiance[3]={.0004,.0006,.0012};
 struct Vec{double x,y,z;};
 double Dot(Vec a,Vec b){return a.x*b.x+a.y*b.y+a.z*b.z;}
@@ -64,6 +64,12 @@ AtmosphereState ComputeAtmosphere(const AtmosphereSettings& s){
    const double night=std::clamp(d.y*4+.25,0.,1.);
    state.lut[texel]={float(radiance[0]+NightRadiance[0]*night),float(radiance[1]+NightRadiance[1]*night),float(radiance[2]+NightRadiance[2]*night),1};
   }});
+ // Below the horizon a 2 m viewer sees ground a few metres away, so sky and ground met in a hard line (both
+ // renderers sample this LUT). Fade from the horizon colour into the ground over ~15 degrees, like haze.
+ const unsigned width=AtmosphereState::LutWidth,height=AtmosphereState::LutHeight,horizon=height/2;
+ for(unsigned x=0;x<width;++x){const auto top=state.lut[size_t(horizon)*width+x];
+  for(unsigned y=0;y<horizon;++y){const double down=-AtmosphereLutDirection(x,y).y,t=std::clamp(down/.26,0.,1.),w=t*t*(3-2*t);auto& v=state.lut[size_t(y)*width+x];
+   v={float(top.x+(v.x-top.x)*w),float(top.y+(v.y-top.y)*w),float(top.z+(v.z-top.z)*w),1};}}
  return state;
 }
 }

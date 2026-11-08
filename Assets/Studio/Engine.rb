@@ -31,13 +31,13 @@ def configure_graphics
   graphics.raster.filmic = true # Filmic 톤 매핑.
   graphics.raster.hdri = true # 환경맵 조명.
   graphics.raster.environment = 0.25 # 환경광 강도 0..10.
-  graphics.raster.sun = 0.0 # 태양광 강도 0..20.
+  graphics.raster.sun = 1.5 # 태양광 강도 0..20. 물리 하늘(sky = true)일 때 해 방향으로 그림자를 만드는 직사광. 1.5 = RT 기본 화면과 비슷한 밝기.
   graphics.raster.hdri_map = "" # 환경 파노라마. "" = 기본 Studio.hdr, 또는 프로젝트의 "Assets/....hdr" / ".exr"(2:1). hdri = true 필요.
   graphics.raster.hdri_intensity = 1.0 # 0..10. HDRI 밝기.
   graphics.raster.hdri_rotation = 0.0 # 0..360도. HDRI를 세로(Y)축 둘레로 회전.
   graphics.raster.baked_lighting = true # 미리 구운 간접광(하이·미디움·로우 프리셋 기본). 에디터 Graphics 패널의 Bake lighting이 Lighting/<장면>.e999light를 만듭니다(DXR 1.1 GPU에서 굽고, 결과는 모든 GPU에서 사용). 파일이 없으면 환경광을 씁니다. 프로브 격자 안의 정적 간접광이며 움직이는 물체·시간 변화는 다시 구워야 합니다.
   graphics.raster.baked_exposure = 1.5 # -10..10 EV. 구운 조명이 실제로 적용될 때 exposure 대신 쓰는 수동 노출(auto_exposure = false일 때). 구운 실내광은 물리적으로 어두워서 RT exposure(1.5)와 같게 두면 RT와 비슷한 밝기가 됩니다.
-  graphics.raster.sky = false # true: RT와 같은 물리 하늘(레일리/미 산란)을 환경광·배경으로 쓰고 태양 방향·색(노을 붉은색, 밤 0)을 맞춤. hdri_map보다 우선. 직사광은 sun > 0 필요.
+  graphics.raster.sky = true # true: RT와 같은 물리 하늘(레일리/미 산란)을 환경광·배경으로 쓰고 태양 방향·색(노을 붉은색, 밤 0)을 맞춤. hdri_map보다 우선. 직사광은 sun > 0 필요. false면 hdri_map 환경.
   # 하늘을 바꾸면 CPU에서 약 0.1초 걸려 다시 만듭니다(스크립트로 계속 바꾸면 0.5초마다 반영).
   graphics.raster.time_of_day = 10.0 # 0..24시.
   graphics.raster.sun_azimuth = 0.0 # 0..360도. 태양 경로 회전.
@@ -183,16 +183,16 @@ def configure_graphics
   graphics.rt.fluid_emission = 1.0 # 0..10. 불꽃 발광과 불빛(주변 표면·연기를 비추는 빛) 배율. Flow 불 색은 HDR이라 가까운 표면이 매우 밝아질 수 있습니다.
   graphics.rt.bloom = true
   graphics.rt.bloom_strength = 0.09 # 0..2. Raster와 독립적인 값.
-  graphics.rt.exposure = 1.5 # RT 수동 노출 -10..10 EV. 실내/갤러리 기준값. 밝은 야외 씬은 0 부근으로 낮추세요.
-  graphics.rt.auto_exposure = false # true: GPU가 화면 중앙 가중 평균 밝기를 재서 노출을 자동 조절. exposure는 보정값(EV)이 됩니다.
+  graphics.rt.exposure = 0.0 # auto_exposure = true면 자동 노출 보정값(EV, -10..10): +1은 두 배 밝게. false면 수동 노출 EV(실내 1.5 부근, 밝은 야외 0 부근).
+  graphics.rt.auto_exposure = true # true: 화면 밝기 히스토그램의 중간~밝은 부분(어두운 구석과 작은 하이라이트 제외)을 재서 노출을 자동 조절(Unreal 방식). exposure는 보정값(EV).
   graphics.rt.auto_exposure_speed = 1.5 # 0.1..10. 클수록 밝기 변화에 빨리 적응(1/초).
-  graphics.rt.color_grading = false # true: 톤매핑 뒤 색 보정(아래 3개 값) 적용.
-  graphics.rt.saturation = 1.0 # 0..2. 1 원본, 0 흑백.
-  graphics.rt.contrast = 1.0 # 0.5..2. 중간 회색 기준 대비.
-  graphics.rt.temperature = 0.0 # -1(차갑게)..1(따뜻하게). 밝기는 유지.
+  graphics.rt.color_grading = true # true: 톤매핑 뒤 색 보정(아래 3개 값) 적용. 기본값은 약간의 대비·채도·따뜻함.
+  graphics.rt.saturation = 1.1 # 0..2. 1 원본, 0 흑백.
+  graphics.rt.contrast = 1.1 # 0.5..2. 중간 회색 기준 대비.
+  graphics.rt.temperature = 0.05 # -1(차갑게)..1(따뜻하게). 밝기는 유지.
   graphics.rt.wind = true # RT 씬의 바람 변형.
   # 물리 기반 하늘·태양(RT 전용). false면 기존 단색 그라디언트 하늘. 켜면 낮 야외가 크게 밝아지므로 auto_exposure=true 또는 exposure 0 부근을 권장합니다.
-  graphics.rt.sky = false # true: 레일리/미 산란 하늘 + 태양 광원(부드러운 그림자, 안개 빛줄기). 기본 조명 2개는 씬 설정에서 끌 수 있습니다.
+  graphics.rt.sky = true # true: 레일리/미 산란 하늘 + 태양 광원(부드러운 그림자, 안개 빛줄기). false면 hdri_map 또는 단색 그라디언트 하늘. 기본 조명 2개는 씬 설정에서 끌 수 있습니다.
   graphics.rt.time_of_day = 10.0 # 0..24시. 실행 중 매 프레임 바꾸면 낮/밤 순환(바꿀 때 하늘 LUT를 약 1 ms 동안 다시 계산).
   graphics.rt.sun_azimuth = 0.0 # 0..360도. 태양 경로 회전(0이면 +Z가 북쪽, +X가 동쪽).
   graphics.rt.latitude = 40.0 # -89..89도. 태양 고도(정오 높이)를 정합니다.

@@ -26,7 +26,7 @@ int main(){try{
   std::ofstream config(root/"Scripts/Engine.rb");config<<text;config.close();EngineControls actual;actual.bloom=false;actual.rtCharacter=false;actual.rtTextureFilter=3;actual.frameMultiplier=4;actual.dlssQuality=3;actual.halfFog=false;actual.rtExposure=2;output.clear();ruby.Start(root,roundtrip.session,&actual,previewOnly);begin=GetTickCount64();
   while(!ruby.Ready()&&GetTickCount64()-begin<4000){if(!ruby.Tick(roundtrip.session,0,output))throw std::runtime_error("Grouped graphics bridge failed: "+output);Sleep(1);}
   if(!ruby.Ready()||actual.renderer!=(useRt?RendererMode::RayTracing:RendererMode::Raster)||!actual.bloom||actual.renderWidth!=0||actual.renderHeight!=0)throw std::runtime_error("Grouped graphics selection failed (template resolution must be :window)");
-  if(useRt){if(!actual.rtCharacter||actual.rtTextureFilter!=1||actual.frameMultiplier!=1||actual.dlssQuality!=2||actual.rtExposure!=1.5f)throw std::runtime_error("Grouped RT bridge failed");}
+  if(useRt){if(!actual.rtCharacter||actual.rtTextureFilter!=1||actual.frameMultiplier!=1||actual.dlssQuality!=2||actual.rtExposure!=0.f||!actual.rtAutoExposure||!actual.rtSky)throw std::runtime_error("Grouped RT bridge failed");}
   else if(actual.halfFog||!actual.bakedLighting||actual.exposure!=-.3f||actual.bakedExposure!=1.5f||actual.aoSamples!=32||actual.ssrSteps!=72||actual.normalStrength!=.6f)throw std::runtime_error("Grouped Raster bridge failed");
   ruby.Stop();std::filesystem::remove(root/"Scripts/Engine.rb");
  }

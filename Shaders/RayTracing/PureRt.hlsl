@@ -786,7 +786,7 @@ void Main(uint3 dispatch : SV_DispatchThreadID) {
     uint seed=(pixel.x+pixel.y*(uint)parameters.x+1)*747796405u+((uint)parameters.z+1)*2891336453u;
     RayDesc ray=CameraRay(pixel,seed);
     float3 primaryNormal;uint primaryId;float primaryDistance;float4 materialNormal;float3 diffuseGuide,specularGuide;float specularDistance,diffuseDistance;float3 previousPosition,diffuseRadiance,specularRadiance,giFraction;StoreEmptyDi(pixel);float3 color=TraceImage(pixel,ray,seed,primaryNormal,primaryId,primaryDistance,materialNormal,diffuseGuide,specularGuide,specularDistance,previousPosition,diffuseRadiance,specularRadiance,diffuseDistance,giFraction);
-    bool ptPrimary=ptOptions.x>.5&&primaryId!=0&&objects[primaryId-1].emissionGlass.w<.5&&CharacterType(objects[primaryId-1])==0;float3 surfaceColor=color;float surfaceTransmission=1;if(!ptPrimary)color=CameraFogWithTransmission(color,ray,primaryDistance,seed,surfaceTransmission);
+    bool ptPrimary=ptOptions.x>.5&&primaryId!=0&&objects[primaryId-1].emissionGlass.w<.5&&CharacterType(objects[primaryId-1])==0;float3 surfaceColor=color;float surfaceTransmission=1;/* Sky pixels (no hit) skip the stochastic camera fog: one free-flight sample over an infinite ray left white grain over the whole sky that no denoiser cleans (no surface), and the physical sky already contains the atmosphere. */if(!ptPrimary&&primaryId!=0)color=CameraFogWithTransmission(color,ray,primaryDistance,seed,surfaceTransmission);
 #if E999_NRC_SHADER
     nrcFactors[pixel]=float4(saturate(giFraction),surfaceTransmission);
 #endif
@@ -869,10 +869,19 @@ float3 BloomAt(uint level,float2 uv){
     float3 a=bloomLevels[level][clamp(base,0,size)].rgb,b=bloomLevels[level][clamp(base+int2(1,0),0,size)].rgb,c=bloomLevels[level][clamp(base+int2(0,1),0,size)].rgb,d=bloomLevels[level][clamp(base+1,0,size)].rgb;
     return lerp(lerp(a,b,fraction.x),lerp(c,d,fraction.x),fraction.y);
 }
-// One group: 4096 stratified samples of the post input, centre weighted, reduced to a
-// log-average luminance. The EV moves toward key 0.18 (+compensation) with exponential
-// adaptation; the first frame or a reset snaps.
-groupshared float exposureLogs[256];groupshared float exposureWeights[256];
+// One group: 4096 stratified samples of the post input, centre weighted, binned into a log2
+// luminance histogram. The meter averages only the samples between the EXPOSURE_LOW and
+// EXPOSURE_HIGH weighted percentiles (like Unreal's histogram auto exposure): a plain log
+// average let large dark corners push the EV up until sunlit stone and sky clipped to white,
+// and let a few tiny highlights pull it down. Each bin also keeps the exact sum of its
+// samples' logs, so a uniform view still meters exactly. The EV moves toward key 0.18
+// (+compensation) with exponential adaptation; the first frame or a reset snaps.
+#define EXPOSURE_BINS 64
+#define EXPOSURE_MIN_LOG -14.0
+#define EXPOSURE_RANGE_LOG 24.0
+#define EXPOSURE_LOW .45
+#define EXPOSURE_HIGH .97
+groupshared uint exposureBinWeight[EXPOSURE_BINS];groupshared int exposureBinLog[EXPOSURE_BINS];
 // Emissive triangle cache (see RtxdiBridge.hlsli): one thread per emissive triangle.
 [numthreads(64,1,1)]void EmissiveCacheMain(uint3 thread:SV_DispatchThreadID){/* triangle count from the frame (a root SRV has no size for GetDimensions) */if(thread.x>=uint(diOptions.w))return;
     const uint2 triangleData=emissiveTriangles[thread.x];const ObjectData o=objects[triangleData.x];const uint mesh=uint(o.uvMesh.z),t=triangleData.y*3;
@@ -880,14 +889,17 @@ groupshared float exposureLogs[256];groupshared float exposureWeights[256];
     [unroll]for(uint k=0;k<3;++k){emissiveCache[thread.x*6+k]=float4(mul(float4(VertexPosition(mesh,i[k]),1),o.world).xyz,0);emissiveCache[thread.x*6+3+k]=float4(mul(float4(VertexPreviousPosition(mesh,i[k]),1),o.previousWorld).xyz,0);}}
 [numthreads(256,1,1)]
 void ExposureMain(uint3 thread:SV_GroupThreadID){
-    uint i=thread.x;float sum=0,weight=0;uint2 size=uint2(counts.zw);
+    uint i=thread.x;uint2 size=uint2(counts.zw);if(i<EXPOSURE_BINS){exposureBinWeight[i]=0;exposureBinLog[i]=0;}GroupMemoryBarrierWithGroupSync();
     for(uint s=0;s<16;++s){uint index=i*16+s;float2 uv=(float2(index%64,index/64)+.5)/64;uint2 pixel=min(uint2(uv*float2(size)),size-1);
-        float luminance=dot(PostHdr(pixel),float3(.2126,.7152,.0722));float2 d=uv-.5;float w=exp(-dot(d,d)*6);
-        if(isfinite(luminance)){sum+=log2(max(luminance,1e-5))*w;weight+=w;}}
-    exposureLogs[i]=sum;exposureWeights[i]=weight;GroupMemoryBarrierWithGroupSync();
-    for(uint stride=128;stride>0;stride>>=1){if(i<stride){exposureLogs[i]+=exposureLogs[i+stride];exposureWeights[i]+=exposureWeights[i+stride];}GroupMemoryBarrierWithGroupSync();}
+        float luminance=dot(PostHdr(pixel),float3(.2126,.7152,.0722));float2 d=uv-.5;
+        if(isfinite(luminance)){const float l=clamp(log2(max(luminance,1e-5)),EXPOSURE_MIN_LOG,EXPOSURE_MIN_LOG+EXPOSURE_RANGE_LOG);const uint w=uint(exp(-dot(d,d)*6)*256+.5);
+            const uint bin=min(uint((l-EXPOSURE_MIN_LOG)/EXPOSURE_RANGE_LOG*EXPOSURE_BINS),EXPOSURE_BINS-1);InterlockedAdd(exposureBinWeight[bin],w);InterlockedAdd(exposureBinLog[bin],int(round(l*64))*int(w));}}
+    GroupMemoryBarrierWithGroupSync();
     if(i==0){
-        float average=exposureLogs[0]/max(exposureWeights[0],1e-6);float target=clamp(log2(.18)-average+exposureOptions.z,-14,14);
+        float total=0;for(uint b=0;b<EXPOSURE_BINS;++b)total+=float(exposureBinWeight[b]);
+        const float low=total*EXPOSURE_LOW,high=total*EXPOSURE_HIGH;float below=0,kept=0,logSum=0;
+        for(uint b=0;b<EXPOSURE_BINS;++b){const float w=float(exposureBinWeight[b]);if(w>0){const float overlap=clamp(min(below+w,high)-max(below,low),0,w);kept+=overlap;logSum+=float(exposureBinLog[b])/64*(overlap/w);}below+=w;}
+        float average=kept>0?logSum/kept:log2(.18);float target=clamp(log2(.18)-average+exposureOptions.z,-14,14);
         float4 state=exposureState[0];bool valid=state.w>.5&&exposureOptions.w<.5&&isfinite(state.y);
         float ev=valid?state.y+(target-state.y)*saturate(1-exp(-exposureOptions.x*exposureOptions.y)):target;
         exposureState[0]=float4(exp2(ev),ev,exp2(average),1);

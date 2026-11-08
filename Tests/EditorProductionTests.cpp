@@ -20,6 +20,10 @@ int main(){try{
   Require(placed.session.objects.size()==count+2&&pasted.id!=camera.id&&same(pasted.position,camera.position)&&same(pasted.rotation,camera.rotation)&&pasted.primitive==6&&!pasted.primaryCamera,"Paste did not place the copy where it was copied.");
   placed.Undo();Require(placed.session.objects.size()==count+1,"Paste cannot undo.");
   bool refused=false;try{placed.Paste("not a scene");}catch(const std::exception&){refused=true;}Require(refused&&placed.session.objects.size()==count+1,"Invalid clipboard changed the scene.");}
+ // Names: new / duplicated / pasted objects get the next free number instead of "copy copy copy".
+ {ProjectDocument named;named.Empty();named.Save(root/"Named.e999project");named.AddNode(4);named.AddNode(4);Require(named.Selected()->name=="Point light 2","Second light not numbered.");
+  named.Duplicate();Require(named.Selected()->name=="Point light 3","Duplicate not numbered.");named.Paste(named.PrefabData(named.session.selected,true));Require(named.Selected()->name=="Point light 4","Paste not numbered.");
+  named.Selected()->name="Lamp copy copy";named.Commit();named.Duplicate();Require(named.Selected()->name=="Lamp","Old copy suffix not cleaned.");named.Add(0);named.Add(0);Require(named.Selected()->name=="Cube 2","Second cube not numbered.");}
  // Lamp prefab: scene.spawn of a light prefab keeps a light with its settings at each spot (a showcase spawns its lamps from a table).
  {ProjectDocument lamp;lamp.Empty();lamp.AddNode(4);auto* light=lamp.Selected();Require(light&&light->primitive==4,"Point light node not created.");light->name="Lamp";light->color={1,.65f,.35f};light->lightIntensity=12;light->lightRange=8;
   const auto lampData=lamp.PrefabData(light->id);const std::string lampReference="Assets/Prefabs/Lamp.e999prefab";{std::ofstream out(root/lampReference,std::ios::binary);out<<lampData;}
