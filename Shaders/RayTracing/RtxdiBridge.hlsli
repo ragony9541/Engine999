@@ -40,7 +40,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel,bool previous){
     uint side=uint(diOptions.z)^(previous?1:0);
     return diSurfaces[side*(uint(parameters.x)*uint(parameters.y))+uint(pixel.y)*uint(parameters.x)+uint(pixel.x)];
 }
-// Up to RT_FULL_LIGHT_LOOP analytic lights are shaded exactly by Direct() (one shadow ray each), so
+// Up to RT_FULL_LIGHT_LOOP (32) analytic lights are shaded exactly by Direct() (one shadow ray each for lights in range), so
 // ReSTIR DI resamples only the mesh lights after them. Picking one of a handful of spot lights per
 // pixel left coarse noise in lit floor pools that DLSS RR smeared into wrinkles while the camera moved.
 uint RtxdiFirstLight(){return uint(counts.x)<=RT_FULL_LIGHT_LOOP?uint(counts.x):0;}

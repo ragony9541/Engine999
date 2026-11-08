@@ -289,7 +289,11 @@ float3 DiffuseBrdf(float3 n,float3 v,float3 l,float3 color,float metallic){float
 // original behaviour). Larger scenes (up to RT_MAX_LIGHTS) take RT_LIGHT_SAMPLES
 // RIS picks per shading point from RT_LIGHT_CANDIDATES uniform candidates with an
 // unshadowed power/distance target, so the cost no longer grows with the count.
-#define RT_FULL_LIGHT_LOOP 8
+// The exact loop only traces shadow rays for lights whose range reaches the point, so its
+// cost follows the lights near each pixel. 8 was too low for real rooms: a corridor of 15
+// lamps fell back to 2 RIS picks (ReSTIR DI then reused them) and RR smeared the noise into
+// warped, blotchy lighting on a still camera. 32 keeps such scenes exact.
+#define RT_FULL_LIGHT_LOOP 32
 #define RT_LIGHT_SAMPLES 2
 #define RT_LIGHT_CANDIDATES 16
 float LightTarget(LightData l,float3 p){float3 d=l.positionRange.xyz-p;float distance2=dot(d,d),range=l.positionRange.w;if(l.colorIntensity.w<=0||distance2>=range*range)return 0;float fade=saturate(1-pow(sqrt(distance2)/range,4));return dot(l.colorIntensity.rgb,float3(.2126,.7152,.0722))*l.colorIntensity.w*fade*fade/max(distance2,.04);}

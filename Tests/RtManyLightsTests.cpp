@@ -18,7 +18,7 @@ using Microsoft::WRL::ComPtr;
 using namespace DirectX;
 static void Check(HRESULT hr){if(FAILED(hr))throw std::runtime_error("Many-light test D3D12 operation failed");}
 static void Need(bool ok,const std::string& message){if(!ok)throw std::runtime_error(message);}
-static double Energy(D3D12Device& device,D3D12CommandContext& context,D3D12RtRenderer& renderer){
+static double Energy(D3D12Device& device,D3D12CommandContext& context,D3D12RtRenderer& renderer,std::vector<float>* pixels=nullptr){
     context.WaitForGpu();auto* image=renderer.RadianceImage();auto desc=image->GetDesc();D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};UINT64 bytes=0;
     device.GetDevice()->GetCopyableFootprints(&desc,0,1,0,&layout,nullptr,nullptr,&bytes);
     D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_READBACK;D3D12_RESOURCE_DESC buffer{};buffer.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;buffer.Width=bytes;
@@ -29,9 +29,9 @@ static double Energy(D3D12Device& device,D3D12CommandContext& context,D3D12RtRen
         D3D12_TEXTURE_COPY_LOCATION dst{};dst.pResource=readback.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;dst.PlacedFootprint=layout;
         D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=image;src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
         std::swap(b.Transition.StateBefore,b.Transition.StateAfter);list->ResourceBarrier(1,&b);});
-    void* mapped=nullptr;D3D12_RANGE read{0,SIZE_T(bytes)};Check(readback->Map(0,&read,&mapped));double sum=0;
+    void* mapped=nullptr;D3D12_RANGE read{0,SIZE_T(bytes)};Check(readback->Map(0,&read,&mapped));double sum=0;if(pixels)pixels->clear();
     for(UINT y=0;y<desc.Height;++y){auto* row=reinterpret_cast<const PackedVector::HALF*>(static_cast<const unsigned char*>(mapped)+layout.Offset+y*layout.Footprint.RowPitch);
-        for(UINT x=0;x<desc.Width;++x)for(UINT c=0;c<3;++c){float f=PackedVector::XMConvertHalfToFloat(row[x*4+c]);Need(std::isfinite(f)&&f>=0,"Nonfinite/negative radiance");sum+=f;}}
+        for(UINT x=0;x<desc.Width;++x){float pixel=0;for(UINT c=0;c<3;++c){float f=PackedVector::XMConvertHalfToFloat(row[x*4+c]);Need(std::isfinite(f)&&f>=0,"Nonfinite/negative radiance");sum+=f;pixel+=f;}if(pixels)pixels->push_back(pixel);}}
     D3D12_RANGE none{0,0};readback->Unmap(0,&none);return sum/(double(desc.Width)*desc.Height*3);
 }
 int main(int argc,char** argv){try{
@@ -62,6 +62,18 @@ int main(int argc,char** argv){try{
     {context.WaitForGpu();renderer.SetAccumulationEnabled(true);renderer.Prepare(device,context,sampled);for(unsigned i=0;i<768;++i)context.RenderRt(target.Get(),renderer,sampled,vp,eye,false);
      const double accumulated=Energy(device,context,renderer),drift=std::abs(accumulated-stochastic)/stochastic;
      std::cout<<"Engine accumulation 768 frames="<<accumulated<<" relative to CPU mean="<<drift<<'\n';Need(drift<.01,"Progressive accumulation drifts from the sample mean");renderer.SetAccumulationEnabled(false);}
+    // A room of 16 lamps (within RT_FULL_LIGHT_LOOP = 32) is shaded exactly with and without ReSTIR DI, so every
+    // frame carries the same energy. Under the old cap of 8 such a scene took 2 RIS picks per pixel and the
+    // noise, smeared by RR, warped the lighting of a 15-lamp Sponza even with a still camera.
+    {Scene room;SceneObject o;o.mesh=cube;o.material.baseColor={.7f,.7f,.7f,1};o.material.roughness=.6f;room.Add(o);
+     for(unsigned i=0;i<16;++i){const float a=float(i)*.39269908f;Light l;l.position={2.2f*std::cos(a),1.2f*std::sin(2*a),-1.8f+.4f*std::sin(a)};l.range=10;l.intensity=1.5f;l.color={1,.8f,.6f};l.castsShadow=false;room.AddLight(l);}
+     for(bool reuse:{false,true}){renderer.SetReStirEnabled(device,context,reuse);context.WaitForGpu();renderer.SetAccumulationEnabled(false);renderer.Prepare(device,context,room);
+      // Per-pixel change between consecutive frames relative to the mean: only sub-pixel jitter remains when exact.
+      std::vector<float> previous,current;double energy=0,change=0;for(unsigned i=0;i<8;++i){context.RenderRt(target.Get(),renderer,room,vp,eye,false);energy=Energy(device,context,renderer,&current);
+       if(!previous.empty()){double diff=0,mean=0;for(size_t k=0;k<current.size();++k){diff+=std::abs(double(current[k])-previous[k]);mean+=current[k];}change=std::max(change,diff/std::max(mean,1e-9));}previous.swap(current);}
+      std::cout<<"16 lights "<<(reuse?"ReSTIR DI":"direct")<<" energy="<<energy<<" frame-to-frame pixel change="<<change<<'\n';
+      Need(energy>.001,"16-light room is unlit");Need(change<.05,"16 lights are not shaded exactly (per-pixel light sampling noise)");}
+     renderer.SetReStirEnabled(device,context,false);}
     // 1024 active lights spread around the object; with and without ReSTIR DI.
     Scene full;{SceneObject o;o.mesh=cube;o.material.baseColor={.7f,.7f,.7f,1};full.Add(o);for(unsigned i=0;i<1024;++i){float a=float(i)*2.39996323f,r=1.6f+float(i%7)*.15f;Light l;l.position={r*std::cos(a),-1.5f+3.f*float(i)/1024,-1.6f+r*std::sin(a)*.3f};l.range=6;l.intensity=.08f;l.color={.5f+.5f*std::sin(a),.7f,.5f+.5f*std::cos(a)};l.castsShadow=(i%3)==0;full.AddLight(l);}}
     double plain=accumulate(full,64);renderer.SetReStirEnabled(device,context,true);double reused=accumulate(full,64);renderer.SetReStirEnabled(device,context,false);
