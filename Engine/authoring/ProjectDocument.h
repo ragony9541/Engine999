@@ -19,7 +19,10 @@ public:
  void Add(unsigned primitive,const std::array<float,3>* position=nullptr);void Remove();
  // Copies the selected subtree in place (same transform) and selects the copy.
  void Duplicate();
- std::string PrefabData(std::uint64_t)const;void Instantiate(const std::string&,const std::string&,std::array<float,3> position={0,0,0});void RefreshPrefab(std::uint64_t,const std::string&);
+ // keepPlacement keeps the root's world position (copy / paste); prefabs store it at the origin.
+ std::string PrefabData(std::uint64_t,bool keepPlacement=false)const;
+ // Inserts a copied subtree (PrefabData with keepPlacement) at its original world placement and selects it.
+ void Paste(const std::string& data);void Instantiate(const std::string&,const std::string&,std::array<float,3> position={0,0,0});void RefreshPrefab(std::uint64_t,const std::string&);
  // position / rotation (stored Euler radians) replace the default placement when given.
  void AddNode(unsigned kind,const std::array<float,3>* position=nullptr,const std::array<float,3>* rotation=nullptr);void SetPrimaryCamera(std::uint64_t);
  void AddGroup(const std::vector<std::uint64_t>&);void SetParent(std::uint64_t,std::uint64_t);void Ungroup();

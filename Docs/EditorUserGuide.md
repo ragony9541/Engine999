@@ -885,7 +885,8 @@ Windows x64 대상이며 Windows 10/11 시스템 파일과 GPU 드라이버는 �
 | Ctrl+Z / Ctrl+Shift+Z | Undo / Redo. 코드 편집기에 커서가 있으면 코드, 아니면 장면 |
 | Ctrl+Space / F9 | 코드 자동 완성 / 현재 줄 중단점 켜기·끄기 |
 | F5 / Shift+F5 | Run / Stop (중단점에서 멈춘 동안 F5는 스크립트 계속) |
-| Ctrl+D | 선택 물체를 **같은 위치**에 복제(복제본이 선택됨, 기즈모로 옮기기) |
+| Ctrl+C / Ctrl+V | 선택 물체(자식 포함) 복사 / **복사한 위치에** 붙여넣기. 여러 번 붙여넣을 수 있고 붙여넣은 물체가 선택됨 |
+| Ctrl+D | 선택 물체를 같은 위치에 바로 복제(복사+붙여넣기 한 번) |
 | Delete | 선택 물체 삭제 |
 | F | 선택 물체로 카메라 이동(Focus) |
 | Alt+1 / 2 / 3 / 4 / 5 | Point light / Spot light / Camera / Decal / Audio 추가 |
