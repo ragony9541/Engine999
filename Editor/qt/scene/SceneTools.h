@@ -6,6 +6,7 @@
 #include <QIcon>
 #include <utility>
 #include <functional>
+#include <optional>
 class QWidget;class QTreeWidget;class QLineEdit;class QDoubleSpinBox;class QComboBox;class QCheckBox;class QLabel;class QPushButton;
 namespace e999 {
 class SceneTools:public QObject {
@@ -13,6 +14,8 @@ public:
  SceneTools(ProjectDocument&,QWidget* hierarchy,QWidget* inspector,QWidget* assets);
  std::function<void(const QString&)> error;std::function<void(bool)> changed;std::function<void(const std::string&)> preview;std::function<void()> focus;
  std::function<void(std::uint64_t)> cameraView;std::function<AuthoringObject()> captureView;
+ // World point a little in front of the editor view (new lights / primitives appear there); empty before the first frame.
+ std::function<std::optional<std::array<float,3>>()> spawnPoint;
  void SavePrefab();void UpdatePrefab();void ApplyPrefab();void UnlinkPrefab();
  void Node(unsigned);void CaptureCamera();
  void Group();void Ungroup();

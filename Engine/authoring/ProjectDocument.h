@@ -15,9 +15,13 @@ public:
  void Commit();void Undo();void Redo();
  AuthoringObject* Selected();
  AuthoringObject* Find(std::uint64_t id){for(auto& object:session.objects)if(object.id==id)return &object;return nullptr;}
- void Add(unsigned primitive);void Remove();void Duplicate();
+ // position (world; new nodes have no parent): where the editor wants it, e.g. in front of the view. null = default spot.
+ void Add(unsigned primitive,const std::array<float,3>* position=nullptr);void Remove();
+ // Copies the selected subtree in place (same transform) and selects the copy.
+ void Duplicate();
  std::string PrefabData(std::uint64_t)const;void Instantiate(const std::string&,const std::string&,std::array<float,3> position={0,0,0});void RefreshPrefab(std::uint64_t,const std::string&);
- void AddNode(unsigned);void SetPrimaryCamera(std::uint64_t);
+ // position / rotation (stored Euler radians) replace the default placement when given.
+ void AddNode(unsigned kind,const std::array<float,3>* position=nullptr,const std::array<float,3>* rotation=nullptr);void SetPrimaryCamera(std::uint64_t);
  void AddGroup(const std::vector<std::uint64_t>&);void SetParent(std::uint64_t,std::uint64_t);void Ungroup();
  void Empty();void AddModel(const std::string& relativePath);
  static bool AssetPath(const std::string&);

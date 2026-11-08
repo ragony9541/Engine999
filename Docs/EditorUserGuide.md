@@ -882,15 +882,24 @@ Windows x64 대상이며 Windows 10/11 시스템 파일과 GPU 드라이버는 �
 | Ctrl+Shift+S | 전체 저장 |
 | Ctrl+Alt+S | 코드 다른 이름 저장 |
 | Ctrl+W | 코드 탭 닫기 |
-| Ctrl+Z / Ctrl+Shift+Z | Undo / Redo. 코드와 장면의 입력 위치를 구분 |
+| Ctrl+Z / Ctrl+Shift+Z | Undo / Redo. 코드 편집기에 커서가 있으면 코드, 아니면 장면 |
 | Ctrl+Space / F9 | 코드 자동 완성 / 현재 줄 중단점 켜기·끄기 |
-| Ctrl+D | 선택 장면 물체 복제 |
+| F5 / Shift+F5 | Run / Stop (중단점에서 멈춘 동안 F5는 스크립트 계속) |
+| Ctrl+D | 선택 물체를 **같은 위치**에 복제(복제본이 선택됨, 기즈모로 옮기기) |
+| Delete | 선택 물체 삭제 |
+| F | 선택 물체로 카메라 이동(Focus) |
+| Alt+1 / 2 / 3 / 4 / 5 | Point light / Spot light / Camera / Decal / Audio 추가 |
+| Ctrl+G / Ctrl+Shift+G | 선택 물체 묶기 / 묶음 풀기 |
+| Ctrl+Shift+C | 지금 보는 화면을 카메라에 저장(Capture view) |
+| Home | 카메라 미리보기에서 자유 카메라로 돌아가기(Free view) |
 | Ctrl/Shift+목록 클릭 | 여러 물체 선택 |
 | Ctrl+기즈모 드래그 | 스냅 사용 |
 | ESC | 기즈모 드래그 취소 또는 게임 실행 종료 |
 | WASD / QE / Shift | 자유 카메라 이동·가속 |
 
-Delete·Focus·Move/Rotate/Scale은 문서에 없는 Unity 단축키를 추측하지 말고 실제 버튼을 사용하세요. 게임플레이 키는 프로젝트 Ruby 설정을 따릅니다.
+단축키는 Viewport를 클릭해 둔 상태에서도 동작합니다. 코드 편집기나 숫자 칸에 입력 중일 때는 그 칸이 Delete·F 같은 키를 먼저 씁니다. 실행 중에는 Shift+F5(Stop)와 디버거 키만 에디터가 가져가고 나머지 키는 게임에 갑니다. 버튼에 마우스를 올리면 단축키가 표시됩니다.
+
+조명·카메라·데칼·오디오는 **지금 보는 화면 3 m 앞**에 생깁니다. Camera는 지금 보는 위치와 방향 그대로 놓입니다. 모델과 프리팹 배치는 이전과 같습니다. 게임플레이 키는 프로젝트 Ruby 설정을 따릅니다.
 
 ## 26. 지원 범위와 참고 문서
 
