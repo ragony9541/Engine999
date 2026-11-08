@@ -1,13 +1,13 @@
 # GLB → .E999 변환 도구
 
-`E999Converter.exe`는 Blender에서 내보낸 정적 GLB 모델을 엔진용 `.E999`와 PNG 텍스처로 변환한다.
+`E999Converter.exe`는 Blender에서 내보낸 GLB 모델(정적 모델과 스켈레탈 캐릭터)을 엔진용 `.E999`와 PNG 텍스처로 변환한다. 에디터 Assets 패널의 **Import…**는 GLB를 고르면 이 변환을 자동으로 한다.
 Windows 전용 C++ 도구이며 GPU 없이 변환할 수 있다. cgltf 1.15(MIT)를 프로젝트에 포함했다.
 
 ## 사용법
 
 1. Blender에서 정적 모델을 준비한다.
 2. glTF 2.0 내보내기에서 GLB(Binary)를 선택하고 텍스처를 포함한다.
-3. 애니메이션과 메시 압축은 끈다. 기본 Metallic/Roughness 재질을 사용한다.
+3. 메시 압축(Draco)은 끈다. 정적 소품·건물은 애니메이션도 끄고, 캐릭터는 리그·웨이트·클립을 함께 내보낸다. 기본 Metallic/Roughness 재질(Principled BSDF)을 사용한다.
 4. 프로젝트를 빌드한 뒤 PowerShell에서 실행한다.
 
 ```powershell
@@ -47,7 +47,11 @@ for (const auto& object : loaded.GetObjects())
 - GLB 2.0, 단일 내장 바이너리 버퍼, 선택된 기본 씬. 기본 씬이 없으면 첫 씬을 사용한다.
 - TRIANGLES 메시, 8/16/32비트 인덱스, 인덱스 없는 메시, 인터리브 정점.
 - 위치, 노멀, UV0, 정점 색상, 접선. 노멀이 없으면 삼각형별 평면 노멀을 생성한다.
-- PBR base color, roughness, metallic, normal strength, OPAQUE/MASK, 양면 재질.
+- PBR base color, roughness, metallic, normal strength, OPAQUE/MASK/BLEND, 양면 재질.
+  BLEND는 Raster에서 정렬된 알파 블렌딩으로 그리고, 그림자와 RT에서는 0.5 기준 알파 테스트(잘라내기)로 처리한다.
+- 발광(emissiveFactor × KHR_materials_emissive_strength 0..1000, sRGB 발광 텍스처). RT에서는 광원으로도 샘플링한다.
+- AO 텍스처(occlusionTexture, R 채널), 클리어코트·시인 계수(KHR_materials_clearcoat / sheen, 텍스처는 제외).
+- 스킨·뼈 애니메이션·모프(스켈레탈 모델은 GLB 하나에 스켈레톤 하나, 정점당 뼈 4개). 정적 모델의 노드 애니메이션은 무시하고 정적 지오메트리로 가져온다.
 - 내장 PNG/JPEG. 알베도·노멀은 PNG로 변환하고, packed metallic/roughness는 G/B 채널을 각각 회색조 PNG로 분리한다.
 - 부모/자식 변환, 회전, 비균일·음수 스케일, affine 행렬의 shear.
 - glTF 오른손 좌표계에서 엔진 왼손 좌표계로 Z축을 반전하고 winding·노멀·접선도 변환한다. UV의 V축은 뒤집지 않는다.
@@ -59,17 +63,16 @@ for (const auto& object : loaded.GetObjects())
 
 ## 현재 제한
 
-다음 기능은 오류로 거부한다: 스킨·애니메이션·모프, Draco/Meshopt 압축, sparse accessor,
-외부 버퍼·외부/data URI 이미지, KTX2/WebP, UV1 텍스처, 텍스처 변환,
-CLAMP/MIRROR 샘플러, BLEND 투명도, 발광, clearcoat/transmission 등 확장 재질.
-기본값 1.5의 KHR_materials_ior만 허용하며 유리 변환은 아직 지원하지 않는다.
-사용하지 않는 씬을 포함해 파일에 스킨·애니메이션이 있으면 정적 모델로 다시 내보내야 한다.
+다음은 오류로 거부한다: Draco/Meshopt 압축 등 primitive 확장, sparse accessor, 외부 버퍼·외부/data URI 이미지,
+PNG/JPEG가 아닌 이미지(KTX2/WebP), UV1 텍스처와 텍스처 변환(KHR_texture_transform), GLB 하나에 스켈레톤 여러 개.
 
-AO 텍스처와 카메라·조명은 경고를 출력하고 생략한다. 필터 설정은 엔진의 anisotropic sampler로 대체한다.
+다음은 경고를 출력하고 무시한다: 투과(transmission)·volume·specular·iridescence·anisotropy·dispersion·unlit 확장
+(금속/거칠기 기본 재질로 가져옴, 유리 재질은 Inspector에서 지정), 1.5가 아닌 IOR, 클리어코트·시인 텍스처,
+Blender 카메라·조명(에디터에서 다시 배치), 필터 설정(엔진의 anisotropic sampler 사용).
 임의의 Blender 노드 그래프를 그대로 변환하지는 않는다. GLB에 표현된 지원 PBR 데이터만 변환한다.
 
-입력 128 MiB, 개별 이미지 8192×8192, 변환 이미지 데이터 합계 512 MiB,
-노드 10,000개와 계층 깊이 256 미만으로 제한한다. 출력 모델에는 E999 v1의 64 MiB 제한 등이 적용된다.
+입력 GLB 2047 MiB, 노드 65,536개와 계층 깊이 256 미만, primitive당 정점 4,000,000개, 출력 모델 2047 MiB와 메시 65,535개까지다.
+Bistro(약 1 GB)·Sponza(약 0.6 GB, 2K 텍스처) 규모의 레벨을 변환할 수 있다.
 
 ## 빌드 및 검증
 

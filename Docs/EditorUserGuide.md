@@ -497,7 +497,7 @@ end
 - **Viewport preview**: 편집 미리보기를 프로젝트 렌더러 / 래스터 / RT로 바꿉니다(DLSS 패널의 같은 항목과 연동, Run과 Engine.rb는 바꾸지 않음).
 - **Preset / Apply preset**: 선택한 프리셋의 값을 Engine.rb `configure_graphics`의 옵션 줄과 `graphics.use_rt` 줄에 씁니다(실행 중이면 바로 다시 읽음). 활성 `graphics.preset` 줄이 있는 예전 스크립트는 그 줄만 바꿉니다.
 - **Preview: Final quality**: 편집 미리보기를 게임과 같은 최종 품질로 그립니다.
-- Raster / Sky 항목: 반사·AO·블룸·안개·빛줄기·로컬 그림자·노출·환경광·태양광·물리 하늘·HDRI.
+- Raster / Sky 항목: 반사·AO·블룸·안개·빛줄기·로컬 그림자·노출·환경광·태양광·물리 하늘(시각·태양 방향 0..360도·구름·연무)·HDRI. 물리 하늘은 두 렌더러가 함께 씁니다.
 - Ray tracing 항목: GI·반사 횟수(1..8)·ReSTIR DI/GI·SHaRC·Ray Reconstruction·NRD·누적·고급 유리·볼륨·RT 노출(-10..10 EV)·태양/하늘 밝기(0..100). RT 미리보기나 RT Run에서 보입니다(편집 미리보기 렌더러는 DLSS 패널의 Viewport preview). **All RT / DLSS options…**는 나머지 모든 RT 옵션이 있는 DLSS 패널을 엽니다.
 - **Save raster / sky settings to Engine.rb**, **Save RT settings to Engine.rb**: 지금 값을 같은 이름의 `graphics.raster.*` / `graphics.rt.*` 줄에 고쳐 쓰고, 없는 줄은 `configure_graphics` 끝에 추가합니다. 저장하지 않은 값은 프로젝트를 다시 열면 Engine.rb 값으로 돌아갑니다.
 

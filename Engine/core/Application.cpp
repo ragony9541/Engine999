@@ -26,6 +26,7 @@
 //renderer
 #include "Engine/renderer/D3D12/D3D12Device.h"
 #include "Engine/renderer/D3D12/D3D12RtRenderer.h"
+#include "Engine/renderer/D3D12/RtSceneLimits.h"
 #include "Engine/renderer/D3D12/D3D12DisplayScaler.h"
 #include "Engine/renderer/D3D12/D3D12SwapChain.h"
 #include "Engine/renderer/D3D12/D3D12CommandContext.h"
@@ -451,12 +452,17 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             }
             display.preserveAspect=control.preserveAspect;
             bool previewReady=status.rtSupported&&galleryMode;
-            if(host.authoring){previewReady=previewReady&&!authored.GetObjects().empty()&&authored.GetObjects().size()<=256;for(auto& part:authored.GetObjects())if(part.material.windStrength!=0)previewReady=false;}
+            // The editor RT preview takes any scene Run can trace (it was capped at 256 render parts, so a single
+            // imported level such as Sponza, 405 parts, silently fell back to the basic raster preview).
+            const char* previewBlockReason=nullptr;
+            if(host.authoring){const auto& parts=authored.GetObjects();if(parts.empty())previewBlockReason="the scene has no mesh";else if(parts.size()>RT_MAX_OBJECTS)previewBlockReason="the scene has more render parts than RT supports";
+             else for(auto& part:parts)if(part.material.windStrength!=0){previewBlockReason="wind-animated objects are only ray traced in Run";break;}
+             previewReady=previewReady&&!previewBlockReason;}
             const auto sceneRevision=host.authoring?host.authoring->revision:0;
             const bool previewBlocked=previewRtFailed&&previewFailedControl==control.revision&&previewFailedScene==sceneRevision;
             // A GPU without DXR 1.1 runs the game on the raster renderer instead of failing to start.
             const bool desiredRt=control.renderer==RendererMode::RayTracing&&status.rtSupported&&!runRtFailed&&(!host.previewOnly||(previewReady&&!previewBlocked));
-            if(host.previewOnly&&control.renderer==RendererMode::RayTracing&&!previewReady)status.message="RT preview unavailable for this scene/device; basic editing preview active.";
+            if(host.previewOnly&&control.renderer==RendererMode::RayTracing&&!previewReady)status.message=std::string("RT preview unavailable (")+(previewBlockReason?previewBlockReason:status.rtSupported?"this preview scene":"no DXR 1.1 GPU")+"); basic editing preview active. Run still uses RT.";
             if(!host.previewOnly&&control.renderer==RendererMode::RayTracing&&!status.rtSupported)status.message="This GPU does not support DXR 1.1 ray tracing; running with the raster renderer.";
             if(applied!=control.revision||desiredRt!=rtMode)
             {

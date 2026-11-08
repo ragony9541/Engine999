@@ -91,7 +91,7 @@ QDockWidget* CreateGraphicsDock(QWidget* parent,ProjectDocument& project,EngineC
  form->addRow("Exposure (EV)",spin("graphicsExposure",-10,10,2,.1,controls.exposure));form->addRow("Environment light",spin("graphicsEnvironment",0,10,3,.05,controls.environment));form->addRow("Sun light",spin("graphicsSun",0,20,2,.1,controls.sun));
  auto* sky=new QLabel("<b>Sky</b> (both renderers)",host);form->addRow(sky);
  form->addRow("Physical sky",check("graphicsSky","Rayleigh / Mie sky, sun follows the time of day",controls.rtSky));
- form->addRow("Time of day (h)",spin("graphicsTimeOfDay",0,24,2,.25,controls.rtTimeOfDay));form->addRow("Clouds",spin("graphicsClouds",0,1,2,.05,controls.rtClouds));form->addRow("Haze",spin("graphicsHaze",0,10,2,.1,controls.rtSkyHaze));
+ form->addRow("Time of day (h)",spin("graphicsTimeOfDay",0,24,2,.25,controls.rtTimeOfDay));form->addRow("Sun direction (deg)",spin("graphicsSunAzimuth",0,360,1,5,controls.rtSunAzimuth));form->addRow("Clouds",spin("graphicsClouds",0,1,2,.05,controls.rtClouds));form->addRow("Haze",spin("graphicsHaze",0,10,2,.1,controls.rtSkyHaze));
  form->addRow("HDRI lighting",check("graphicsHdri","Environment panorama (raster IBL / RT sky when the physical sky is off)",controls.hdri));
  auto* map=new QComboBox(host);map->setObjectName("graphicsHdriMap");auto refresh=[map,&project,&controls]{const QSignalBlocker block(map);map->clear();map->addItem("Built-in (Studio.hdr)",QString());std::error_code ignored;
   if(std::filesystem::exists(project.root/"Assets",ignored))for(auto& entry:std::filesystem::recursive_directory_iterator(project.root/"Assets",ignored)){auto extension=entry.path().extension().wstring();for(auto& c:extension)c=towlower(c);
@@ -134,7 +134,7 @@ QDockWidget* CreateGraphicsDock(QWidget* parent,ProjectDocument& project,EngineC
   auto b=[](bool v){return QString(v?"true":"false");};auto f=[](float v){return QString::number(double(v),'g',6);};
   const QList<QPair<QString,QString>> values{{"ssr",b(controls.ssr)},{"gtao",b(controls.gtao)},{"bloom",b(controls.bloom)},{"bloom_strength",f(controls.bloomStrength)},{"fog",b(controls.fog)},{"fog_density",f(controls.fogDensity)},
    {"sun_scattering",b(controls.sunScattering)},{"local_shadows",b(controls.localShadows)},{"exposure",f(controls.exposure)},{"environment",f(controls.environment)},{"sun",f(controls.sun)},{"sky",b(controls.rtSky)},
-   {"time_of_day",f(controls.rtTimeOfDay)},{"clouds",f(controls.rtClouds)},{"sky_haze",f(controls.rtSkyHaze)},{"hdri",b(controls.hdri)},{"hdri_map","\""+QString::fromUtf8(controls.hdriMap.c_str())+"\""},
+   {"time_of_day",f(controls.rtTimeOfDay)},{"sun_azimuth",f(controls.rtSunAzimuth)},{"clouds",f(controls.rtClouds)},{"sky_haze",f(controls.rtSkyHaze)},{"hdri",b(controls.hdri)},{"hdri_map","\""+QString::fromUtf8(controls.hdriMap.c_str())+"\""},
    {"hdri_intensity",f(controls.hdriIntensity)},{"hdri_rotation",f(controls.hdriRotation)},{"baked_lighting",b(controls.bakedLighting)},{"baked_exposure",f(controls.bakedExposure)}};
   edit([values](QString source){return WriteGraphicsLines(source,"raster",values);},"Raster / sky settings saved to Engine.rb.");});
  return dock;
@@ -150,7 +150,7 @@ void UpdateGraphicsDock(QDockWidget* dock,const EngineStatus& status,const Engin
  if(auto* widget=dock->findChild<QSpinBox*>("graphicsRtBounces");widget&&!widget->hasFocus()&&widget->value()!=int(controls.rtBounces)){const QSignalBlocker block(widget);widget->setValue(int(controls.rtBounces));}
  box("graphicsLocalShadows",controls.localShadows);box("graphicsSky",controls.rtSky);box("graphicsHdri",controls.hdri);box("graphicsBakedLighting",controls.bakedLighting);
  number("graphicsBloomStrength",controls.bloomStrength);number("graphicsFogDensity",controls.fogDensity);number("graphicsExposure",controls.exposure);number("graphicsBakedExposure",controls.bakedExposure);number("graphicsEnvironment",controls.environment);number("graphicsSun",controls.sun);
- number("graphicsTimeOfDay",controls.rtTimeOfDay);number("graphicsClouds",controls.rtClouds);number("graphicsHaze",controls.rtSkyHaze);number("graphicsHdriIntensity",controls.hdriIntensity);number("graphicsHdriRotation",controls.hdriRotation);number("graphicsBakeSpacing",controls.bakeSpacing);
+ number("graphicsTimeOfDay",controls.rtTimeOfDay);number("graphicsSunAzimuth",controls.rtSunAzimuth);number("graphicsClouds",controls.rtClouds);number("graphicsHaze",controls.rtSkyHaze);number("graphicsHdriIntensity",controls.hdriIntensity);number("graphicsHdriRotation",controls.hdriRotation);number("graphicsBakeSpacing",controls.bakeSpacing);
  if(auto* map=dock->findChild<QComboBox*>("graphicsHdriMap");map&&!map->view()->isVisible()){const int index=map->findData(QString::fromUtf8(controls.hdriMap.c_str()));if(index>=0&&index!=map->currentIndex()){const QSignalBlocker block(map);map->setCurrentIndex(index);}}
  if(auto* label=dock->findChild<QLabel*>("graphicsBakeStatus"))label->setText(status.bakeProgress>=0&&status.bakeProgress<1?QString("Baking... %1%").arg(int(status.bakeProgress*100)):status.bakedLightingActive?"Baked lighting active in the raster renderer.":controls.bakedLighting?"No bake for this scene yet (raster uses environment light).":"Baked lighting off.");
  if(auto* bake=dock->findChild<QPushButton*>("graphicsBake"))bake->setEnabled(!(status.bakeProgress>=0&&status.bakeProgress<1));
