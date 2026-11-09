@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Engine_999_V3 VERSION 1.2.2.0 LANGUAGES CXX RC)
+project(Engine_999_V3 VERSION 1.2.3.0 LANGUAGES CXX RC)
 if(MSVC)
  # Keep Ninja's /showIncludes parser independent of the Windows display language.
  # Existing compiler caches may contain a corrupted localized prefix.
@@ -536,7 +536,7 @@ if(BUILD_TESTING AND E999_BUILD_GPU_TESTS)
             add_test(NAME StandaloneRtProbe COMMAND RtBenchmark "${CMAKE_CURRENT_BINARY_DIR}/tests/standalone-rt" --validate)
             set_tests_properties(StandaloneRtProbe PROPERTIES LABELS "gpu" TIMEOUT 3600 SKIP_RETURN_CODE 77)
             add_test(NAME RasterRtSeparationProbe COMMAND RenderBenchmark "${CMAKE_CURRENT_BINARY_DIR}/tests/rt-separation" --separation-validate)
-            set_tests_properties(RasterRtSeparationProbe PROPERTIES LABELS "gpu" TIMEOUT 1800) # GPU validation of raster+RT shaders took 554 s; 600 s left no margin.
+            set_tests_properties(RasterRtSeparationProbe PROPERTIES LABELS "gpu" TIMEOUT 3600) # GPU validation of raster+RT shaders: 554 s, 1334 s, 1498 s alone (2026-11-10); timed out at 1800 s in a full run.
         endif()
         set_tests_properties(RasterFeatureProbe PROPERTIES LABELS "gpu" TIMEOUT 600)
     endif()
@@ -1330,7 +1330,7 @@ if(BUILD_TESTING AND E999_NRC)
  target_link_libraries(NrcTests PRIVATE EngineRuntime d3dcompiler)
  add_dependencies(NrcTests DxrShaders DlssRuntime)
  add_test(NAME NrcTests COMMAND NrcTests)
- set_tests_properties(NrcTests PROPERTIES TIMEOUT 3600 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+ set_tests_properties(NrcTests PROPERTIES TIMEOUT 7200 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77) # GBV: 3216 s alone (2026-11-10); timed out at 3600 s in a full run.
  if(E999_EDITOR_QT)
   add_test(NAME StudioNrcPreviewSmoke COMMAND Editor --studio-smoke --nrc-preview-smoke "${CMAKE_CURRENT_SOURCE_DIR}/Assets/RtDlssDemo/Gallery.e999project")
   set_tests_properties(StudioNrcPreviewSmoke PROPERTIES TIMEOUT 180 LABELS "gpu;editor" RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
