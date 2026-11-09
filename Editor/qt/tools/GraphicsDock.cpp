@@ -66,11 +66,11 @@ QString WriteGraphicsLines(QString source,const QString& scope,const QList<QPair
 QDockWidget* CreateGraphicsDock(QWidget* parent,ProjectDocument& project,EngineControls& controls,std::function<void(const QString&)> report,std::function<void()> savePending,
  std::function<void(const std::filesystem::path&,const QByteArray&,const QByteArray&)> writeFile,std::function<void()> engineScriptChanged){
  auto* dock=new QDockWidget("Graphics",parent);dock->setObjectName("graphicsDock");auto* scroll=new QScrollArea(dock);scroll->setWidgetResizable(true);dock->setWidget(scroll);auto* host=new QWidget(scroll);scroll->setWidget(host);auto* form=new QFormLayout(host);
- auto* note=new QLabel("Changes apply to the viewport and a running game immediately. Presets and Save write Scripts/Engine.rb (a running game reloads it).",host);note->setWordWrap(true);form->addRow(note);
+ auto* note=new QLabel("Changes apply at once and are saved to Scripts/Engine.rb: a checkbox when clicked, a number when you press Enter (or leave the box). A running game reloads it.",host);note->setWordWrap(true);form->addRow(note);
  // Engine.rb edits shared by preset / save.
  auto edit=[&project,report,savePending,writeFile,engineScriptChanged](const std::function<QString(QString)>& change,const QString& done){
   try{savePending();const auto path=project.root/"Scripts/Engine.rb";QFile file(QString::fromStdWString(path.wstring()));if(!file.open(QIODevice::ReadOnly))throw std::runtime_error("Engine.rb is missing.");const auto original=file.readAll();file.close();
-   const auto text=change(QString::fromUtf8(original)).toUtf8();if(text!=original){writeFile(path,original,text);engineScriptChanged();}report(done);}
+   const auto text=change(QString::fromUtf8(original)).toUtf8();if(text!=original){writeFile(path,original,text);engineScriptChanged();report(done);}}
   catch(const std::exception& error){report(QString("Graphics: ")+error.what());}};
  auto* preset=new QComboBox(host);preset->setObjectName("graphicsPreset");preset->addItems({"Ultra (RT, real-time lighting)","High (raster, baked lighting)","Medium","Low"});
  auto* apply=new QPushButton("Apply preset",host);apply->setObjectName("graphicsApplyPreset");auto* presetRow=new QHBoxLayout;presetRow->addWidget(preset,1);presetRow->addWidget(apply);form->addRow("Preset",presetRow);
@@ -78,65 +78,66 @@ QDockWidget* CreateGraphicsDock(QWidget* parent,ProjectDocument& project,EngineC
   edit([name](QString source){return WritePreset(source,name);},"Preset :"+name+" values written to the option lines in Engine.rb.");});
  auto* full=new QCheckBox("Final quality in the editor preview (AO, SSR, bloom, fog, TAA, scattering)",host);full->setObjectName("graphicsFullPreview");full->setChecked(controls.fullPreview);form->addRow("Preview",full);
  QObject::connect(full,&QCheckBox::clicked,dock,[full,&controls]{controls.fullPreview=full->isChecked();controls.Changed();});
- auto check=[&](const char* name,const QString& label,bool& field){auto* box=new QCheckBox(label,host);box->setObjectName(name);box->setChecked(field);QObject::connect(box,&QCheckBox::clicked,dock,[box,&field,&controls]{field=box->isChecked();controls.Changed();});return box;};
- auto spin=[&](const char* name,double lo,double hi,int decimals,double step,float& field){auto* box=new QDoubleSpinBox(host);box->setObjectName(name);box->setRange(lo,hi);box->setDecimals(decimals);box->setSingleStep(step);box->setValue(field);
-  QObject::connect(box,qOverload<double>(&QDoubleSpinBox::valueChanged),dock,[&field,&controls](double value){field=float(value);controls.Changed();});return box;};
+ // Every setting is saved to its Engine.rb line as soon as it is set. scope: "raster" / "rt"; "both" for the sky and
+ // HDRI (each profile has its own line and both should keep the scene look); "active" for keys both profiles carry
+ // (bloom, fog): the profile on screen, so the value shown is the value kept. Empty key = editor-only setting.
+ auto save=[edit,&controls](const QString& scope,const QString& key,const QString& value){if(key.isEmpty())return;
+  const QStringList scopes=scope=="both"?QStringList{"raster","rt"}:scope=="active"?QStringList{controls.renderer==RendererMode::RayTracing?"rt":"raster"}:QStringList{scope};
+  edit([scopes,key,value](QString source){for(const auto& s:scopes){
+    // Leaving a box without a change must not rewrite "0.0" as "0" (and reload a running game) - skip equal values.
+    const auto line=QRegularExpression("(?m)^[ \\t]*graphics\\."+QRegularExpression::escape(s)+"\\."+QRegularExpression::escape(key)+"[ \\t]*=[ \\t]*([^#\\r\\n]*?)[ \\t]*(?:#|\\r?$)").match(source);
+    if(line.hasMatch()){bool a=false,b=false;const double now=line.captured(1).toDouble(&a),next=value.toDouble(&b);if(line.captured(1)==value||(a&&b&&std::abs(now-next)<1e-6))continue;}
+    source=WriteGraphicsLines(source,s,{{key,value}});}return source;},"Engine.rb: graphics."+scopes.join("/")+"."+key+" = "+value);};
+ auto check=[&](const char* name,const QString& label,bool& field,const QString& scope={},const QString& key={}){auto* box=new QCheckBox(label,host);box->setObjectName(name);box->setChecked(field);
+  QObject::connect(box,&QCheckBox::clicked,dock,[box,&field,&controls,save,scope,key]{field=box->isChecked();controls.Changed();save(scope,key,field?"true":"false");});return box;};
+ auto spin=[&](const char* name,double lo,double hi,int decimals,double step,float& field,const QString& scope={},const QString& key={}){auto* box=new QDoubleSpinBox(host);box->setObjectName(name);box->setRange(lo,hi);box->setDecimals(decimals);box->setSingleStep(step);box->setValue(field);
+  QObject::connect(box,qOverload<double>(&QDoubleSpinBox::valueChanged),dock,[&field,&controls](double value){field=float(value);controls.Changed();});
+  // Enter (or leaving the box) writes the line; arrow / wheel steps preview live and are saved with the next Enter.
+  QObject::connect(box,&QDoubleSpinBox::editingFinished,dock,[box,save,scope,key]{save(scope,key,QString::number(box->value(),'g',6));});return box;};
  auto* raster=new QLabel("<b>Raster</b>",host);form->addRow(raster);
- form->addRow("Reflections",check("graphicsSsr","Screen-space reflections",controls.ssr));
- form->addRow("Ambient occlusion",check("graphicsGtao","GTAO",controls.gtao));
- form->addRow("Bloom",check("graphicsBloom","Bloom",controls.bloom));form->addRow("Bloom strength",spin("graphicsBloomStrength",0,2,3,.01,controls.bloomStrength));
- form->addRow("Fog",check("graphicsFog","Distance fog",controls.fog));form->addRow("Fog density",spin("graphicsFogDensity",0,.1,5,.0001,controls.fogDensity));
- form->addRow("Light shafts",check("graphicsSunScattering","Sun scattering",controls.sunScattering));
- form->addRow("Local shadows",check("graphicsLocalShadows","Point / spot light shadows",controls.localShadows));
- form->addRow("Exposure (EV)",spin("graphicsExposure",-10,10,2,.1,controls.exposure));form->addRow("Environment light",spin("graphicsEnvironment",0,10,3,.05,controls.environment));form->addRow("Sun light",spin("graphicsSun",0,20,2,.1,controls.sun));
+ form->addRow("Reflections",check("graphicsSsr","Screen-space reflections",controls.ssr,"raster","ssr"));
+ form->addRow("Ambient occlusion",check("graphicsGtao","GTAO",controls.gtao,"raster","gtao"));
+ form->addRow("Bloom",check("graphicsBloom","Bloom",controls.bloom,"active","bloom"));form->addRow("Bloom strength",spin("graphicsBloomStrength",0,2,3,.01,controls.bloomStrength,"active","bloom_strength"));
+ form->addRow("Fog",check("graphicsFog","Distance fog",controls.fog,"active","fog"));form->addRow("Fog density",spin("graphicsFogDensity",0,.1,5,.0001,controls.fogDensity,"active","fog_density"));
+ form->addRow("Light shafts",check("graphicsSunScattering","Sun scattering",controls.sunScattering,"raster","sun_scattering"));
+ form->addRow("Local shadows",check("graphicsLocalShadows","Point / spot light shadows",controls.localShadows,"raster","local_shadows"));
+ form->addRow("Exposure (EV)",spin("graphicsExposure",-10,10,2,.1,controls.exposure,"raster","exposure"));form->addRow("Environment light",spin("graphicsEnvironment",0,10,3,.05,controls.environment,"raster","environment"));form->addRow("Sun light",spin("graphicsSun",0,20,2,.1,controls.sun,"raster","sun"));
  auto* sky=new QLabel("<b>Sky</b> (both renderers)",host);form->addRow(sky);
- form->addRow("Physical sky",check("graphicsSky","Rayleigh / Mie sky, sun follows the time of day",controls.rtSky));
- form->addRow("Time of day (h)",spin("graphicsTimeOfDay",0,24,2,.25,controls.rtTimeOfDay));form->addRow("Sun direction (deg)",spin("graphicsSunAzimuth",0,360,1,5,controls.rtSunAzimuth));form->addRow("Clouds",spin("graphicsClouds",0,1,2,.05,controls.rtClouds));form->addRow("Haze",spin("graphicsHaze",0,10,2,.1,controls.rtSkyHaze));
- form->addRow("HDRI lighting",check("graphicsHdri","Environment panorama (raster IBL / RT sky when the physical sky is off)",controls.hdri));
+ form->addRow("Physical sky",check("graphicsSky","Rayleigh / Mie sky, sun follows the time of day",controls.rtSky,"both","sky"));
+ form->addRow("Time of day (h)",spin("graphicsTimeOfDay",0,24,2,.25,controls.rtTimeOfDay,"both","time_of_day"));form->addRow("Sun direction (deg)",spin("graphicsSunAzimuth",0,360,1,5,controls.rtSunAzimuth,"both","sun_azimuth"));
+ form->addRow("Clouds",spin("graphicsClouds",0,1,2,.05,controls.rtClouds,"both","clouds"));form->addRow("Haze",spin("graphicsHaze",0,10,2,.1,controls.rtSkyHaze,"both","sky_haze"));
+ form->addRow("HDRI lighting",check("graphicsHdri","Environment panorama (raster IBL / RT sky when the physical sky is off)",controls.hdri,"raster","hdri"));
  auto* map=new QComboBox(host);map->setObjectName("graphicsHdriMap");auto refresh=[map,&project,&controls]{const QSignalBlocker block(map);map->clear();map->addItem("Built-in (Studio.hdr)",QString());std::error_code ignored;
   if(std::filesystem::exists(project.root/"Assets",ignored))for(auto& entry:std::filesystem::recursive_directory_iterator(project.root/"Assets",ignored)){auto extension=entry.path().extension().wstring();for(auto& c:extension)c=towlower(c);
    if(entry.is_regular_file()&&(extension==L".hdr"||extension==L".exr")){const auto relative=QString::fromStdWString(entry.path().lexically_relative(project.root).generic_wstring());map->addItem(relative,relative);}}
   const int index=map->findData(QString::fromUtf8(controls.hdriMap.c_str()));map->setCurrentIndex(index<0?0:index);};refresh();
  auto* rescan=new QPushButton("Rescan",host);auto* mapRow=new QHBoxLayout;mapRow->addWidget(map,1);mapRow->addWidget(rescan);form->addRow("HDRI file",mapRow);QObject::connect(rescan,&QPushButton::clicked,dock,refresh);
- QObject::connect(map,qOverload<int>(&QComboBox::activated),dock,[map,&controls](int){controls.hdriMap=map->currentData().toString().toStdString();controls.Changed();});
- form->addRow("HDRI intensity",spin("graphicsHdriIntensity",0,10,2,.05,controls.hdriIntensity));form->addRow("HDRI rotation",spin("graphicsHdriRotation",0,360,1,5,controls.hdriRotation));
+ QObject::connect(map,qOverload<int>(&QComboBox::activated),dock,[map,&controls,save](int){controls.hdriMap=map->currentData().toString().toStdString();controls.Changed();save("both","hdri_map","\""+map->currentData().toString()+"\"");});
+ form->addRow("HDRI intensity",spin("graphicsHdriIntensity",0,10,2,.05,controls.hdriIntensity,"both","hdri_intensity"));form->addRow("HDRI rotation",spin("graphicsHdriRotation",0,360,1,5,controls.hdriRotation,"both","hdri_rotation"));
  auto* baked=new QLabel("<b>Baked lighting</b> (high / medium / low presets)",host);form->addRow(baked);
- form->addRow("Use baked lighting",check("graphicsBakedLighting","Lighting/<scene>.e999light replaces environment light",controls.bakedLighting));
- form->addRow("Exposure with bake (EV)",spin("graphicsBakedExposure",-10,10,2,.1,controls.bakedExposure));
+ form->addRow("Use baked lighting",check("graphicsBakedLighting","Lighting/<scene>.e999light replaces environment light",controls.bakedLighting,"raster","baked_lighting"));
+ form->addRow("Exposure with bake (EV)",spin("graphicsBakedExposure",-10,10,2,.1,controls.bakedExposure,"raster","baked_exposure"));
  form->addRow("Probe spacing (m)",spin("graphicsBakeSpacing",.25,16,2,.25,controls.bakeSpacing));
  auto* bake=new QPushButton("Bake lighting",host);bake->setObjectName("graphicsBake");auto* bakeStatus=new QLabel("Not baked",host);bakeStatus->setObjectName("graphicsBakeStatus");bakeStatus->setWordWrap(true);
  form->addRow(bake);form->addRow(bakeStatus);QObject::connect(bake,&QPushButton::clicked,dock,[&controls]{controls.bakeLighting=true;controls.Changed();});
  // Ray tracing (Ultra): the main real-time lighting / denoising switches. The DLSS dock keeps every RT option.
  auto* rt=new QLabel("<b>Ray tracing</b> (ultra preset, RT preview / Run)",host);form->addRow(rt);
- form->addRow("Global illumination",check("graphicsRtGi","Path-traced indirect light",controls.rtGi));
+ form->addRow("Global illumination",check("graphicsRtGi","Path-traced indirect light",controls.rtGi,"rt","gi"));
  auto* bounces=new QSpinBox(host);bounces->setObjectName("graphicsRtBounces");bounces->setRange(1,8);bounces->setValue(int(controls.rtBounces));form->addRow("Bounces",bounces);
  QObject::connect(bounces,qOverload<int>(&QSpinBox::valueChanged),dock,[&controls](int value){controls.rtBounces=unsigned(value);controls.Changed();});
- form->addRow("ReSTIR DI",check("graphicsRtReStirDi","Many-light direct sampling",controls.rtReStirDi));
- form->addRow("ReSTIR GI",check("graphicsRtReStirGi","Indirect light reuse",controls.rtReStirGi));
- form->addRow("SHaRC",check("graphicsRtSharc","Radiance cache for extra bounces",controls.rtSharc));
- form->addRow("Ray Reconstruction",check("graphicsRtRr","DLSS RR denoiser (cleanest; RTX GPUs)",controls.rtRayReconstruction));
- form->addRow("NRD",check("graphicsRtNrd","NRD RELAX denoiser when RR is off",controls.rtNrd));
- form->addRow("Accumulation",check("graphicsRtAccumulation","Converge a still camera",controls.rtAccumulation));
- form->addRow("Advanced glass",check("graphicsRtGlass","Refraction / absorption",controls.rtAdvancedGlass));
- form->addRow("Volumes",check("graphicsRtVolume","Heterogeneous fog volumes",controls.rtAdvancedVolume));
- form->addRow("RT exposure (EV)",spin("graphicsRtExposure",-10,10,2,.1,controls.rtExposure));form->addRow("Sun / sky brightness",spin("graphicsRtSunIntensity",0,100,2,.1,controls.rtSunIntensity));
+ QObject::connect(bounces,&QSpinBox::editingFinished,dock,[bounces,save]{save("rt","bounces",QString::number(bounces->value()));});
+ form->addRow("ReSTIR DI",check("graphicsRtReStirDi","Many-light direct sampling",controls.rtReStirDi,"rt","restir_di"));
+ form->addRow("ReSTIR GI",check("graphicsRtReStirGi","Indirect light reuse",controls.rtReStirGi,"rt","restir_gi"));
+ form->addRow("SHaRC",check("graphicsRtSharc","Radiance cache for extra bounces",controls.rtSharc,"rt","sharc"));
+ form->addRow("Ray Reconstruction",check("graphicsRtRr","DLSS RR denoiser (cleanest; RTX GPUs)",controls.rtRayReconstruction,"rt","ray_reconstruction"));
+ form->addRow("NRD",check("graphicsRtNrd","NRD RELAX denoiser when RR is off",controls.rtNrd,"rt","nrd"));
+ form->addRow("Accumulation",check("graphicsRtAccumulation","Converge a still camera",controls.rtAccumulation,"rt","accumulation"));
+ form->addRow("Advanced glass",check("graphicsRtGlass","Refraction / absorption",controls.rtAdvancedGlass,"rt","advanced_glass"));
+ form->addRow("Volumes",check("graphicsRtVolume","Heterogeneous fog volumes",controls.rtAdvancedVolume,"rt","advanced_volume"));
+ form->addRow("Auto exposure",check("graphicsRtAutoExposure","Meter the screen and adapt (RT exposure becomes the compensation)",controls.rtAutoExposure,"rt","auto_exposure"));
+ form->addRow("RT exposure (EV)",spin("graphicsRtExposure",-10,10,2,.1,controls.rtExposure,"rt","exposure"));form->addRow("Sun / sky brightness",spin("graphicsRtSunIntensity",0,100,2,.1,controls.rtSunIntensity,"rt","sun_intensity"));
  auto* all=new QPushButton("All RT / DLSS options…",host);all->setObjectName("graphicsRtAll");form->addRow(all);
  QObject::connect(all,&QPushButton::clicked,dock,[parent]{if(auto* other=parent->findChild<QDockWidget*>("dlssDock")){other->show();other->raise();}});
- auto* saveRt=new QPushButton("Save RT settings to Engine.rb",host);saveRt->setObjectName("graphicsSaveRt");form->addRow(saveRt);
- QObject::connect(saveRt,&QPushButton::clicked,dock,[&controls,edit]{
-  auto b=[](bool v){return QString(v?"true":"false");};auto f=[](float v){return QString::number(double(v),'g',6);};
-  const QList<QPair<QString,QString>> values{{"gi",b(controls.rtGi)},{"bounces",QString::number(controls.rtBounces)},{"restir_di",b(controls.rtReStirDi)},{"restir_gi",b(controls.rtReStirGi)},{"sharc",b(controls.rtSharc)},
-   {"ray_reconstruction",b(controls.rtRayReconstruction)},{"nrd",b(controls.rtNrd)},{"accumulation",b(controls.rtAccumulation)},{"advanced_glass",b(controls.rtAdvancedGlass)},{"advanced_volume",b(controls.rtAdvancedVolume)},
-   {"exposure",f(controls.rtExposure)},{"sun_intensity",f(controls.rtSunIntensity)}};
-  edit([values](QString source){return WriteGraphicsLines(source,"rt",values);},"RT settings saved to Engine.rb.");});
- auto* save=new QPushButton("Save raster / sky settings to Engine.rb",host);save->setObjectName("graphicsSave");form->addRow(save);
- QObject::connect(save,&QPushButton::clicked,dock,[&controls,edit]{
-  auto b=[](bool v){return QString(v?"true":"false");};auto f=[](float v){return QString::number(double(v),'g',6);};
-  const QList<QPair<QString,QString>> values{{"ssr",b(controls.ssr)},{"gtao",b(controls.gtao)},{"bloom",b(controls.bloom)},{"bloom_strength",f(controls.bloomStrength)},{"fog",b(controls.fog)},{"fog_density",f(controls.fogDensity)},
-   {"sun_scattering",b(controls.sunScattering)},{"local_shadows",b(controls.localShadows)},{"exposure",f(controls.exposure)},{"environment",f(controls.environment)},{"sun",f(controls.sun)},{"sky",b(controls.rtSky)},
-   {"time_of_day",f(controls.rtTimeOfDay)},{"sun_azimuth",f(controls.rtSunAzimuth)},{"clouds",f(controls.rtClouds)},{"sky_haze",f(controls.rtSkyHaze)},{"hdri",b(controls.hdri)},{"hdri_map","\""+QString::fromUtf8(controls.hdriMap.c_str())+"\""},
-   {"hdri_intensity",f(controls.hdriIntensity)},{"hdri_rotation",f(controls.hdriRotation)},{"baked_lighting",b(controls.bakedLighting)},{"baked_exposure",f(controls.bakedExposure)}};
-  edit([values](QString source){return WriteGraphicsLines(source,"raster",values);},"Raster / sky settings saved to Engine.rb.");});
  return dock;
 }
 void UpdateGraphicsDock(QDockWidget* dock,const EngineStatus& status,const EngineControls& controls){
@@ -145,7 +146,7 @@ void UpdateGraphicsDock(QDockWidget* dock,const EngineStatus& status,const Engin
  auto number=[&](const char* name,float value){if(auto* widget=dock->findChild<QDoubleSpinBox*>(name);widget&&!widget->hasFocus()&&std::abs(widget->value()-value)>1e-6){const QSignalBlocker block(widget);widget->setValue(value);}};
  box("graphicsFullPreview",controls.fullPreview);box("graphicsSsr",controls.ssr);box("graphicsGtao",controls.gtao);box("graphicsBloom",controls.bloom);box("graphicsFog",controls.fog);box("graphicsSunScattering",controls.sunScattering);
  box("graphicsRtGi",controls.rtGi);box("graphicsRtReStirDi",controls.rtReStirDi);box("graphicsRtReStirGi",controls.rtReStirGi);box("graphicsRtSharc",controls.rtSharc);box("graphicsRtRr",controls.rtRayReconstruction);
- box("graphicsRtNrd",controls.rtNrd);box("graphicsRtAccumulation",controls.rtAccumulation);box("graphicsRtGlass",controls.rtAdvancedGlass);box("graphicsRtVolume",controls.rtAdvancedVolume);
+ box("graphicsRtNrd",controls.rtNrd);box("graphicsRtAutoExposure",controls.rtAutoExposure);box("graphicsRtAccumulation",controls.rtAccumulation);box("graphicsRtGlass",controls.rtAdvancedGlass);box("graphicsRtVolume",controls.rtAdvancedVolume);
  number("graphicsRtExposure",controls.rtExposure);number("graphicsRtSunIntensity",controls.rtSunIntensity);
  if(auto* widget=dock->findChild<QSpinBox*>("graphicsRtBounces");widget&&!widget->hasFocus()&&widget->value()!=int(controls.rtBounces)){const QSignalBlocker block(widget);widget->setValue(int(controls.rtBounces));}
  box("graphicsLocalShadows",controls.localShadows);box("graphicsSky",controls.rtSky);box("graphicsHdri",controls.hdri);box("graphicsBakedLighting",controls.bakedLighting);
