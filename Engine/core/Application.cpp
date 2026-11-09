@@ -1,4 +1,5 @@
 #include <cmath>
+#include <iostream>
 //core
 #include "Application.h"
 #include "Engine/renderer/D3D12/D3D12Dlss.h"
@@ -68,7 +69,13 @@ namespace e999
         if(host.viewportReady) host.viewportReady(window.GetNativeHandle());
         std::unique_ptr<D3D12Device> ownedDevice;// Experimental RTX Neural Shading needs its device from the preview runtime, chosen here at startup.
         const bool neuralDevice=!host.renderDevice&&!host.previewOnly&&control.renderer==RendererMode::RayTracing&&control.rtNeuralShading;
-        if(!host.renderDevice)ownedDevice=std::make_unique<D3D12Device>(control.renderer==RendererMode::RayTracing||host.previewOnly,neuralDevice);auto& device=host.renderDevice?*host.renderDevice:*ownedDevice;const auto physicsAdapter=device.GetDevice()->GetAdapterLuid();physics.SetAdapterLuid((std::uint64_t(std::uint32_t(physicsAdapter.HighPart))<<32)|physicsAdapter.LowPart); status.rtSupported=device.GetRaytracingTier()>=D3D12_RAYTRACING_TIER_1_1;
+        // E999_D3D12_DEBUG=1 (development): D3D12 debug layer with every warning / error printed to stderr as it
+        // happens, so a "GPU device removed" can be traced to the call that caused it.
+        const bool d3dDebug=!host.renderDevice&&GetEnvironmentVariableW(L"E999_D3D12_DEBUG",nullptr,0)>0;
+        if(d3dDebug){Microsoft::WRL::ComPtr<ID3D12Debug> debug;if(SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))debug->EnableDebugLayer();}
+        if(!host.renderDevice)ownedDevice=std::make_unique<D3D12Device>(control.renderer==RendererMode::RayTracing||host.previewOnly,neuralDevice);auto& device=host.renderDevice?*host.renderDevice:*ownedDevice;
+        if(d3dDebug){Microsoft::WRL::ComPtr<ID3D12InfoQueue1> queue;DWORD cookie=0;if(SUCCEEDED(device.GetDevice()->QueryInterface(IID_PPV_ARGS(&queue))))queue->RegisterMessageCallback([](D3D12_MESSAGE_CATEGORY,D3D12_MESSAGE_SEVERITY severity,D3D12_MESSAGE_ID id,LPCSTR text,void*){if(severity<=D3D12_MESSAGE_SEVERITY_WARNING)std::cerr<<"[D3D12 "<<(severity<=D3D12_MESSAGE_SEVERITY_ERROR?"error":"warning")<<" "<<int(id)<<"] "<<text<<std::endl;},D3D12_MESSAGE_CALLBACK_FLAG_NONE,nullptr,&cookie);}
+        const auto physicsAdapter=device.GetDevice()->GetAdapterLuid();physics.SetAdapterLuid((std::uint64_t(std::uint32_t(physicsAdapter.HighPart))<<32)|physicsAdapter.LowPart); status.rtSupported=device.GetRaytracingTier()>=D3D12_RAYTRACING_TIER_1_1;
 
         D3D12SwapChain swapChain(
             device,
@@ -534,7 +541,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             // HDR (C-5): scRGB swap chain + FP16 display/RT output while RT runs on an HDR monitor.
             {float peak=0;status.hdrSupported=swapChain.DisplayHdr(&peak);const bool wanted=rtMode&&rtRenderer&&control.rtHdr&&status.hdrSupported;const float paper=std::clamp(control.rtHdrPaperWhite,80.f,500.f),limit=std::clamp(std::max(control.rtHdrPeak,paper),400.f,10000.f);
              if(wanted!=swapChain.IsHdr()||wanted!=display.IsHdr()||(rtRenderer&&wanted!=rtRenderer->IsHdr())){commandContext.WaitForGpu();
-              try{swapChain.SetHdr(device,wanted);display.SetHdr(wanted,paper/80);if(rtRenderer)rtRenderer->SetHdr(wanted,paper,limit);}
+              try{Log::Info(wanted?"HDR output: switching to scRGB.":"HDR output: switching to SDR.");swapChain.SetHdr(device,wanted);display.SetHdr(wanted,paper/80);if(rtRenderer)rtRenderer->SetHdr(wanted,paper,limit);}
               catch(const std::exception& error){commandContext.WaitForGpu();swapChain.SetHdr(device,false);display.SetHdr(false,paper/80);if(rtRenderer)rtRenderer->SetHdr(false,paper,limit);status.message=std::string("HDR output unavailable: ")+error.what();}}
              if(rtRenderer)rtRenderer->SetHdr(rtRenderer->IsHdr(),paper,limit);display.SetHdr(display.IsHdr(),paper/80);gameUi.SetPaperWhiteScale(paper/80);status.hdrActive=swapChain.IsHdr();}
                 if(!rtMode){initializeRaster();

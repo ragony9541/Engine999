@@ -30,7 +30,7 @@ def configure_graphics
   graphics.raster.exposure = -0.3 # -10..10 EV.
   graphics.raster.filmic = true # Filmic 톤 매핑.
   graphics.raster.hdri = true # 환경맵 조명.
-  graphics.raster.environment = 0.25 # 환경광 강도 0..10.
+  graphics.raster.environment = 3.0 # 환경광 강도 0..10. Raster는 간접광(GI)이 없어서 물리 하늘만으로는 그늘·실내가 거의 검게 나옵니다. 3 부근이 RT 화면과 비슷하고, 미리 구운 조명(Bake lighting)을 쓰면 더 자연스럽습니다.
   graphics.raster.sun = 1.5 # 태양광 강도 0..20. 물리 하늘(sky = true)일 때 해 방향으로 그림자를 만드는 직사광. 1.5 = RT 기본 화면과 비슷한 밝기.
   graphics.raster.hdri_map = "" # 환경 파노라마. "" = 기본 Studio.hdr, 또는 프로젝트의 "Assets/....hdr" / ".exr"(2:1). hdri = true 필요.
   graphics.raster.hdri_intensity = 1.0 # 0..10. HDRI 밝기.
@@ -96,7 +96,7 @@ def configure_graphics
   graphics.rt.regir = false # 직접광용 카메라 중심 조명 그리드. restir_di=true와 함께 사용.
   # 카메라 중심 16^3 셀(4m), 셀당 조명 512개. 조명이 많은 씬에서 켜세요(4K 기준 약 0.2ms).
   graphics.rt.restir_gi = true # 거친 표면 간접광 재사용. gi=true, bounces>=2. 약 1.3ms.
-  graphics.rt.restir_pt = false # 경로 재사용/재연결. GI와 동시에 선택하면 PT가 우선.
+  graphics.rt.restir_pt = false # 경로 재사용/재연결. GI와 동시에 선택하면 PT가 우선. 실험 기능: 조명이 많은 실내(전등 22개 Sponza)에서 검은 얼룩이 남는 문제가 있습니다.
   graphics.rt.gi_pt_temporal = true # 유효한 이력의 GI/PT 시간 재사용.
   # 움직이는 PT: PSS 재생/NEE 재연결과 삼각형 끝점·후속 경로의 현재/이전 기하 이전.
   # 후속 BSDF/PDF/가시성 및 면적·PSS Jacobian을 재평가합니다. 유리/헤어 기하 후속 경로는 보수적으로 제외.
@@ -119,7 +119,7 @@ def configure_graphics
   graphics.rt.omm_level = 6 # 정수 0..8; 높을수록 미세한 판정, CPU 시간/메모리 증가.
   # OMM 배열은 재질별 최대 64 MiB; 작업 예산 초과 영역은 안전한 기존 검사로 처리합니다.
   # Mega Geometry 병용 시 alphaMasked mesh는 OMM 일반 BLAS, 다른 mesh는 CLAS 사용.
-  graphics.rt.nrc = false
+  graphics.rt.nrc = false # 실험 기능(NVIDIA NRC): 시작 직후 GPU가 멈춰(TDR) 장치가 제거되는 경우가 가끔 있습니다(1.2.0에서도 5번 중 1번 재현).
   graphics.rt.nrc_bounds = 1024.0 # 원점 중심 학습 영역 ±extent, 1..100000 월드 단위.
   graphics.rt.nrc_threshold = 0.1 # 0.001..10. 낮으면 빠른 캐시 종료/큰 근사 오차.
   graphics.rt.nrc_iterations = 4 # 매 프레임 학습 batch 1..16, 클수록 GPU 비용 증가.

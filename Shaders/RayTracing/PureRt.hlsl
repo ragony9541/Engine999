@@ -881,6 +881,7 @@ float3 BloomAt(uint level,float2 uv){
 #define EXPOSURE_RANGE_LOG 24.0
 #define EXPOSURE_LOW .45
 #define EXPOSURE_HIGH .97
+#define EXPOSURE_MAX_EV 4.0
 groupshared uint exposureBinWeight[EXPOSURE_BINS];groupshared int exposureBinLog[EXPOSURE_BINS];
 // Emissive triangle cache (see RtxdiBridge.hlsli): one thread per emissive triangle.
 [numthreads(64,1,1)]void EmissiveCacheMain(uint3 thread:SV_DispatchThreadID){/* triangle count from the frame (a root SRV has no size for GetDimensions) */if(thread.x>=uint(diOptions.w))return;
@@ -899,7 +900,9 @@ void ExposureMain(uint3 thread:SV_GroupThreadID){
         float total=0;for(uint b=0;b<EXPOSURE_BINS;++b)total+=float(exposureBinWeight[b]);
         const float low=total*EXPOSURE_LOW,high=total*EXPOSURE_HIGH;float below=0,kept=0,logSum=0;
         for(uint b=0;b<EXPOSURE_BINS;++b){const float w=float(exposureBinWeight[b]);if(w>0){const float overlap=clamp(min(below+w,high)-max(below,low),0,w);kept+=overlap;logSum+=float(exposureBinLog[b])/64*(overlap/w);}below+=w;}
-        float average=kept>0?logSum/kept:log2(.18);float target=clamp(log2(.18)-average+exposureOptions.z,-14,14);
+        // The meter may brighten a dark view by at most EXPOSURE_MAX_EV (before compensation): unbounded, a night sky or an
+        // unlit room was pushed to daylight brightness with a pure black sky. Darkening stays free for bright scenes.
+        float average=kept>0?logSum/kept:log2(.18);float target=clamp(min(log2(.18)-average,EXPOSURE_MAX_EV)+exposureOptions.z,-14,14);
         float4 state=exposureState[0];bool valid=state.w>.5&&exposureOptions.w<.5&&isfinite(state.y);
         float ev=valid?state.y+(target-state.y)*saturate(1-exp(-exposureOptions.x*exposureOptions.y)):target;
         exposureState[0]=float4(exp2(ev),ev,exp2(average),1);

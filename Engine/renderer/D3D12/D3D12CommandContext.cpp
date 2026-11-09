@@ -3,6 +3,7 @@
 
 //renderer
 #include "D3D12CommandContext.h"
+#include "Engine/core/CrashReport.h"
 #include "D3D12Dlss.h"
 #include "D3D12Pipeline.h"
 #include "D3D12RtRenderer.h"
@@ -224,7 +225,7 @@ namespace e999
 
         if (completedValue == (std::numeric_limits<UINT64>::max)())
         {
-            throw std::runtime_error("GPU device removed.");
+            throw std::runtime_error(crash::Describe("GPU device removed."));
         }
 
         if (completedValue >= targetValue)
@@ -255,7 +256,7 @@ namespace e999
         if (m_Fence->GetCompletedValue()
             == (std::numeric_limits<UINT64>::max)())
         {
-            throw std::runtime_error("GPU device removed during wait.");
+            throw std::runtime_error(crash::Describe("GPU device removed during wait."));
         }
     }
 

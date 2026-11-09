@@ -37,13 +37,16 @@ namespace e999
         if (device.Dlss()) device.Dlss()->DisableGeneration();
         for (auto& buffer : m_BackBuffers) buffer.Reset();
         m_Hdr = enabled;
-        if (FAILED(m_SwapChain->ResizeBuffers(BufferCount, 0, 0, Format(), m_SwapChainFlags)))
+        // Explicit size: the Streamline (DLSS frame generation) swap chain proxy recreates its buffers with the
+        // literal 0 x 0 instead of keeping the window size, which removed the device on the first HDR switch.
+        DXGI_SWAP_CHAIN_DESC1 current{}; m_SwapChain->GetDesc1(&current);
+        if (FAILED(m_SwapChain->ResizeBuffers(BufferCount, current.Width, current.Height, Format(), m_SwapChainFlags)))
             throw std::runtime_error("Swap chain HDR format change failed.");
         const auto space = enabled ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
         UINT support = 0;
         if (FAILED(m_SwapChain->CheckColorSpaceSupport(space, &support)) || !(support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) || FAILED(m_SwapChain->SetColorSpace1(space)))
         {
-            if (enabled) { m_Hdr = false; m_SwapChain->ResizeBuffers(BufferCount, 0, 0, Format(), m_SwapChainFlags); CreateViews(device); throw std::runtime_error("The display does not accept scRGB HDR output."); }
+            if (enabled) { m_Hdr = false; m_SwapChain->ResizeBuffers(BufferCount, current.Width, current.Height, Format(), m_SwapChainFlags); CreateViews(device); throw std::runtime_error("The display does not accept scRGB HDR output."); }
         }
         CreateViews(device);
     }
