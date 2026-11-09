@@ -1,6 +1,6 @@
 def configure_graphics
   graphics.renderer = :rt
-  graphics.resolution = [3840, 2160]
+  graphics.resolution = :window
   graphics.dlss_quality = :quality
   graphics.dlss_model = :transformer
   graphics.rt_gi = true

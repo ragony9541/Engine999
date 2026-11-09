@@ -427,6 +427,9 @@ float3 CameraFogWithTransmission(float3 color,RayDesc cameraRay,float depth,inou
     // Free-flight samples next to a local light hit the 1/d^2 singularity.
     return color*transmission+ClampExposed(scattering*(mass*fogOptions.z),1);
 }
+// Deterministic homogeneous fog over a sky (miss) pixel; heterogeneous volumes keep their own sky handling off.
+#define SKY_FOG_DISTANCE 500.0
+float3 SkyFog(float3 color,float3 direction){if(volumeOptions.x>0||fogOptions.x<=0)return color;float transmission=exp(-fogOptions.x*SKY_FOG_DISTANCE);float3 horizon=normalize(float3(direction.x,.05,direction.z));return color*transmission+Sky(horizon)*(fogOptions.z*(1-transmission));}
 float3 CameraFog(float3 color,RayDesc cameraRay,float depth,inout uint seed){float ignored;return CameraFogWithTransmission(color,cameraRay,depth,seed,ignored);}
 // NRD only filters diffuse/specular; glass, fog and volume residuals stay 1 spp.
 // Progressively average them while the view is unchanged (z resets on any
@@ -786,7 +789,7 @@ void Main(uint3 dispatch : SV_DispatchThreadID) {
     uint seed=(pixel.x+pixel.y*(uint)parameters.x+1)*747796405u+((uint)parameters.z+1)*2891336453u;
     RayDesc ray=CameraRay(pixel,seed);
     float3 primaryNormal;uint primaryId;float primaryDistance;float4 materialNormal;float3 diffuseGuide,specularGuide;float specularDistance,diffuseDistance;float3 previousPosition,diffuseRadiance,specularRadiance,giFraction;StoreEmptyDi(pixel);float3 color=TraceImage(pixel,ray,seed,primaryNormal,primaryId,primaryDistance,materialNormal,diffuseGuide,specularGuide,specularDistance,previousPosition,diffuseRadiance,specularRadiance,diffuseDistance,giFraction);
-    bool ptPrimary=ptOptions.x>.5&&primaryId!=0&&objects[primaryId-1].emissionGlass.w<.5&&CharacterType(objects[primaryId-1])==0;float3 surfaceColor=color;float surfaceTransmission=1;/* Sky pixels (no hit) skip the stochastic camera fog: one free-flight sample over an infinite ray left white grain over the whole sky that no denoiser cleans (no surface), and the physical sky already contains the atmosphere. */if(!ptPrimary&&primaryId!=0)color=CameraFogWithTransmission(color,ray,primaryDistance,seed,surfaceTransmission);
+    bool ptPrimary=ptOptions.x>.5&&primaryId!=0&&objects[primaryId-1].emissionGlass.w<.5&&CharacterType(objects[primaryId-1])==0;float3 surfaceColor=color;float surfaceTransmission=1;/* Sky pixels (no hit) get deterministic fog: one free-flight sample over an infinite ray left white grain over the whole sky that no denoiser cleans (no surface). The sky is fogged over SKY_FOG_DISTANCE toward the albedo-scaled horizon sky colour. */if(!ptPrimary&&primaryId!=0)color=CameraFogWithTransmission(color,ray,primaryDistance,seed,surfaceTransmission);else if(!ptPrimary)color=SkyFog(color,ray.Direction);
 #if E999_NRC_SHADER
     nrcFactors[pixel]=float4(saturate(giFraction),surfaceTransmission);
 #endif
