@@ -91,6 +91,10 @@ namespace e999::crash
             settings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
             settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
         }
+        // Breadcrumb contexts keep SetMarker names (GPU pass names) in the report.
+        Microsoft::WRL::ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> contexts;
+        if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&contexts))))
+            contexts->SetBreadcrumbContextEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
     }
 
     void RegisterDevice(ID3D12Device* device) { g_Device = device; }
@@ -110,17 +114,39 @@ namespace e999::crash
             out << "DRED unavailable (disabled with E999_DRED=0 or unsupported runtime).\n";
             return path;
         }
+        Microsoft::WRL::ComPtr<ID3D12DeviceRemovedExtendedData1> dred1;
+        D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 breadcrumbs1{};
+        const bool withContexts = SUCCEEDED(dred.As(&dred1)) && SUCCEEDED(dred1->GetAutoBreadcrumbsOutput1(&breadcrumbs1));
         D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT breadcrumbs{};
-        if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput(&breadcrumbs)))
+        if (withContexts || SUCCEEDED(dred->GetAutoBreadcrumbsOutput(&breadcrumbs)))
         {
-            for (auto* node = breadcrumbs.pHeadAutoBreadcrumbNode; node; node = node->pNext)
+            // DRED 1.2 output (contexts name the SetMarker breadcrumbs); the plain output is the fallback.
+            for (auto* node1 = withContexts ? breadcrumbs1.pHeadAutoBreadcrumbNode : nullptr; node1; node1 = node1->pNext)
+            {
+                const UINT count = node1->BreadcrumbCount, completed = node1->pLastBreadcrumbValue ? *node1->pLastBreadcrumbValue : 0;
+                if (completed >= count) continue;
+                out << "\nIncomplete command list: " << (node1->pCommandListDebugNameA ? node1->pCommandListDebugNameA : "(unnamed)")
+                    << " on queue " << (node1->pCommandQueueDebugNameA ? node1->pCommandQueueDebugNameA : "(unnamed)")
+                    << " completed " << completed << "/" << count << "\n";
+                for (UINT i = 0; i < count; ++i)
+                {
+                    const char* name = BreadcrumbName(node1->pCommandHistory[i]);
+                    out << (i == completed ? "  >> " : "     ") << i << ": ";
+                    if (name) out << name; else out << "op " << int(node1->pCommandHistory[i]);
+                    for (UINT c = 0; c < node1->BreadcrumbContextsCount; ++c)
+                        if (node1->pBreadcrumbContexts[c].BreadcrumbIndex == i && node1->pBreadcrumbContexts[c].pContextString)
+                            out << "  [" << std::filesystem::path(node1->pBreadcrumbContexts[c].pContextString).string() << "]";
+                    out << "\n";
+                }
+            }
+            for (auto* node = withContexts ? nullptr : breadcrumbs.pHeadAutoBreadcrumbNode; node; node = node->pNext)
             {
                 const UINT count = node->BreadcrumbCount, completed = node->pLastBreadcrumbValue ? *node->pLastBreadcrumbValue : 0;
                 if (completed >= count) continue; // this list finished on the GPU
                 out << "\nIncomplete command list: " << (node->pCommandListDebugNameA ? node->pCommandListDebugNameA : "(unnamed)")
                     << " on queue " << (node->pCommandQueueDebugNameA ? node->pCommandQueueDebugNameA : "(unnamed)")
                     << " completed " << completed << "/" << count << "\n";
-                for (UINT i = completed > 8 ? completed - 8 : 0; i < count && i < completed + 8; ++i)
+                for (UINT i = 0; i < count; ++i) // whole list: op positions identify the pass (count dispatches in record order)
                 {
                     const char* name = BreadcrumbName(node->pCommandHistory[i]);
                     out << (i == completed ? "  >> " : "     ") << i << ": ";

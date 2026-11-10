@@ -13,6 +13,9 @@ public:
  // Also uploads streamed textures that finished decoding (TextureStreamer) within the
  // per-call budget; returns true when the scene changed, including texture arrivals.
  bool Update(const D3D12Device&,D3D12CommandContext&,const AuthoringSession&,std::shared_ptr<const Mesh> cube,std::shared_ptr<const Mesh> sphere);
+ // True when the last Update rebuilt the scene or textures arrived (renderers must re-register meshes and
+ // textures); false when it only moved nodes or changed material values and lights, which RT refits per frame.
+ bool LastUpdateRebuilt()const{return m_LastRebuilt;}
  // Streaming is on by default: materials render untextured until their texture arrives.
  // Alpha-tested albedo is always loaded synchronously (OMM baking reads it).
  void SetTextureStreaming(bool enabled){m_Streaming=enabled;}
@@ -50,7 +53,7 @@ private:
  std::shared_ptr<TextureStreamer> m_Streamer;bool m_Streaming=true;double m_StreamBudget=4;
  // Particle clouds published by physics become RT objects; a changed set rebuilds the scene.
  std::map<unsigned,std::shared_ptr<const Mesh>> m_ParticleMeshes;std::string m_ParticleSignature;
- std::uint64_t m_Structure=0,m_Revision=0,m_Assets=0;
+ std::uint64_t m_Structure=0,m_Revision=0,m_Assets=0;bool m_LastRebuilt=false;
  std::filesystem::path m_Root;
 };
 }

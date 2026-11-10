@@ -54,7 +54,7 @@ void AuthoredScene::Decals(Scene& scene,const AuthoringSession& document,const D
  scene.SetProjectedDecals(std::move(decals));
 }
 bool AuthoredScene::Update(const D3D12Device& device,D3D12CommandContext& context,const AuthoringSession& document,std::shared_ptr<const Mesh> cube,std::shared_ptr<const Mesh> sphere){
- const bool arrived=m_Streamer&&m_Streamer->Pump(device,context,m_StreamBudget)&&ApplyStreamed();
+ const bool arrived=m_Streamer&&m_Streamer->Pump(device,context,m_StreamBudget)&&ApplyStreamed();m_LastRebuilt=arrived;
  ApplyModelReads(device,context,false);
  {std::string signature;for(auto& pair:document.particles)signature+=pair.first+'\t'+std::to_string(pair.second->settings.capacity)+'\t'+std::to_string(reinterpret_cast<std::uintptr_t>(pair.second.get()))+'\n';if(signature!=m_ParticleSignature){m_ParticleSignature=signature;m_Structure=0;}}
  if(m_Revision==document.revision&&m_Structure==document.structure&&m_Root==document.assetRoot)return arrived;
@@ -84,7 +84,7 @@ bool AuthoredScene::Update(const D3D12Device& device,D3D12CommandContext& contex
   SceneObject object;object.mesh=mesh;object.particles=cloud;object.receivesDecals=false;object.material.name="particles:"+pair.first;object.material.baseColor={s.color[0],s.color[1],s.color[2],1};object.material.roughness=s.roughness;object.material.metallic=s.metallic;
   object.material.emissiveColor={s.color[0]*s.emissive,s.color[1]*s.emissive,s.color[2]*s.emissive};object.material.doubleSided=true;next.Add(std::move(object));}
  Lights(next,document);Decals(next,document,device,context);
- m_Scene=std::move(next);m_Bindings=std::move(bindings);m_Structure=document.structure;m_Revision=document.revision;m_Nodes=document.objects;m_AsyncModels=m_Streaming;return true;
+ m_Scene=std::move(next);m_Bindings=std::move(bindings);m_Structure=document.structure;m_Revision=document.revision;m_Nodes=document.objects;m_AsyncModels=m_Streaming;m_LastRebuilt=true;return true;
 }
 bool AuthoredScene::ApplyModelReads(const D3D12Device& device,D3D12CommandContext& context,bool wait){
  bool built=false;

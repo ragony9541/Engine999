@@ -119,7 +119,7 @@ def configure_graphics
   graphics.rt.omm_level = 6 # 정수 0..8; 높을수록 미세한 판정, CPU 시간/메모리 증가.
   # OMM 배열은 재질별 최대 64 MiB; 작업 예산 초과 영역은 안전한 기존 검사로 처리합니다.
   # Mega Geometry 병용 시 alphaMasked mesh는 OMM 일반 BLAS, 다른 mesh는 CLAS 사용.
-  graphics.rt.nrc = false # 실험 기능(NVIDIA NRC): 시작 직후 GPU가 멈춰(TDR) 장치가 제거되는 경우가 가끔 있습니다(1.2.0에서도 5번 중 1번 재현).
+  graphics.rt.nrc = false # 실험 기능(NVIDIA NRC 신경망 간접광 캐시). gi=true, bounces>=2, sharc/restir_gi/restir_pt=false 필요.
   graphics.rt.nrc_bounds = 1024.0 # 원점 중심 학습 영역 ±extent, 1..100000 월드 단위.
   graphics.rt.nrc_threshold = 0.1 # 0.001..10. 낮으면 빠른 캐시 종료/큰 근사 오차.
   graphics.rt.nrc_iterations = 4 # 매 프레임 학습 batch 1..16, 클수록 GPU 비용 증가.

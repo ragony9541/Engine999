@@ -227,7 +227,7 @@ private:
     double m_GpuMilliseconds=0;std::array<double,RtTimingMarks-1> m_PassMilliseconds{};
     DirectX::XMFLOAT4X4 m_LastVp{};
     std::vector<DirectX::XMFLOAT4> m_LastLights; // four float4 per light, as uploaded
-    bool m_HasHistory=false;
+    bool m_HasHistory=false;std::uint64_t m_PrepareSignature=0;
     bool m_Accumulate=true;
     bool m_AutoExposure=false,m_ExposureReset=true,m_ColorGrading=false;float m_AutoExposureSpeed=1.5f,m_Saturation=1,m_Contrast=1,m_Temperature=0;UINT64 m_ExposureDispatches=0;
     std::chrono::steady_clock::time_point m_LastExposureTime{};Microsoft::WRL::ComPtr<ID3D12Resource> m_ExposureBuffer;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_ExposurePso;

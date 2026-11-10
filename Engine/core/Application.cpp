@@ -447,8 +447,8 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             }
 
             if(host.authoring&&!host.previewOnly){physics.Step(*host.authoring,control.paused?(control.step?1.0/60:0):std::clamp(Time::DeltaTime(),0.0,.1));}status.physicsGpu=physics.UsesGpu();status.physicsActors=physics.ActorCount();
-            bool authoredDirty=false;
-            if(host.authoring&&failedAuthoredRevision!=host.authoring->revision){try{authoredDirty=authoredBuilder.Update(device,commandContext,*host.authoring,cubeMesh,sphereMesh);if(authoredStructure!=host.authoring->structure){/* Play starts textured: wait for the first scene's streamed textures. Editing keeps streaming. */if(!host.previewOnly&&authoredStructure==0)authoredDirty|=authoredBuilder.FlushTextures(device,commandContext);if(pipeline)pipeline->ResetTaaHistory();authoredStructure=host.authoring->structure;}}catch(const std::exception& error){if(!host.previewOnly)throw;failedAuthoredRevision=host.authoring->revision;status.message=std::string("Asset error: ")+error.what();}}
+            bool authoredDirty=false,authoredRebuilt=false; // rebuilt: meshes/textures changed (RT Prepare); dirty also covers moves
+            if(host.authoring&&failedAuthoredRevision!=host.authoring->revision){try{authoredDirty=authoredBuilder.Update(device,commandContext,*host.authoring,cubeMesh,sphereMesh);authoredRebuilt=authoredDirty&&authoredBuilder.LastUpdateRebuilt();if(authoredStructure!=host.authoring->structure){/* Play starts textured: wait for the first scene's streamed textures. Editing keeps streaming. */if(!host.previewOnly&&authoredStructure==0&&authoredBuilder.FlushTextures(device,commandContext))authoredDirty=authoredRebuilt=true;if(pipeline)pipeline->ResetTaaHistory();authoredStructure=host.authoring->structure;}}catch(const std::exception& error){if(!host.previewOnly)throw;failedAuthoredRevision=host.authoring->revision;status.message=std::string("Asset error: ")+error.what();}}
             if(control.focusSelection&&host.authoring){DirectX::XMFLOAT3 center;float radius=0;if(authoredBuilder.Bounds(host.authoring->selected,center,radius)){const auto forward=camera.GetForward();float distance=radius*3.f+1;camera.LookAt({center.x-forward.x*distance,center.y-forward.y*distance,center.z-forward.z*distance},center);if(pipeline)pipeline->ResetTaaHistory();}control.focusSelection=false;}
             if(host.authoring&&!host.previewOnly&&rtMode&&authored.GetObjects().empty())throw std::runtime_error("Standalone RT scene has no traceable geometry. Stop Run and add a mesh.");
             const auto requested=requestedSize(width,height);const UINT requestedWidth=requested.first,requestedHeight=requested.second;
@@ -662,7 +662,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             if(rtMode&&device.Dlss()&&!dlssFrameBegun)device.Dlss()->Begin(unsigned(status.frames));
             if(rtMode)
             {
-                if(rtRenderer->Source()!=&activeScene || authoredDirty || rtRenderer->NeedsPrepare(activeScene)) rtRenderer->Prepare(device,commandContext,activeScene);
+                /* Moved nodes, material values and lights are refit/uploaded by Record every frame. A full Prepare waits for the GPU and drops RT history (ReSTIR reuse, accumulation, NRC training), so it runs only for new meshes or textures. */if(rtRenderer->Source()!=&activeScene || authoredRebuilt || rtRenderer->NeedsPrepare(activeScene)) rtRenderer->Prepare(device,commandContext,activeScene);
                 commandContext.RenderRt(display.Source(),*rtRenderer,activeScene,viewProjection,camera.GetPosition(),true,&display,swapChain.GetCurrentBackBuffer());
             }
             else commandContext.RenderScene(

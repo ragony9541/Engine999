@@ -26,6 +26,20 @@
 #include <exception>
 
 namespace e999 {
+namespace { // GPU marker: names the following breadcrumbs in DRED device-removed reports (Engine/core/CrashReport.cpp).
+ void GpuMarker(ID3D12GraphicsCommandList* list,const wchar_t* name){list->SetMarker(0,name,UINT((wcslen(name)+1)*sizeof(wchar_t)));}
+ // What Prepare bakes besides geometry: texture table slots, the emissive light list and the clear coat / sheen
+ // shader variant. Record refreshes transforms, material values and lights every frame, so only a change here
+ // (or new geometry, CanUpdate) needs a Prepare, which waits for the GPU and drops RT history.
+ std::uint64_t PrepareSignature(const e999::Scene& scene){
+  std::uint64_t h=1469598103934665603ull;auto mix=[&](std::uint64_t v){h=(h^v)*1099511628211ull;};auto ptr=[&](const auto& t){mix(std::uint64_t(reinterpret_cast<std::uintptr_t>(t.get())));};
+  mix(scene.GetObjects().size());
+  for(const auto& object:scene.GetObjects()){const auto& m=object.material;const auto e=m.emissiveColor;
+   mix((!m.glass&&m.windStrength==0&&!object.particles&&(e.x>0||e.y>0||e.z>0))|(m.terrain?2u:0u)|(m.heightScale>0?4u:0u)|((m.clearcoat>0||m.sheenColor.x>0||m.sheenColor.y>0||m.sheenColor.z>0)?8u:0u));
+   ptr(m.albedoTexture);ptr(m.normalTexture);ptr(m.roughnessTexture);ptr(m.metallicTexture);ptr(m.emissiveTexture);ptr(m.occlusionTexture);ptr(m.heightTexture);ptr(m.terrainSplat);
+   for(const auto& t:m.terrainAlbedo)ptr(t);for(const auto& t:m.terrainNormal)ptr(t);}
+  return h;}
+}
 using Microsoft::WRL::ComPtr;
 using namespace DirectX;
 namespace {
@@ -310,7 +324,7 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
     // Clear coat / sheen materials select the PureRtLobes variant (created on first use).
     m_SceneLobes=false;for(auto& object:scene.GetObjects())m_SceneLobes|=object.material.clearcoat>0||object.material.sheenColor.x>0||object.material.sheenColor.y>0||object.material.sheenColor.z>0;
     if(m_SceneLobes&&!m_LobesState){OmmPipelineScope pipelineScope(m_Device.Get(),m_Omm,D3D12Lss::Supported(m_Device.Get()));wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);ComPtr<ID3DBlob> blob;Check(D3DReadFileToBlob((std::filesystem::path(executable).parent_path()/L"Shaders/PureRtLobes.cso").c_str(),&blob),"Clear coat / sheen RT shader missing");D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};pso.pRootSignature=m_Root.Get();pso.CS={blob->GetBufferPointer(),blob->GetBufferSize()};Check(m_Device->CreateComputePipelineState(&pso,IID_PPV_ARGS(&m_LobesState)),"Clear coat / sheen RT PSO failed");}
-    m_Source=&scene; m_HasHistory=false; m_Samples=0;
+    m_Source=&scene; m_HasHistory=false; m_Samples=0; m_PrepareSignature=PrepareSignature(scene);
 }
 void D3D12RtRenderer::SetDlssOptions(const D3D12Device& device,D3D12CommandContext& context,unsigned quality,unsigned model,unsigned multiplier,bool reconstruction){
  if(m_NativeHair&&m_HairReconstruction&&(quality||multiplier>1))throw std::invalid_argument("Hair reconstruction requires DLSS and frame generation disabled.");if(quality>5||model>1||multiplier<1||multiplier>4)throw std::invalid_argument("Invalid DLSS settings.");if(quality==m_Quality&&model==m_Model&&multiplier==m_Multiplier&&reconstruction==m_Reconstruction)return;
@@ -398,6 +412,7 @@ void D3D12RtRenderer::SetColorGrading(bool enabled,float saturation,float contra
     m_ColorGrading=enabled;m_Saturation=saturation;m_Contrast=contrast;m_Temperature=temperature;}
 bool D3D12RtRenderer::NeedsPrepare(const Scene& scene)const{
     if(!m_Acceleration.CanUpdate(scene,true,m_MegaGeometry,m_Omm,m_OmmLevel,m_NativeHair))return true;
+    if(PrepareSignature(scene)!=m_PrepareSignature)return true;
     for(auto& decal:scene.GetProjectedDecals())for(auto* map:{&decal.albedoTexture,&decal.normalTexture})if(*map&&!m_DecalSlots.count(map->get()))return true;
     return false;}
 void D3D12RtRenderer::SetHdr(bool enabled,float paperWhite,float peak){
@@ -548,12 +563,12 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     D3D12_RESOURCE_BARRIER ntcReset{};ntcReset.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;ntcReset.Transition={m_NtcStats.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_DEST};list->ResourceBarrier(1,&ntcReset);list->CopyBufferRegion(m_NtcStats.Get(),0,m_NtcStatsZero.Get(),0,16);std::swap(ntcReset.Transition.StateBefore,ntcReset.Transition.StateAfter);list->ResourceBarrier(1,&ntcReset);
     mark(1);bindTracing(m_Root.Get());
     // World-space emissive triangles for this frame (light candidates read them, see RtxdiBridge.hlsli).
-    if(m_EmissiveTriangleCount){list->SetPipelineState(m_EmissiveCacheState.Get());list->Dispatch((m_EmissiveTriangleCount+63)/64,1,1);D3D12_RESOURCE_BARRIER cacheReady{};cacheReady.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;cacheReady.UAV.pResource=m_EmissiveCache.Get();list->ResourceBarrier(1,&cacheReady);}
+    if(m_EmissiveTriangleCount){GpuMarker(list,L"RT emissive cache");list->SetPipelineState(m_EmissiveCacheState.Get());list->Dispatch((m_EmissiveTriangleCount+63)/64,1,1);D3D12_RESOURCE_BARRIER cacheReady{};cacheReady.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;cacheReady.UAV.pResource=m_EmissiveCache.Get();list->ResourceBarrier(1,&cacheReady);}
     list->SetPipelineState(m_State.Get());
     if(neural){
         m_Nrc->Bind(list,slot);FrameGpu update=frame;update.diOptions.x=update.giOptions.x=update.ptOptions.x=0;update.nrdOptions.x=0;update.pathOptions.z=update.pathOptions.w=0;update.pathOptions.y=8;
         void* upload=nullptr;Check(m_NrcFrames[slot]->Map(0,&none,&upload),"NRC update frame map failed");std::memcpy(upload,&update,sizeof(update));m_NrcFrames[slot]->Unmap(0,nullptr);
-        list->SetComputeRootConstantBufferView(4,m_NrcFrames[slot]->GetGPUVirtualAddress());list->SetPipelineState(m_NrcStates[0].Get());list->Dispatch((m_Nrc->TrainingWidth()+7)/8,(m_Nrc->TrainingHeight()+7)/8,1);list->ResourceBarrier(1,&barrier);
+        list->SetComputeRootConstantBufferView(4,m_NrcFrames[slot]->GetGPUVirtualAddress());GpuMarker(list,L"RT NRC update paths");list->SetPipelineState(m_NrcStates[0].Get());list->Dispatch((m_Nrc->TrainingWidth()+7)/8,(m_Nrc->TrainingHeight()+7)/8,1);list->ResourceBarrier(1,&barrier);
         list->SetComputeRootConstantBufferView(4,m_Frames[slot]->GetGPUVirtualAddress());
     }
     if(sharc){
@@ -575,13 +590,13 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     }
     mark(2);const bool ntcPath=m_NtcEnabled&&m_NtcState&&!neural&&!sharc&&!m_Ser;const bool lobesPath=!ntcPath&&m_SceneLobes&&m_LobesState&&!neural&&!sharc&&!m_Ser;const bool neuralBrdf=m_NeuralState&&!neural&&!sharc&&!m_Ser;ID3D12PipelineState* basePath=neuralBrdf?m_NeuralState.Get():ntcPath?m_NtcState.Get():lobesPath?m_LobesState.Get():m_State.Get();if(neuralBrdf)++m_NeuralDispatches;
     list->SetPipelineState(neural?m_NrcStates[1].Get():sharc?m_SharcStates[3].Get():basePath);
-    if(m_ReGir){list->SetPipelineState(m_ReGirState.Get());list->Dispatch((RT_REGIR_SLOTS+63)/64,1,1);D3D12_RESOURCE_BARRIER sync{};sync.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;list->ResourceBarrier(1,&sync);++m_ReGirDispatches;}
-    if(m_Ser){bindTracing(m_Ser->Root());auto extension=m_Heap->GetGPUDescriptorHandleForHeapStart();extension.ptr+=(RT_SRV_COUNT+RT_UAV_COUNT)*UINT64(m_Stride);m_Ser->Record(list,neural?1:sharc?2:0,extension,m_InputWidth,m_InputHeight);bindTracing(m_Root.Get());}
+    if(m_ReGir){GpuMarker(list,L"RT ReGIR");list->SetPipelineState(m_ReGirState.Get());list->Dispatch((RT_REGIR_SLOTS+63)/64,1,1);D3D12_RESOURCE_BARRIER sync{};sync.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;list->ResourceBarrier(1,&sync);++m_ReGirDispatches;}
+    GpuMarker(list,neural?L"RT path trace (NRC query)":sharc?L"RT path trace (SHaRC)":L"RT path trace");if(m_Ser){bindTracing(m_Ser->Root());auto extension=m_Heap->GetGPUDescriptorHandleForHeapStart();extension.ptr+=(RT_SRV_COUNT+RT_UAV_COUNT)*UINT64(m_Stride);m_Ser->Record(list,neural?1:sharc?2:0,extension,m_InputWidth,m_InputHeight);bindTracing(m_Root.Get());}
     else{list->SetPipelineState(neural?m_NrcStates[1].Get():sharc?m_SharcStates[3].Get():basePath);list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);}++m_DispatchCount;if(ntcPath&&m_NtcTextures)++m_NtcFrames;
     if(neural){
-        list->ResourceBarrier(1,&barrier);m_Nrc->QueryAndTrain(list);list->ResourceBarrier(1,&barrier);
+        list->ResourceBarrier(1,&barrier);GpuMarker(list,L"NRC SDK query and train");m_Nrc->QueryAndTrain(list);list->ResourceBarrier(1,&barrier);
         bindTracing(m_Root.Get());
-        list->SetPipelineState(m_NrcStates[2].Get());list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);list->ResourceBarrier(1,&barrier);
+        GpuMarker(list,L"RT NRC composite");list->SetPipelineState(m_NrcStates[2].Get());list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);list->ResourceBarrier(1,&barrier);
     }
     mark(3);if(frame.giOptions.x>.5&&frame.giOptions.z>.5){list->ResourceBarrier(1,&barrier);list->SetPipelineState(m_GiSpatialState.Get());list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);++m_GiSpatialDispatches;}
     mark(4);if(m_ReStirPt){for(const auto& state:m_PtStates){D3D12_RESOURCE_BARRIER sync{};sync.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;list->ResourceBarrier(1,&sync);list->SetPipelineState(state.Get());list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);++m_PtDispatches;}}
