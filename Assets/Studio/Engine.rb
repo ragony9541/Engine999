@@ -96,7 +96,7 @@ def configure_graphics
   graphics.rt.regir = false # 직접광용 카메라 중심 조명 그리드. restir_di=true와 함께 사용.
   # 카메라 중심 16^3 셀(4m), 셀당 조명 512개. 조명이 많은 씬에서 켜세요(4K 기준 약 0.2ms).
   graphics.rt.restir_gi = true # 거친 표면 간접광 재사용. gi=true, bounces>=2. 약 1.3ms.
-  graphics.rt.restir_pt = false # 경로 재사용/재연결. GI와 동시에 선택하면 PT가 우선. 실험 기능: 조명이 많은 실내(전등 22개 Sponza)에서 검은 얼룩이 남는 문제가 있습니다.
+  graphics.rt.restir_pt = false # 경로 재사용/재연결. GI와 동시에 선택하면 PT가 우선. 태양·전등·발광 메시의 간접광을 모두 샘플링. bounces를 ReSTIR GI와 같은 깊이로 씀. 정지 화면 기준 GI와 같은 밝기, 움직일 때 노이즈는 GI보다 많을 수 있음.
   graphics.rt.gi_pt_temporal = true # 유효한 이력의 GI/PT 시간 재사용.
   # 움직이는 PT: PSS 재생/NEE 재연결과 삼각형 끝점·후속 경로의 현재/이전 기하 이전.
   # 후속 BSDF/PDF/가시성 및 면적·PSS Jacobian을 재평가합니다. 유리/헤어 기하 후속 경로는 보수적으로 제외.

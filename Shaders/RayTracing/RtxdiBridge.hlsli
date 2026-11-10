@@ -45,10 +45,25 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel,bool previous){
 // pixel left coarse noise in lit floor pools that DLSS RR smeared into wrinkles while the camera moved.
 uint RtxdiFirstLight(){return uint(counts.x)<=RT_FULL_LIGHT_LOOP?uint(counts.x):0;}
 bool RtxdiExactAnalyticLights(){return RtxdiFirstLight()>0;}
-int RAB_TranslateLightIndex(uint index,bool currentToPrevious){return index<uint(counts.x+diOptions.w)?int(index):-1;}
+// ReSTIR PT samples the sun as one virtual light after the analytic and mesh lights (PT next-event estimation and
+// its reuse only; DI/ReGIR never select it). Without it bounce light from the sun reached secondary vertices only
+// when a BSDF ray happened to hit the 0.5 degree sun disk, so sun-lit scenes lost their indirect light under PT.
+uint PtSunLightIndex(){return uint(counts.x+diOptions.w);}
+bool PtSunLight(uint index){return sunIrradiance.w>.5&&index==PtSunLightIndex();}
+// ReSTIR PT light choice: half of the light samples go to the analytic lights and half to the emissive triangles,
+// uniform within each set. One uniform choice over both made 22 lamps next to thousands of emissive triangles
+// (lantern meshes) almost never sampled: lamp bounce light was missing and the rare hits were orange fireflies.
+float PtAnalyticChoice(){return counts.x<.5?0:(diOptions.w<.5?1:.5);}
+float PtLightSelectionPdf(uint index){float a=PtAnalyticChoice();return index<uint(counts.x)?a/max(counts.x,1):(1-a)/max(diOptions.w,1);}
+uint PtChooseLight(float u){float a=PtAnalyticChoice();if(u<a)return min(uint(u/a*counts.x),uint(counts.x)-1);return uint(counts.x)+min(uint((u-a)/(1-a)*diOptions.w),uint(diOptions.w)-1);}
+int RAB_TranslateLightIndex(uint index,bool currentToPrevious){return index<uint(counts.x+diOptions.w)||PtSunLight(index)?int(index):-1;}
 RAB_LightInfo RAB_LoadLightInfo(uint index,bool previous){RAB_LightInfo light;light.index=index;light.previous=previous;return light;}
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light,RAB_Surface surface,float2 uv){
-    RAB_LightSample sample=RAB_EmptyLightSample();sample.receiverOrigin=OffsetRayOrigin(surface.position,dot(surface.geometry.xyz,surface.geometry.xyz)>0?surface.geometry.xyz:surface.normal);float3 incident=0;bool meshLight=light.index>=uint(counts.x);sample.shadow=meshLight;
+    RAB_LightSample sample=RAB_EmptyLightSample();sample.receiverOrigin=OffsetRayOrigin(surface.position,dot(surface.geometry.xyz,surface.geometry.xyz)>0?surface.geometry.xyz:surface.normal);float3 incident=0;bool sun=PtSunLight(light.index),meshLight=!sun&&light.index>=uint(counts.x);sample.shadow=meshLight||sun;
+    if(sun){
+        const float c=1-uv.x*(1-sunDirection.w),s=sqrt(max(0,1-c*c)),phi=6.2831853*uv.y;const float3 w=sunDirection.xyz,a=abs(w.y)<.99?float3(0,1,0):float3(1,0,0),t=normalize(cross(a,w)),b=cross(w,t);
+        sample.position=surface.position+normalize(t*(s*cos(phi))+b*(s*sin(phi))+w*c)*20000;sample.solidAnglePdf=SunPdf();sample.radiance=sunIrradiance.rgb*sample.solidAnglePdf;incident=sunIrradiance.rgb;
+    }else
     if(meshLight){
         const uint emitter=light.index-uint(counts.x);uint2 triangleData=emissiveTriangles[emitter];ObjectData o=objects[triangleData.x];
         float u=sqrt(uv.x);float3 bary=float3(1-u,u*(1-uv.y),u*uv.y);if(!AcceptAlpha(triangleData.x,triangleData.y,bary.yz))return sample;
@@ -64,7 +79,7 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light,RAB_Surface surfa
         float3 direction=delta/distance;float cone=l.options.x>.5?smoothstep(l.options.y,l.directionInner.w,dot(-direction,l.directionInner.xyz)):1;
         float fade=saturate(1-pow(distance/l.positionRange.w,4));incident=l.colorIntensity.rgb*l.colorIntensity.w*(fade*fade/max(distance*distance,.04))*cone;
     }
-    if(!meshLight){sample.radiance=incident;sample.solidAnglePdf=1;}sample.incident=incident;
+    if(!meshLight&&!sun){sample.radiance=incident;sample.solidAnglePdf=1;}sample.incident=incident;
     float3 delta=sample.position-surface.position;float distance=length(delta);if(distance<1e-6)return sample;float3 direction=delta/distance;float cosine=dot(surface.normal,direction);uint character=surface.objectId?CharacterType(objects[max(surface.objectId,1u)-1]):0;if(cosine<=0&&character!=3)return sample;float unusedPdf;
     if(character==3){sample.contribution=HairEvaluate(objects[surface.objectId-1],surface.normal,surface.tangent,surface.view,direction,surface.color,surface.roughness,unusedPdf)*incident;sample.bsdfPdf=unusedPdf;return sample;}
     sample.diffuse=DiffuseBrdf(surface.normal,surface.view,direction,surface.color,surface.metallic)*incident*cosine;
@@ -73,7 +88,7 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light,RAB_Surface surfa
 }
 // Emission-map factor of a final mesh-light sample (1 for analytic lights / untextured emitters).
 void ApplyEmissionMap(inout RAB_LightSample sample,uint index,float2 uv){
-    [branch]if(index<uint(counts.x))return;uint2 triangleData=emissiveTriangles[index-uint(counts.x)];ObjectData o=objects[triangleData.x];
+    [branch]if(index<uint(counts.x)||PtSunLight(index))return;uint2 triangleData=emissiveTriangles[index-uint(counts.x)];ObjectData o=objects[triangleData.x];
     [branch]if((uint(o.uvMesh.w)&4096)==0)return;float u=sqrt(uv.x);float3 map=EmissionMapAtTriangle(o,triangleData.y,float2(u*(1-uv.y),u*uv.y));
     sample.radiance*=map;sample.contribution*=map;sample.diffuse*=map;sample.incident*=map;
 }
