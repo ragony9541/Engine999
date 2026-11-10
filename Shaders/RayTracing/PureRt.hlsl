@@ -418,9 +418,9 @@ float3 CameraFogWithTransmission(float3 color,RayDesc cameraRay,float depth,inou
     float3 position=cameraRay.Origin+cameraRay.Direction*sampleDistance,scattering=0;
     uint lightCount=uint(counts.x+diOptions.w);
     if(lightCount>0){
-        uint index=min(uint(Random(seed)*lightCount),lightCount-1);RAB_Surface volume=RAB_EmptySurface();volume.position=position;
+        uint index=PtChooseLight(Random(seed));RAB_Surface volume=RAB_EmptySurface();volume.position=position;
         float2 lightUv;lightUv.x=Random(seed);lightUv.y=Random(seed);RAB_LightSample light=RAB_SamplePolymorphicLight(RAB_LoadLightInfo(index,false),volume,lightUv);ApplyEmissionMap(light,index,lightUv);
-        float3 delta=light.position-position;if(dot(delta,delta)>1e-8)scattering+=light.incident*float(lightCount)*FogPhase(dot(normalize(delta),cameraRay.Direction))*(light.shadow?ShadowTransmittance(position,light.position):1);
+        float3 delta=light.position-position;if(dot(delta,delta)>1e-8)scattering+=light.incident/PtLightSelectionPdf(index)*FogPhase(dot(normalize(delta),cameraRay.Direction))*(light.shadow?ShadowTransmittance(position,light.position):1);
     }
     // Sky and sun in-scattering (shadowed sun samples give light shafts).
     [loop]for(uint k=SkyLightFirst();k<2;++k){float3 skyDirection,skyRadiance;float skyPdf,skyDistance;SkyLightSample(k,seed,skyDirection,skyRadiance,skyPdf,skyDistance);scattering+=skyRadiance*(FogPhase(dot(skyDirection,cameraRay.Direction))/skyPdf)*ShadowTransmittance(position,position+skyDirection*skyDistance);}

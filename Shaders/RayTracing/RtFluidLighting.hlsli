@@ -11,7 +11,8 @@ float3 FluidInScatter(float3 position, inout uint seed)
     const uint lightCount = uint(counts.x + diOptions.w);
     if (lightCount > 0)
     {
-        const uint index = min(uint(Random(seed) * lightCount), lightCount - 1);
+        // Half the samples to analytic lights, half to emissive triangles (same split as PT NEE).
+        const uint index = PtChooseLight(Random(seed));
         RAB_Surface volume = RAB_EmptySurface();
         volume.position = position;
         float2 lightUv;
@@ -21,7 +22,7 @@ float3 FluidInScatter(float3 position, inout uint seed)
         ApplyEmissionMap(light, index, lightUv);
         const float3 delta = light.position - position;
         if (dot(delta, delta) > 1e-8)
-            radiance += light.incident * float(lightCount) * phase * (light.shadow ? OpaqueVisibility(position, light.position) : 1) * FluidShadow(position, light.position);
+            radiance += light.incident / PtLightSelectionPdf(index) * phase * (light.shadow ? OpaqueVisibility(position, light.position) : 1) * FluidShadow(position, light.position);
     }
     [loop] for (uint k = SkyLightFirst(); k < 2; ++k)
     {
