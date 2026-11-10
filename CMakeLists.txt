@@ -803,7 +803,7 @@ if(BUILD_TESTING)
   add_dependencies(RtHistoryTests DxrShaders)
   add_test(NAME RtHistoryTests COMMAND RtHistoryTests)
   # GPU-based validation run: about 470 s on an RTX 5090.
-set_tests_properties(RtHistoryTests PROPERTIES TIMEOUT 1800 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+set_tests_properties(RtHistoryTests PROPERTIES TIMEOUT 3600 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77) # GBV: 1685 s in a full run; timed out at 1800 s under load (2026-11-10).
  endif()
  add_test(NAME CpuPhysicsFallbackTests COMMAND PhysicsTests --cpu-only)
  set_tests_properties(CpuPhysicsFallbackTests PROPERTIES TIMEOUT 90 LABELS cpu)
