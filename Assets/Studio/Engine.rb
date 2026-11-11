@@ -95,6 +95,7 @@ def configure_graphics
   # 정지 화면에서 같은 노이즈 패턴이 시간 이력에 고정되는 것을 줄입니다. 별도 설정은 없습니다.
   graphics.rt.regir = false # 직접광용 카메라 중심 조명 그리드. restir_di=true와 함께 사용.
   # 카메라 중심 16^3 셀(4m), 셀당 조명 512개. 조명이 많은 씬에서 켜세요(4K 기준 약 0.2ms).
+  # 그리드는 점/스포트 조명(32개 초과분)에만 쓰고 발광 메시는 균등하게 고릅니다. 발광 메시만 있는 씬에서는 효과가 없습니다.
   graphics.rt.restir_gi = true # 거친 표면 간접광 재사용. gi=true, bounces>=2. 약 1.3ms.
   graphics.rt.restir_pt = false # 경로 재사용/재연결. GI와 동시에 선택하면 PT가 우선. 태양·전등·발광 메시의 간접광을 모두 샘플링. bounces를 ReSTIR GI와 같은 깊이로 씀. 재사용 길이는 GI와 같음(이력 2프레임, 공간 샘플 1개).
   graphics.rt.gi_pt_temporal = true # 유효한 이력의 GI/PT 시간 재사용.

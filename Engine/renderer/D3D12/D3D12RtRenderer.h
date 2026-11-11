@@ -43,6 +43,7 @@ public:
     UINT64 SharcResetCount()const{return m_SharcResets;}
     ID3D12Resource* RadianceImage()const{return m_Radiance.Get();} // Diagnostic readback; caller must drain.
     ID3D12Resource* FilteredImage()const{return m_Filtered.Get();} // Denoised (NRD / built-in filter) HDR before upscale; diagnostic readback.
+    ID3D12Resource* UpscaledImage()const{return m_Upscaled.Get();} // DLSS SR/RR output HDR (null without DLSS); diagnostic readback.
     // Volumetric fluids composite into the post input each frame while set (forces the tone pass).
     void SetFluidPass(FluidPass pass){m_FluidPass=std::move(pass);}
     // Path-traced fluids: the prepass runs at the start of every Record (simulation + volume resample

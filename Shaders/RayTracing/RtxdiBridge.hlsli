@@ -109,12 +109,18 @@ float RAB_GetLightTargetPdfForVolume(RAB_LightInfo info,float3 center,float radi
 #include <Rtxdi/LightSampling/PresamplingFunctions.hlsli>
 ReGIR_Parameters RegirParameters(){ReGIR_Parameters p=(ReGIR_Parameters)0;p.commonParams.centerX=eye.x;p.commonParams.centerY=eye.y;p.commonParams.centerZ=eye.z;p.commonParams.lightsPerCell=RT_REGIR_LIGHTS_PER_CELL;p.commonParams.cellSize=4;p.commonParams.samplingJitter=.5;p.commonParams.numRegirBuildSamples=8;p.gridParams.cellsX=p.gridParams.cellsY=p.gridParams.cellsZ=16;return p;}
 RTXDI_LightBufferRegion RegirLights(){RTXDI_LightBufferRegion r=(RTXDI_LightBufferRegion)0;r.firstLightIndex=RtxdiFirstLight();r.numLights=uint(counts.x+diOptions.w)-r.firstLightIndex;return r;}
+// ReGIR's grid covers only the analytic lights DI samples (point/spot lights with a range, beyond the RT_FULL_LIGHT_LOOP ones shaded
+// exactly); emissive triangles are always picked uniformly. Its distance-only cell target suits ranged lights, but for emissive triangles
+// a light with a tiny cell probability got a huge RIS weight whenever it was picked, so whole cells flashed on glossy surfaces
+// (Bistro interior with RR: one frame up to 2.6x the HDR mean, moving error p99 0.69 against 0.21 without ReGIR; accumulated means were right).
+RTXDI_LightBufferRegion RegirAnalyticLights(){RTXDI_LightBufferRegion r=(RTXDI_LightBufferRegion)0;r.firstLightIndex=RtxdiFirstLight();r.numLights=uint(counts.x)-min(r.firstLightIndex,uint(counts.x));return r;}
+RTXDI_LightBufferRegion RegirEmissiveLights(){RTXDI_LightBufferRegion r=(RTXDI_LightBufferRegion)0;r.firstLightIndex=uint(counts.x);r.numLights=uint(diOptions.w);return r;}
 RTXDI_LocalLightSelectionContext RegirSelection(RAB_Surface surface,inout RTXDI_RandomSamplerState rng){
- RTXDI_LocalLightSelectionContext selection=RTXDI_InitializeLocalLightSelectionContextUniform(RegirLights());
+ RTXDI_LocalLightSelectionContext selection=RTXDI_InitializeLocalLightSelectionContextUniform(RegirAnalyticLights());
  if(regirOptions.x>.5){ReGIR_Parameters p=RegirParameters();float3 jitter=float3(RTXDI_GetNextRandom(rng),RTXDI_GetNextRandom(rng),RTXDI_GetNextRandom(rng))-.5;int cell=RTXDI_ReGIR_WorldPosToCellIndex(p,surface.position+jitter*(p.commonParams.cellSize*p.commonParams.samplingJitter));if(cell>=0){RTXDI_RISTileInfo tile;tile.risTileSize=p.commonParams.lightsPerCell;tile.risTileOffset=uint(cell)*tile.risTileSize;selection=RTXDI_InitializeLocalLightSelectionContextRIS(tile);}}
  return selection;
 }
-[numthreads(64,1,1)]void RegirMain(uint3 tid:SV_DispatchThreadID){if(tid.x>=RT_REGIR_SLOTS)return;RTXDI_RandomSamplerState rng=RTXDI_InitRandomSampler(uint2(tid.x,0),uint(parameters.z),7),coherent=RTXDI_InitRandomSampler(uint2(tid.x/RT_REGIR_LIGHTS_PER_CELL,0),uint(parameters.z),8);RTXDI_RISBufferSegmentParameters segment=(RTXDI_RISBufferSegmentParameters)0;RTXDI_PresampleLocalLightsForReGIR(rng,coherent,tid.x,RegirLights(),segment,RegirParameters());}
+[numthreads(64,1,1)]void RegirMain(uint3 tid:SV_DispatchThreadID){if(tid.x>=RT_REGIR_SLOTS)return;RTXDI_RandomSamplerState rng=RTXDI_InitRandomSampler(uint2(tid.x,0),uint(parameters.z),7),coherent=RTXDI_InitRandomSampler(uint2(tid.x/RT_REGIR_LIGHTS_PER_CELL,0),uint(parameters.z),8);RTXDI_RISBufferSegmentParameters segment=(RTXDI_RISBufferSegmentParameters)0;if(RegirAnalyticLights().numLights==0){regirRis[tid.x]=uint2(0,0);return;}RTXDI_PresampleLocalLightsForReGIR(rng,coherent,tid.x,RegirAnalyticLights(),segment,RegirParameters());}
 #include <Rtxdi/DI/SpatioTemporalResampling.hlsli>
 RTXDI_ReservoirBufferParameters DiBufferParameters(){RTXDI_ReservoirBufferParameters p=(RTXDI_ReservoirBufferParameters)0;uint blocksX=(uint(parameters.x)+RTXDI_RESERVOIR_BLOCK_SIZE-1)/RTXDI_RESERVOIR_BLOCK_SIZE,blocksY=(uint(parameters.y)+RTXDI_RESERVOIR_BLOCK_SIZE-1)/RTXDI_RESERVOIR_BLOCK_SIZE;p.reservoirBlockRowPitch=blocksX*RTXDI_RESERVOIR_BLOCK_SIZE*RTXDI_RESERVOIR_BLOCK_SIZE;p.reservoirArrayPitch=p.reservoirBlockRowPitch*blocksY;return p;}
 #include "RtxdiGiBridge.hlsli"
@@ -123,8 +129,11 @@ float3 DirectRtxdi(uint2 pixel,RAB_Surface surface,float3 previousPosition,out f
     diffuseLight=0;
     uint side=uint(diOptions.z),lightCount=uint(counts.x+diOptions.w)-RtxdiFirstLight();diSurfaces[side*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=surface;
     RTXDI_RandomSamplerState rng=RTXDI_InitRandomSampler(pixel,uint(parameters.z),1);RTXDI_DIReservoir initial=RTXDI_EmptyDIReservoir();RAB_LightSample selected=RAB_EmptyLightSample();
-    RTXDI_LocalLightSelectionContext selection=RegirSelection(surface,rng);
-    if(lightCount>0)for(uint i=0;i<16;++i){uint light;float invSourcePdf;RAB_LightInfo info;RTXDI_SelectNextLocalLight(selection,RTXDI_GetNextRandom(rng),info,light,invSourcePdf);float2 uv=float2(RTXDI_GetNextRandom(rng),RTXDI_GetNextRandom(rng));RAB_LightSample candidate=RAB_SamplePolymorphicLight(info,surface,uv);if(RTXDI_StreamSample(initial,light,uv,RTXDI_GetNextRandom(rng),RAB_GetLightSampleTargetPdfForSurface(candidate,surface),invSourcePdf))selected=candidate;}
+    // With ReGIR: 8 candidates from the grid (analytic lights) and 8 uniform over emissive triangles. The two regions are disjoint, so
+    // each candidate's weight is normalised by its own strategy's count (x2 of the 16 that FinalizeResampling divides by).
+    const bool regir=regirOptions.x>.5&&RegirAnalyticLights().numLights>0;const bool split=regir&&diOptions.w>.5;
+    RTXDI_LocalLightSelectionContext selection,emissive=RTXDI_InitializeLocalLightSelectionContextUniform(RegirEmissiveLights());if(regir)selection=RegirSelection(surface,rng);else selection=RTXDI_InitializeLocalLightSelectionContextUniform(RegirLights());
+    if(lightCount>0)for(uint i=0;i<16;++i){uint light;float invSourcePdf;RAB_LightInfo info;if(split&&i>=8)RTXDI_SelectNextLocalLight(emissive,RTXDI_GetNextRandom(rng),info,light,invSourcePdf);else RTXDI_SelectNextLocalLight(selection,RTXDI_GetNextRandom(rng),info,light,invSourcePdf);if(split)invSourcePdf*=2;float2 uv=float2(RTXDI_GetNextRandom(rng),RTXDI_GetNextRandom(rng));RAB_LightSample candidate=RAB_SamplePolymorphicLight(info,surface,uv);if(RTXDI_StreamSample(initial,light,uv,RTXDI_GetNextRandom(rng),RAB_GetLightSampleTargetPdfForSurface(candidate,surface),invSourcePdf))selected=candidate;}
     RTXDI_FinalizeResampling(initial,1,initial.M);RTXDI_DIReservoir reservoir=initial;
     RTXDI_ReservoirBufferParameters buffers=DiBufferParameters();
     if(diOptions.y>.5&&lightCount>0){

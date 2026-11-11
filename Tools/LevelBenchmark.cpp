@@ -168,12 +168,12 @@ int wmain(int argc,wchar_t** argv){try{
     // reference. Covers residual noise and lag after disocclusion. Heat map rt-moving-error.png (x 8).
     const size_t pixels=size_t(Width)*Height;const auto last=image;std::vector<float> reference(pixels);constexpr int settle=120,average=16;
     // HDR means of the last moving frame: raw path-traced radiance and the denoiser output (NRD/filter), before tone mapping.
-    std::cout<<"moving hdr raw "<<HdrMeanLuma(device,context,renderer.RadianceImage())<<" filtered "<<HdrMeanLuma(device,context,renderer.FilteredImage())<<"\n";
+    std::cout<<"moving hdr raw "<<HdrMeanLuma(device,context,renderer.RadianceImage())<<" filtered "<<HdrMeanLuma(device,context,renderer.FilteredImage())<<(renderer.UpscaledImage()?" dlss "+std::to_string(HdrMeanLuma(device,context,renderer.UpscaledImage())):std::string())<<"\n";
     // Exposure is held near its moving value (slowest adaptation) so the comparison sees noise, not re-exposure.
     if(!fixedExposure)renderer.SetAutoExposure(true,.1f);
     for(int extra=0;extra<settle;++extra){if(device.Dlss())device.Dlss()->Begin(warmup+count+extra);context.RenderRt(display.Source(),renderer,level,camera.GetViewProjection(aspect),camera.GetPosition(),true,&display,target.Get());if(device.Dlss()){device.Dlss()->Present(false);device.Dlss()->Present(true);}
      // E999_BENCH_SETTLE=1 prints display luminance at 1, 2, 4 .. 64 still frames (brightness drift after stopping).
-     if(std::getenv("E999_BENCH_SETTLE")&&(extra&(extra+1))==0){const auto still=Pixels(device,context,target.Get());double sum=0;for(size_t i=0;i<pixels;++i)sum+=.2126f*still[i*4]+.7152f*still[i*4+1]+.0722f*still[i*4+2];std::cout<<"settle "<<extra+1<<" luma "<<sum/pixels<<" hdr "<<HdrMeanLuma(device,context,renderer.RadianceImage())<<" filtered "<<HdrMeanLuma(device,context,renderer.FilteredImage())<<"\n";}
+     if(std::getenv("E999_BENCH_SETTLE")&&(extra&(extra+1))==0){const auto still=Pixels(device,context,target.Get());double sum=0;for(size_t i=0;i<pixels;++i)sum+=.2126f*still[i*4]+.7152f*still[i*4+1]+.0722f*still[i*4+2];std::cout<<"settle "<<extra+1<<" luma "<<sum/pixels<<" hdr "<<HdrMeanLuma(device,context,renderer.RadianceImage())<<" filtered "<<HdrMeanLuma(device,context,renderer.FilteredImage())<<(renderer.UpscaledImage()?" dlss "+std::to_string(HdrMeanLuma(device,context,renderer.UpscaledImage())):std::string())<<"\n";}
      if(extra>=settle-average){const auto still=Pixels(device,context,target.Get());for(size_t i=0;i<pixels;++i)reference[i]+=(.2126f*still[i*4]+.7152f*still[i*4+1]+.0722f*still[i*4+2])/average;}}
     Save(out/"rt-settled.png",Pixels(device,context,target.Get()),Width,Height); // converged image at the end pose (compare runs)
     // Overall brightness (exposure still adapting, or energy lost in motion) is reported apart and divided out.
