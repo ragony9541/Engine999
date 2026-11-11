@@ -13,9 +13,13 @@ void RTXDI_ComputeHybridShift(inout RAB_Surface surface, inout RTXDI_PTReservoir
  bool temporalForward=user.invocation==RTXDI_PTPathTraceInvocationType_Temporal;
  bool temporalInverse=user.invocation==RTXDI_PTPathTraceInvocationType_TemporalInverse;
  bool sourcePrevious=temporalForward,destinationPrevious=temporalInverse;
- if(PtMotionReplayable(reservoir)){PtComputeHybridShiftRaw(surface,reservoir,frame,runtime,reconnect,targetFunction,jacobian,user);ptCandidateRcPrevious=float4(surface.position,1);return;}
- PtRecordedPath path;float4 sourceReceiver=inverse?ptSelectedRcPrevious:ptCandidateRcPrevious;
- if(sourceReceiver.w<.5||!PtFindRecordedPath(reservoir,false,path)||reservoir.rcVertexLength<2||reservoir.rcVertexLength>8){targetFunction=0;jacobian=0;return;}
+ /* The SDK reconnection (stored suffix radiance) is exact when the suffix geometry did not move. The suffix transport below
+    re-evaluates the suffix and is only for paths that touch geometry moved this frame: running it on static scenes made
+    ReSTIR PT 13..21% darker than plain path tracing (Sponza HDR mean 0.80e-3..0.875e-3 against 1.009e-3; 1.03e-3 with this). */
+ PtRecordedPath path;float4 sourceReceiver=inverse?ptSelectedRcPrevious:ptCandidateRcPrevious;bool raw=PtMotionReplayable(reservoir)||ptOptions.y<.5;
+ if(!raw){if(sourceReceiver.w<.5||!PtFindRecordedPath(reservoir,false,path)||reservoir.rcVertexLength<2||reservoir.rcVertexLength>8){targetFunction=0;jacobian=0;return;}
+  raw=true;[loop]for(uint i=reservoir.rcVertexLength-1;i<8;++i){uint4 v=path.vertices[i];if(v.x==0)break;if(length(PtRecordedPosition(v,true)-PtRecordedPosition(v,false))>1e-5){raw=false;break;}}}
+ if(raw){PtComputeHybridShiftRaw(surface,reservoir,frame,runtime,reconnect,targetFunction,jacobian,user);ptCandidateRcPrevious=float4(surface.position,1);return;}
  uint4 endpoint=path.vertices[reservoir.rcVertexLength-1];if(endpoint.x==0){targetFunction=0;jacobian=0;return;}
  RTXDI_PTReservoir original=reservoir;float3 oldPosition=PtRecordedPosition(endpoint,sourcePrevious);if(length(oldPosition-original.translatedWorldPosition)>.005){targetFunction=0;jacobian=0;return;}
  PtSuffixEvaluation oldSuffix=PtEvaluateSuffix(path,original,sourceReceiver.xyz,sourcePrevious);if(!oldSuffix.valid){targetFunction=0;jacobian=0;return;}

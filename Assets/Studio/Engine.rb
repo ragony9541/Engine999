@@ -84,7 +84,7 @@ def configure_graphics
   graphics.rt.nrd = true # NRD RELAX 확산/정반사 노이즈 제거.
   graphics.rt.ray_reconstruction = true # DLSS RR: 아래 dlss=true, DLAA 또는 SR 선택 필요.
   # 둘 다 켜면 RR 경로가 우선하고, RR을 쓸 수 없는 GPU에서는 NRD가 대신 동작합니다(RR 동작 중 NRD 비용 없음).
-  # NRD는 확산/정반사만 걸러냅니다. 유리·안개·볼륨 성분은 카메라/조명/물체가 멈춰 있는 동안 점진 누적됩니다.
+  # NRD는 확산/정반사만 걸러냅니다(NRD 자체 반딧불 억제는 끔: 움직일 때 화면이 어두워져서. 엔진의 노출 기준 상한은 그대로). 유리·안개·볼륨 성분은 카메라/조명/물체가 멈춰 있는 동안 점진 누적됩니다.
   # RR을 끄고 DLSS SR을 사용할 때도 NRD는 정지 상태에서 계속 동작합니다.
   # 네이티브 해상도에서만 정지 후 점진 누적이 NRD를 대신합니다.
   # 반딧불 억제(항상 적용): 두 번째 반사 이후 간접광과 안개 산란 샘플은 노출 기준 밝기 상한으로 제한됩니다.
@@ -98,7 +98,7 @@ def configure_graphics
   graphics.rt.restir_gi = true # 거친 표면 간접광 재사용. gi=true, bounces>=2. 약 1.3ms.
   graphics.rt.restir_pt = false # 경로 재사용/재연결. GI와 동시에 선택하면 PT가 우선. 태양·전등·발광 메시의 간접광을 모두 샘플링. bounces를 ReSTIR GI와 같은 깊이로 씀. 재사용 길이는 GI와 같음(이력 2프레임, 공간 샘플 1개).
   graphics.rt.gi_pt_temporal = true # 유효한 이력의 GI/PT 시간 재사용.
-  # 움직이는 PT: PSS 재생/NEE 재연결과 삼각형 끝점·후속 경로의 현재/이전 기하 이전.
+  # 움직이는 PT: PSS 재생/NEE 재연결과 삼각형 끝점·후속 경로의 현재/이전 기하 이전. 이 프레임에 움직이지 않은 기하를 지나는 경로는 저장된 빛을 그대로 재연결합니다.
   # 후속 BSDF/PDF/가시성 및 면적·PSS Jacobian을 재평가합니다. 유리/헤어 기하 후속 경로는 보수적으로 제외.
   # 역방향 MIS 평가 후 끝점·방사휘도·PDF·재연결 Jacobian을 현재 프레임 값으로 복원합니다.
   # 끝점 정보의 이력은 입력 해상도에 따라 1..8프레임. 메타데이터 목표 512MiB, 최소 두 프레임은 초과 가능.

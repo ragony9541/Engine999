@@ -103,7 +103,10 @@ D3D12Nrd::D3D12Nrd(ID3D12Device* device):m(std::make_unique<Impl>()){
   d.Width=UINT64(m->constantStride)*m->maxPasses;d.Height=d.DepthOrArraySize=d.MipLevels=d.SampleDesc.Count=1;d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
   Check(device->CreateCommittedResource(&h,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(&c)),"NRD constants allocation failed");
  }
- nrd::RelaxSettings settings{};settings.enableAntiFirefly=true;settings.atrousIterationNum=6;settings.diffusePhiLuminance=3;settings.specularPhiLuminance=1.5f;
+ // Anti-firefly off: RELAX's firefly clamp cut the bright tail of ReSTIR's heavy-tailed samples and made the image darker while
+ // the camera moved (Sponza HDR -4.7% at the curtain, -3.1% in the courtyard; +0.1% / -1.8% without it). Motion error also fell
+ // (courtyard mean 1.75 -> 1.30, p95 11.9 -> 5.5). The engine already clamps indirect fireflies against exposure before NRD.
+ nrd::RelaxSettings settings{};settings.enableAntiFirefly=false;settings.atrousIterationNum=6;settings.diffusePhiLuminance=3;settings.specularPhiLuminance=1.5f;
  CheckNrd(nrd::SetDenoiserSettings(*m->instance,1,&settings),"NRD settings failed");
 }
 D3D12Nrd::~D3D12Nrd()=default;

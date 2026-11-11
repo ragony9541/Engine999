@@ -167,11 +167,13 @@ int wmain(int argc,wchar_t** argv){try{
     // for 120 frames, last 16 averaged), absolute display luminance difference on flat pixels of the
     // reference. Covers residual noise and lag after disocclusion. Heat map rt-moving-error.png (x 8).
     const size_t pixels=size_t(Width)*Height;const auto last=image;std::vector<float> reference(pixels);constexpr int settle=120,average=16;
+    // HDR means of the last moving frame: raw path-traced radiance and the denoiser output (NRD/filter), before tone mapping.
+    std::cout<<"moving hdr raw "<<HdrMeanLuma(device,context,renderer.RadianceImage())<<" filtered "<<HdrMeanLuma(device,context,renderer.FilteredImage())<<"\n";
     // Exposure is held near its moving value (slowest adaptation) so the comparison sees noise, not re-exposure.
-    renderer.SetAutoExposure(true,.1f);
+    if(!fixedExposure)renderer.SetAutoExposure(true,.1f);
     for(int extra=0;extra<settle;++extra){if(device.Dlss())device.Dlss()->Begin(warmup+count+extra);context.RenderRt(display.Source(),renderer,level,camera.GetViewProjection(aspect),camera.GetPosition(),true,&display,target.Get());if(device.Dlss()){device.Dlss()->Present(false);device.Dlss()->Present(true);}
      // E999_BENCH_SETTLE=1 prints display luminance at 1, 2, 4 .. 64 still frames (brightness drift after stopping).
-     if(std::getenv("E999_BENCH_SETTLE")&&(extra&(extra+1))==0){const auto still=Pixels(device,context,target.Get());double sum=0;for(size_t i=0;i<pixels;++i)sum+=.2126f*still[i*4]+.7152f*still[i*4+1]+.0722f*still[i*4+2];std::cout<<"settle "<<extra+1<<" luma "<<sum/pixels<<" hdr "<<HdrMeanLuma(device,context,renderer.RadianceImage())<<"\n";}
+     if(std::getenv("E999_BENCH_SETTLE")&&(extra&(extra+1))==0){const auto still=Pixels(device,context,target.Get());double sum=0;for(size_t i=0;i<pixels;++i)sum+=.2126f*still[i*4]+.7152f*still[i*4+1]+.0722f*still[i*4+2];std::cout<<"settle "<<extra+1<<" luma "<<sum/pixels<<" hdr "<<HdrMeanLuma(device,context,renderer.RadianceImage())<<" filtered "<<HdrMeanLuma(device,context,renderer.FilteredImage())<<"\n";}
      if(extra>=settle-average){const auto still=Pixels(device,context,target.Get());for(size_t i=0;i<pixels;++i)reference[i]+=(.2126f*still[i*4]+.7152f*still[i*4+1]+.0722f*still[i*4+2])/average;}}
     Save(out/"rt-settled.png",Pixels(device,context,target.Get()),Width,Height); // converged image at the end pose (compare runs)
     // Overall brightness (exposure still adapting, or energy lost in motion) is reported apart and divided out.
@@ -179,7 +181,7 @@ int wmain(int argc,wchar_t** argv){try{
     std::vector<float> error;std::vector<unsigned char> map(pixels*4);
     for(UINT y=1;y+1<Height;++y)for(UINT x=1;x+1<Width;++x){const size_t i=size_t(y)*Width+x;const float gradient=std::max(std::abs(reference[i+1]-reference[i-1]),std::abs(reference[i+Width]-reference[i-Width]));
      const float e=std::abs((.2126f*last[i*4]+.7152f*last[i*4+1]+.0722f*last[i*4+2])*scale-reference[i]);const auto v=static_cast<unsigned char>(std::min(255.f,e*8));map[i*4]=map[i*4+1]=map[i*4+2]=v;map[i*4+3]=255;if(gradient<6)error.push_back(e);}
-    renderer.SetAutoExposure(true,1.5f);Save(out/"rt-moving-error.png",map,Width,Height);std::sort(error.begin(),error.end());const double meanError=std::accumulate(error.begin(),error.end(),0.0)/std::max<size_t>(1,error.size());
+    renderer.SetAutoExposure(!fixedExposure,1.5f);Save(out/"rt-moving-error.png",map,Width,Height);std::sort(error.begin(),error.end());const double meanError=std::accumulate(error.begin(),error.end(),0.0)/std::max<size_t>(1,error.size());
     detail+=" / moving brightness x"+std::to_string(1/scale)+" error mean "+std::to_string(meanError)+" p95 "+std::to_string(error[error.size()*95/100])+" p99 "+std::to_string(error[error.size()*99/100]);}
    Save(out/(std::string("rt-ultra-")+(moving?"moving":"still")+".png"),image,Width,Height);report("rt-ultra",moving?"moving":"still",frames,gpu,detail);}}
  std::cout<<"done\n";return 0;
