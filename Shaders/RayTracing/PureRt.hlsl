@@ -350,8 +350,11 @@ float3 Direct(float3 p,float3 n,float3 v,float3 color,float roughness,float meta
     }
     return result;
 }
-float3 EvaluateBrdf(float3 n,float3 v,float3 l,float3 color,float roughness,float metallic,out float pdf){
- float ndl=max(dot(n,l),0),ndv=max(dot(n,v),1e-6);float3 h=normalize(v+l);float ndh=saturate(dot(n,h)),a2=pow(roughness,4),denominator=ndh*ndh*(a2-1)+1;float distribution=a2/(3.14159265*denominator*denominator);float3 f0=lerp(.04.xxx,color,metallic),f=f0+(1-f0)*pow(1-saturate(dot(v,h)),5);float probability=pathOptions.x>.5?lerp(.25,1,metallic):1;pdf=probability*distribution*SmithG1(ndv,a2)/(4*ndv)+(1-probability)*ndl/3.14159265;float3 specular=distribution*SmithG1(ndl,a2)*SmithG1(ndv,a2)*f/(4*max(ndl,1e-6)*ndv),diffuse=(1-f)*(1-metallic)*color/3.14159265;[branch]if(HasLobes())LayerLobes(n,v,l,specular,diffuse,pdf);return specular+diffuse;
+float3 EvaluateBrdfAo(float3 n,float3 v,float3 l,float3 color,float roughness,float metallic,float occlusion,out float pdf);
+float3 EvaluateBrdf(float3 n,float3 v,float3 l,float3 color,float roughness,float metallic,out float pdf){return EvaluateBrdfAo(n,v,l,color,roughness,metallic,1,pdf);}
+// occlusion (material AO) scales the diffuse lobe like the path tracer's indirect continuation; direct lighting passes 1.
+float3 EvaluateBrdfAo(float3 n,float3 v,float3 l,float3 color,float roughness,float metallic,float occlusion,out float pdf){
+ float ndl=max(dot(n,l),0),ndv=max(dot(n,v),1e-6);float3 h=normalize(v+l);float ndh=saturate(dot(n,h)),a2=pow(roughness,4),denominator=ndh*ndh*(a2-1)+1;float distribution=a2/(3.14159265*denominator*denominator);float3 f0=lerp(.04.xxx,color,metallic),f=f0+(1-f0)*pow(1-saturate(dot(v,h)),5);float probability=pathOptions.x>.5?lerp(.25,1,metallic):1;pdf=probability*distribution*SmithG1(ndv,a2)/(4*ndv)+(1-probability)*ndl/3.14159265;float3 specular=distribution*SmithG1(ndl,a2)*SmithG1(ndv,a2)*f/(4*max(ndl,1e-6)*ndv),diffuse=(1-f)*(1-metallic)*occlusion*color/3.14159265;[branch]if(HasLobes())LayerLobes(n,v,l,specular,diffuse,pdf);return specular+diffuse;
 }
 float PowerHeuristic(float a,float b){float scale=max(a,b);if(scale<=0)return 0;a/=scale;b/=scale;return a*a/(a*a+b*b);}
 float EmissivePdfFrame(uint id,uint primitive,float3 source,float3 hit,bool previous){ObjectData o=objects[id];uint mesh=(uint)o.uvMesh.z,t=primitive*3;float3 p0=mul(float4((previous?VertexPreviousPosition(mesh,indices[NonUniformResourceIndex(mesh)][t]):VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][t])),1),(previous?o.previousWorld:o.world)).xyz,p1=mul(float4((previous?VertexPreviousPosition(mesh,indices[NonUniformResourceIndex(mesh)][t+1]):VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][t+1])),1),(previous?o.previousWorld:o.world)).xyz,p2=mul(float4((previous?VertexPreviousPosition(mesh,indices[NonUniformResourceIndex(mesh)][t+2]):VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][t+2])),1),(previous?o.previousWorld:o.world)).xyz;float3 areaNormal=cross(p1-p0,p2-p0);float twiceArea=length(areaNormal);if(twiceArea<1e-10)return 0;float3 delta=hit-source;float squaredDistance=dot(delta,delta);float cosine=abs(dot(areaNormal/twiceArea,normalize(delta)));return squaredDistance*2/max(twiceArea*cosine*lightingOptions.x*o.materialOptions.w,1e-12);}
@@ -458,7 +461,7 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
     float coneWidth=0,coneAngle=2/max(parameters.y,1);
     uint mediumIds[8];float mediumIors[8];float3 mediumAbsorption[8];uint mediumDepth=0;int spectralChannel=-1;
     bool restirPrimaryUsed=false;
-    RAB_Surface giPrimary=RAB_EmptySurface();float3 giBase=0,giThroughput=0,giPosition=0,giNormal=0;float giPdf=0;bool giCandidate=false;
+    RAB_Surface giPrimary=RAB_EmptySurface();float3 giBase=0,giThroughput=0,giPosition=0,giNormal=0,giTail=0;float giPdf=0;bool giCandidate=false;
     float previousPdf=0;float3 previousSurface=ray.Origin;bool previousDelta=true;
     float3 radiance=0,throughput=1;bool russianRouletteAllowed=true;
 #if E999_NRC_SHADER
@@ -487,7 +490,7 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
 #if SHARC_UPDATE
             SharcUpdateMiss(cache,cacheState,sky);
 #endif
-            radiance+=ClampIndirect(throughput*sky,bounce);
+            {float3 added=ClampIndirect(throughput*sky,bounce);radiance+=added;if(giCandidate)giTail+=added;}
 #if E999_NRC_SHADER
             NrcUpdateOnMiss(neuralState);
 #endif
@@ -553,7 +556,7 @@ uint flags=(uint)o.uvMesh.w;
         if(NrcUpdateOnHit(neural,neuralState,attributes,q.CommittedRayT(),bounce,throughput,radiance)==NrcProgressState::TerminateImmediately)break;
 #endif
         if(bounce==0&&giOptions.x>.5&&character==0&&o.emissionGlass.w<.5&&roughness>=.35&&metallic<.5){
-            giPrimary.position=p;giPrimary.depth=length(p-eye.xyz);giPrimary.normal=n;giPrimary.roughness=roughness;giPrimary.color=color;giPrimary.metallic=metallic;giPrimary.view=-ray.Direction;giPrimary.objectId=id+1;
+            giPrimary.position=p;giPrimary.depth=length(p-eye.xyz);giPrimary.normal=n;giPrimary.roughness=roughness;giPrimary.color=color;giPrimary.metallic=metallic;giPrimary.view=-ray.Direction;giPrimary.objectId=id+1;giPrimary.occlusionLoss=1-occlusion;
             diSurfaces[uint(diOptions.z)*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=giPrimary;
         }
         // Reconnection reuses smooth outgoing radiance. Glass, emitters and glossy secondary hits keep the ordinary path estimate.
@@ -571,7 +574,7 @@ uint flags=(uint)o.uvMesh.w;
             if(coneWidth>=voxel){
                 InterlockedAdd(sharcStats[3],1);float3 cached;
                 if(SharcGetCachedRadiance(cache,CacheHit(p,geometricNormal),cached,false)&&all(isfinite(cached))){
-                    InterlockedAdd(sharcStats[4],1);radiance+=throughput*max(cached,0);break;
+                    InterlockedAdd(sharcStats[4],1);{float3 added=throughput*max(cached,0);radiance+=added;if(giCandidate)giTail+=added;}break;
                 }
             }
         }
@@ -611,7 +614,7 @@ uint flags=(uint)o.uvMesh.w;
             if(!SharcUpdateHit(cache,cacheState,CacheHit(p,geometricNormal),lighting,Random(seed)))break;
             InterlockedAdd(sharcStats[1],1);
 #endif
-            radiance+=ClampIndirect(throughput*lighting,bounce);if(bounce==0){primaryDiffuse=0;primarySpecularRadiance=lighting;primaryEmission=hitEmission;primaryDiffuseFraction=0;primarySpecular=true;}
+            {float3 added=ClampIndirect(throughput*lighting,bounce);radiance+=added;if(giCandidate)giTail+=added;}if(bounce==0){primaryDiffuse=0;primarySpecularRadiance=lighting;primaryEmission=hitEmission;primaryDiffuseFraction=0;primarySpecular=true;}
             if(bounce+1>=uint(pathOptions.y))break;float3 direction,weight;float pdf;
             if(!HairSample(o,n,characterTangent,-ray.Direction,color,roughness,seed,direction,weight,pdf)){
 #if E999_NRC_SHADER
@@ -634,7 +637,7 @@ uint flags=(uint)o.uvMesh.w;
         }
         float emissionWeight=1;/* flag 16384: emissive but not in the light list (particles) */if(!previousDelta&&lightingOptions.x>0&&any(o.emissionGlass.rgb>0)&&(flags&16384)==0)emissionWeight=PowerHeuristic(previousPdf,EmissivePdf(id,(q.CommittedPrimitiveIndex()+q.CommittedGeometryIndex()),previousSurface,p));
         float3 direct=0,directDiffuse=0,emissiveDiffuse=0,skyDiffuse=0;const bool rtxdiDirect=bounce==0&&diOptions.x>.5&&character==0;
-        if(rtxdiDirect){RAB_Surface surface=RAB_EmptySurface();surface.position=p;surface.depth=length(p-eye.xyz);surface.normal=n;surface.roughness=roughness;surface.color=color;surface.metallic=metallic;surface.view=-ray.Direction;surface.objectId=id+1;direct=DirectRtxdi(pixel,surface,previousPosition,directDiffuse);restirPrimaryUsed=true;}
+        if(rtxdiDirect){RAB_Surface surface=RAB_EmptySurface();surface.position=p;surface.depth=length(p-eye.xyz);surface.normal=n;surface.roughness=roughness;surface.color=color;surface.metallic=metallic;surface.view=-ray.Direction;surface.objectId=id+1;surface.occlusionLoss=1-occlusion;direct=DirectRtxdi(pixel,surface,previousPosition,directDiffuse);restirPrimaryUsed=true;}
         // With ReSTIR DI, a few analytic lights are still shaded exactly here (RtxdiFirstLight).
         if(!rtxdiDirect||RtxdiExactAnalyticLights()){float3 analyticDiffuse;rtIndirectLights=bounce>0;direct+=Direct(p,n,-ray.Direction,color,roughness,metallic,seed,analyticDiffuse);rtIndirectLights=false;directDiffuse+=analyticDiffuse;}
         if(!rtxdiDirect){if(pathOptions.x>.5)direct+=DirectEmissive(p,n,-ray.Direction,color,roughness,metallic,seed,bounce+1<(uint)pathOptions.y,emissiveDiffuse);directDiffuse+=emissiveDiffuse;}
@@ -661,8 +664,8 @@ uint flags=(uint)o.uvMesh.w;
         if(!SharcUpdateHit(cache,cacheState,CacheHit(p,geometricNormal),localLighting,Random(seed)))break;
         InterlockedAdd(sharcStats[1],1);
 #endif
-        radiance+=ClampIndirect(throughput*localLighting,bounce);
-        if(bounce==0&&ptOptions.x>.5&&character==0){RAB_Surface primary=RAB_EmptySurface();primary.position=p;primary.depth=length(p-eye.xyz);primary.normal=n;primary.roughness=roughness;primary.color=color;primary.metallic=metallic;primary.view=-ray.Direction;primary.objectId=id+1;primary.geometry=float4(geometricNormal,front?1:-1);diSurfaces[uint(diOptions.z)*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=primary;break;}
+        {float3 added=ClampIndirect(throughput*localLighting,bounce);radiance+=added;if(giCandidate)giTail+=added;}
+        if(bounce==0&&ptOptions.x>.5&&character==0){RAB_Surface primary=RAB_EmptySurface();primary.position=p;primary.depth=length(p-eye.xyz);primary.normal=n;primary.roughness=roughness;primary.color=color;primary.metallic=metallic;primary.view=-ray.Direction;primary.objectId=id+1;primary.occlusionLoss=1-occlusion;primary.geometry=float4(geometricNormal,front?1:-1);diSurfaces[uint(diOptions.z)*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=primary;break;}
         if(bounce+1>=(uint)pathOptions.y) break;
         float3 v=-ray.Direction;
         float3 next;
@@ -730,7 +733,9 @@ uint flags=(uint)o.uvMesh.w;
         // Split transport into eligible reconnection paths and the untouched residual.
         // Miss/glass/glossy/emissive paths still contribute a zero-weight candidate (M=1),
         // so reuse does not condition the estimator on finding an eligible hit.
-        float3 incoming=giCandidate?max((radiance-giBase)/max(giThroughput,1e-6),0):0;
+        // Light after the reconnection vertex is accumulated on its own (giTail): radiance-giBase cancelled catastrophically
+        // when the primary term was large and a throughput channel small, and max(..,0) kept only the positive errors.
+        float3 incoming=giCandidate?max(giTail/max(giThroughput,1e-6),0):0;
         float3 samplePosition=giCandidate?giPosition:giPrimary.position+giPrimary.normal;
         float3 sampleNormal=giCandidate?giNormal:-giPrimary.normal;
         radiance=(giCandidate?giBase:radiance)+IndirectRtxdi(pixel,giPrimary,previousPosition,samplePosition,sampleNormal,incoming,giCandidate?giPdf:1,specularDistance);

@@ -6,7 +6,7 @@ float3 RAB_GetSurfaceWorldPos(RAB_Surface surface){return surface.position;}
 float3 GiReflectedRadiance(float3 position,float3 radiance,RAB_Surface surface){
     float3 delta=position-surface.position;float distanceSquared=dot(delta,delta);if(distanceSquared<1e-10||!RAB_IsSurfaceValid(surface))return 0;
     float3 direction=delta*rsqrt(distanceSquared);float pdf;
-    SetSurfaceLobes(surface.objectId);return max(radiance*EvaluateBrdf(surface.normal,surface.view,direction,surface.color,surface.roughness,surface.metallic,pdf)*max(dot(surface.normal,direction),0),0);
+    SetSurfaceLobes(surface.objectId);return max(radiance*EvaluateBrdfAo(surface.normal,surface.view,direction,surface.color,surface.roughness,surface.metallic,1-surface.occlusionLoss,pdf)*max(dot(surface.normal,direction),0),0);
 }
 float RAB_GetGISampleTargetPdfForSurface(float3 position,float3 radiance,RAB_Surface surface){return dot(GiReflectedRadiance(position,radiance,surface),float3(.2126,.7152,.0722));}
 bool RAB_ValidateGISampleWithJacobian(inout float jacobian){return isfinite(jacobian)&&jacobian>.1&&jacobian<10;}
@@ -28,7 +28,7 @@ float3 IndirectRtxdi(uint2 pixel,RAB_Surface surface,float3 previousPosition,flo
         RTXDI_RuntimeParameters runtime=(RTXDI_RuntimeParameters)0;runtime.neighborOffsetMask=255;runtime.frameIndex=uint(parameters.z);
         RTXDI_GISpatioTemporalResamplingParameters reuse=(RTXDI_GISpatioTemporalResamplingParameters)0;
         reuse.depthThreshold=.02;reuse.normalThreshold=.95;reuse.biasCorrectionMode=RTXDI_BIAS_CORRECTION_RAY_TRACED;
-        /* one spatial sample: four spread a lucky path over a blotch that boils under RR */reuse.numSamples=1;reuse.samplingRadius=8;reuse.maxHistoryLength=2;reuse.maxReservoirAge=8;
+        /* one spatial sample: four spread a lucky path over a blotch that boils under RR */reuse.numSamples=1;reuse.samplingRadius=8;reuse.maxHistoryLength=2;/* Never reject by age (packed age saturates at 255): dropping a neighbour because its sample survived 8 frames biased the estimate (+10% indirect light at rest in Sponza, LevelBenchmark HDR mean 1.108e-3 against 1.009e-3 for plain path tracing; equal with this). Lighting, material, object and sky changes already reset GI reuse. */reuse.maxReservoirAge=256;
         // Match RR's decorrelation requirement with a frame-wide permutation key.
         reuse.enablePermutationSampling=pathOptions.w>.5;
         reuse.uniformRandomNumber=RTXDI_JenkinsHash(uint(parameters.z));

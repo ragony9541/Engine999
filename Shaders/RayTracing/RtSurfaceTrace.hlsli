@@ -37,7 +37,7 @@ RAB_RayPayload RAB_TraceSurfaceFrame(RayDesc ray,uint mask,bool previous){
         [branch]if(skyOptions.w>0&&(flags&16384)==0)ApplyDecals(p,geometricNormal,footprint,color,roughness,metallic,n);
 
  if(lightingOptions.z>.5){uint character=(flags>>4)&15;if(character==2){roughness=lerp(roughness,.06,saturate(o.optical.z));metallic=0;}if(character==1)metallic=0;}
- RAB_Surface s=RAB_EmptySurface();s.position=p;s.depth=length(p-(previous?previousEye.xyz:eye.xyz));s.normal=n;s.roughness=o.emissionGlass.w>.5?0:roughness;s.color=color;s.metallic=metallic;s.view=-ray.Direction;s.objectId=id+1;s.tangent=CharacterTangent(n,p0,p1,p2,uv0,uv1,uv2);s.geometry=float4(geometricNormal,front?1:-1);result.surface=s;result.distance=q.CommittedRayT();result.primitive=(q.CommittedPrimitiveIndex()+q.CommittedGeometryIndex());result.barycentrics=bary;return result;
+ RAB_Surface s=RAB_EmptySurface();s.position=p;s.depth=length(p-(previous?previousEye.xyz:eye.xyz));s.normal=n;s.roughness=o.emissionGlass.w>.5?0:roughness;s.color=color;s.metallic=metallic;s.view=-ray.Direction;s.objectId=id+1;s.occlusionLoss=1-OcclusionAt(o,uv,footprint);s.tangent=CharacterTangent(n,p0,p1,p2,uv0,uv1,uv2);s.geometry=float4(geometricNormal,front?1:-1);result.surface=s;result.distance=q.CommittedRayT();result.primitive=(q.CommittedPrimitiveIndex()+q.CommittedGeometryIndex());result.barycentrics=bary;return result;
 }
 
 RAB_RayPayload RAB_TraceSurface(RayDesc ray,uint mask){return RAB_TraceSurfaceFrame(ray,mask,false);}

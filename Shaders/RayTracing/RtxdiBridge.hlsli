@@ -12,7 +12,7 @@ struct RAB_Surface {
     float3 normal; float roughness;
     float3 color; float metallic;
     float3 view; uint objectId;
-    float3 tangent;float tangentPadding;
+    float3 tangent;float occlusionLoss; // 1 - material AO (0 = none). AO scales indirect diffuse only, as in the path tracer.
     float4 geometry; // oriented geometric normal, front-facing sign
 };
 struct RAB_LightInfo { uint index; bool previous; };

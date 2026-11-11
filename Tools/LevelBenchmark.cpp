@@ -15,6 +15,7 @@
 #include "Engine/world/Scene.h"
 #include "Engine/renderer/resources/Mesh.h"
 #include <DirectXTex.h>
+#include <DirectXPackedVector.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -45,7 +46,18 @@ static std::vector<unsigned char> Pixels(const D3D12Device& device,D3D12CommandC
  void* data=nullptr;D3D12_RANGE range{0,SIZE_T(bytes)};Check(readback->Map(0,&range,&data));const size_t row=size_t(desc.Width)*4;std::vector<unsigned char> pixels(row*desc.Height);
  for(UINT y=0;y<desc.Height;++y)std::memcpy(pixels.data()+y*row,static_cast<unsigned char*>(data)+footprint.Offset+y*footprint.Footprint.RowPitch,row);D3D12_RANGE none{0,0};readback->Unmap(0,&none);return pixels;
 }
-static void Save(const std::filesystem::path& file,const std::vector<unsigned char>& rgba,UINT w,UINT h){DirectX::Image image{w,h,DXGI_FORMAT_R8G8B8A8_UNORM,size_t(w)*4,size_t(w)*4*h,const_cast<uint8_t*>(rgba.data())};
+// Mean linear luminance of an RGBA16F texture in UAV state (renderer radiance; diagnostic, drains the GPU first).
+static double HdrMeanLuma(const D3D12Device& device,D3D12CommandContext& context,ID3D12Resource* source){
+ context.WaitForGpu();auto desc=source->GetDesc();D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};UINT64 bytes=0;device.GetDevice()->GetCopyableFootprints(&desc,0,1,0,&footprint,nullptr,nullptr,&bytes);
+ D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_READBACK;D3D12_RESOURCE_DESC buffer{};buffer.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;buffer.Width=bytes;buffer.Height=buffer.DepthOrArraySize=buffer.MipLevels=1;buffer.SampleDesc.Count=1;buffer.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+ ComPtr<ID3D12Resource> readback;Check(device.GetDevice()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&buffer,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&readback)));
+ context.ExecuteCompute([&](ID3D12GraphicsCommandList* list){D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;b.Transition={source,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE};list->ResourceBarrier(1,&b);
+  D3D12_TEXTURE_COPY_LOCATION from{},to{};from.pResource=source;from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;to.pResource=readback.Get();to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;to.PlacedFootprint=footprint;list->CopyTextureRegion(&to,0,0,0,&from,nullptr);std::swap(b.Transition.StateBefore,b.Transition.StateAfter);list->ResourceBarrier(1,&b);});
+ void* data=nullptr;D3D12_RANGE range{0,SIZE_T(bytes)};Check(readback->Map(0,&range,&data));double sum=0;
+ for(UINT y=0;y<desc.Height;++y){const auto* row=reinterpret_cast<const uint16_t*>(static_cast<unsigned char*>(data)+footprint.Offset+y*footprint.Footprint.RowPitch);
+  for(UINT x=0;x<UINT(desc.Width);++x)sum+=.2126*DirectX::PackedVector::XMConvertHalfToFloat(row[x*4])+.7152*DirectX::PackedVector::XMConvertHalfToFloat(row[x*4+1])+.0722*DirectX::PackedVector::XMConvertHalfToFloat(row[x*4+2]);}
+ D3D12_RANGE none{0,0};readback->Unmap(0,&none);return sum/(double(desc.Width)*desc.Height);
+}static void Save(const std::filesystem::path& file,const std::vector<unsigned char>& rgba,UINT w,UINT h){DirectX::Image image{w,h,DXGI_FORMAT_R8G8B8A8_UNORM,size_t(w)*4,size_t(w)*4*h,const_cast<uint8_t*>(rgba.data())};
  Check(DirectX::SaveToWICFile(image,DirectX::WIC_FLAGS_FORCE_SRGB,DirectX::GetWICCodec(DirectX::WIC_CODEC_PNG),file.c_str()));}
 int wmain(int argc,wchar_t** argv){try{
  std::cout.setf(std::ios::unitbuf);if(argc<5)throw std::runtime_error("LevelBenchmark <output folder> <width> <height> <model.E999> [more models...]");
@@ -118,13 +130,16 @@ int wmain(int argc,wchar_t** argv){try{
  if(device.GetRaytracingTier()>=D3D12_RAYTRACING_TIER_1_1&&!std::getenv("E999_BENCH_QUICK")){
   // Isolation switches: E999_BENCH_BOUNCES (1..8), E999_BENCH_DI=0, E999_BENCH_GI=0 (ReSTIR GI), E999_BENCH_PATHGI=0 (no indirect at all).
   const auto option=[](const char* name,int fallback){const char* v=std::getenv(name);return v?std::atoi(v):fallback;};
-  const auto prepare=Clock::now();D3D12RtRenderer renderer(device);renderer.Resize(Width,Height);renderer.SetPathOptions(option("E999_BENCH_PATHGI",1)!=0,unsigned(option("E999_BENCH_BOUNCES",3)),true);renderer.SetReStirEnabled(device,context,option("E999_BENCH_DI",1)!=0);renderer.SetReStirGiEnabled(context,option("E999_BENCH_GI",1)!=0);if(option("E999_BENCH_REGIR",0))renderer.SetReGirEnabled(context,true);renderer.SetBloom(true,.09f);renderer.SetFog(true,.0008f,6);
-  AtmosphereSettings sky;sky.enabled=true;sky.timeOfDay=15;sky.azimuth=30;renderer.SetAtmosphere(context,sky);renderer.SetAutoExposure(true,1.5f);
-  // E999_BENCH_DENOISER=nrd forces NRD (what a game without nvngx_dlssd.dll gets).
-  const char* denoiser=std::getenv("E999_BENCH_DENOISER");
-  const bool rr=device.Dlss()&&device.Dlss()->RayReconstructionSupported()&&!(denoiser&&std::string(denoiser)=="nrd");// E999_BENCH_DLSS=1..5 picks the DLSS mode (1 DLAA, 2 Quality default).
-  if(rr)renderer.SetDlssOptions(device,context,unsigned(option("E999_BENCH_DLSS",2)),0,1,true);else renderer.SetNrdEnabled(context,true);
-  renderer.Prepare(device,context,level);context.WaitForGpu();std::cout<<"RT prepare (BLAS/TLAS, tables): "<<Ms(prepare)/1000<<" s, "<<(rr?"DLSS RR Quality":"NRD")<<'\n';
+  const auto prepare=Clock::now();D3D12RtRenderer renderer(device);renderer.Resize(Width,Height);renderer.SetPathOptions(option("E999_BENCH_PATHGI",1)!=0,unsigned(option("E999_BENCH_BOUNCES",3)),true);renderer.SetReStirEnabled(device,context,option("E999_BENCH_DI",1)!=0);renderer.SetReStirGiEnabled(context,option("E999_BENCH_GI",1)!=0);if(option("E999_BENCH_REGIR",0))renderer.SetReGirEnabled(context,true);if(option("E999_BENCH_PT",0))renderer.SetReStirPtEnabled(context,true);/* E999_BENCH_PT=1: ReSTIR PT */renderer.SetBloom(true,.09f);renderer.SetFog(true,.0008f,6);
+  // E999_BENCH_EXPOSURE=fixed keeps exposure at +1.5 EV (no auto exposure), so settle luma measures radiance only.
+  const char* exposure=std::getenv("E999_BENCH_EXPOSURE");const bool fixedExposure=exposure&&std::string(exposure)=="fixed";
+  AtmosphereSettings sky;sky.enabled=true;sky.timeOfDay=15;sky.azimuth=30;renderer.SetAtmosphere(context,sky);renderer.SetAutoExposure(!fixedExposure,1.5f);
+  // E999_BENCH_DENOISER=nrd forces NRD (what a game without nvngx_dlssd.dll gets); =none uses neither (still frames
+  // accumulate, so the settled image is the exact mean of the per-frame estimator).
+  const char* denoiser=std::getenv("E999_BENCH_DENOISER");const std::string denoiserName=denoiser?denoiser:"";
+  const bool rr=device.Dlss()&&device.Dlss()->RayReconstructionSupported()&&denoiserName!="nrd"&&denoiserName!="none";// E999_BENCH_DLSS=1..5 picks the DLSS mode (1 DLAA, 2 Quality default).
+  if(rr)renderer.SetDlssOptions(device,context,unsigned(option("E999_BENCH_DLSS",2)),0,1,true);else if(denoiserName!="none")renderer.SetNrdEnabled(context,true);
+  renderer.Prepare(device,context,level);context.WaitForGpu();std::cout<<"RT prepare (BLAS/TLAS, tables): "<<Ms(prepare)/1000<<" s, "<<(rr?"DLSS RR Quality":denoiserName=="none"?"no denoiser":"NRD")<<'\n';
   D3D12DisplayScaler display(device);display.Resize(Width,Height,Width,Height);
   for(const bool moving:{false,true}){Camera camera;camera.SetFov(60);place(camera,.25f);std::vector<double> frames,gpu;std::array<double,D3D12RtRenderer::RtTimingMarks-1> sections{};
    for(UINT f=0;f<warmup+count;++f){if(moving)place(camera,.25f+.5f*float(f)/(warmup+count));const auto start=Clock::now();if(device.Dlss())device.Dlss()->Begin(f);
@@ -156,8 +171,9 @@ int wmain(int argc,wchar_t** argv){try{
     renderer.SetAutoExposure(true,.1f);
     for(int extra=0;extra<settle;++extra){if(device.Dlss())device.Dlss()->Begin(warmup+count+extra);context.RenderRt(display.Source(),renderer,level,camera.GetViewProjection(aspect),camera.GetPosition(),true,&display,target.Get());if(device.Dlss()){device.Dlss()->Present(false);device.Dlss()->Present(true);}
      // E999_BENCH_SETTLE=1 prints display luminance at 1, 2, 4 .. 64 still frames (brightness drift after stopping).
-     if(std::getenv("E999_BENCH_SETTLE")&&(extra&(extra+1))==0){const auto still=Pixels(device,context,target.Get());double sum=0;for(size_t i=0;i<pixels;++i)sum+=.2126f*still[i*4]+.7152f*still[i*4+1]+.0722f*still[i*4+2];std::cout<<"settle "<<extra+1<<" luma "<<sum/pixels<<"\n";}
+     if(std::getenv("E999_BENCH_SETTLE")&&(extra&(extra+1))==0){const auto still=Pixels(device,context,target.Get());double sum=0;for(size_t i=0;i<pixels;++i)sum+=.2126f*still[i*4]+.7152f*still[i*4+1]+.0722f*still[i*4+2];std::cout<<"settle "<<extra+1<<" luma "<<sum/pixels<<" hdr "<<HdrMeanLuma(device,context,renderer.RadianceImage())<<"\n";}
      if(extra>=settle-average){const auto still=Pixels(device,context,target.Get());for(size_t i=0;i<pixels;++i)reference[i]+=(.2126f*still[i*4]+.7152f*still[i*4+1]+.0722f*still[i*4+2])/average;}}
+    Save(out/"rt-settled.png",Pixels(device,context,target.Get()),Width,Height); // converged image at the end pose (compare runs)
     // Overall brightness (exposure still adapting, or energy lost in motion) is reported apart and divided out.
     double movingSum=0,referenceSum=0;for(size_t i=0;i<pixels;++i){movingSum+=.2126f*last[i*4]+.7152f*last[i*4+1]+.0722f*last[i*4+2];referenceSum+=reference[i];}const float scale=float(referenceSum/std::max(1.0,movingSum));
     std::vector<float> error;std::vector<unsigned char> map(pixels*4);
