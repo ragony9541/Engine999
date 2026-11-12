@@ -25,7 +25,7 @@ bool HairSample(ObjectData o,float3 n,float3 t,float3 v,float3 color,float rough
  weight=max(spec+diff,0)/max(pdf,1e-12);return valid&&all(isfinite(weight))&&all(isfinite(direction));
 }
 float3 CharacterDirect(ObjectData o,float3 p,float3 n,float3 t,float3 v,float3 color,float roughness,inout uint seed,bool continuation){
- float3 result=0;for(uint k=0;k<LightLoopCount();++k){float lightWeight;uint i=LightLoopIndex(k,p,seed,lightWeight);if(lightWeight<=0)continue;LightData light=lights[i];float3 delta=light.positionRange.xyz-p;float d=length(delta);if(d<.001||d>=light.positionRange.w)continue;
+ float3 result=0;const LightList lightList=LightListAt(p);const uint lightLoops=LightLoopCount(lightList);for(uint k=0;k<lightLoops;++k){float lightWeight;uint i=LightLoopIndex(k,lightList,p,seed,lightWeight);if(lightWeight<=0)continue;LightData light=lights[i];float3 delta=light.positionRange.xyz-p;float d=length(delta);if(d<.001||d>=light.positionRange.w)continue;
  float3 l=delta/d;float cone=light.options.x>.5?smoothstep(light.options.y,light.directionInner.w,dot(-l,light.directionInner.xyz)):1;
  float fade=saturate(1-pow(d/light.positionRange.w,4)),pdf;float3 f=HairEvaluate(o,n,t,v,l,color,roughness,pdf);
  result+=lightWeight*f*light.colorIntensity.rgb*light.colorIntensity.w*(fade*fade/max(d*d,.04))*cone*(light.options.z>.5?ShadowTransmittance(OffsetRayOrigin(p,dot(l,n)>0?n:-n),light.positionRange.xyz):1);
@@ -43,7 +43,7 @@ float3 SkinDiffusion(ObjectData o,uint id,float3 p,float3 n,float3 t,float3 colo
  float radius=.12;RTXCR_SubsurfaceSample s;RTXCR_EvalBurleyDiffusionProfile(m,RTXCR_CreateSubsurfaceInteraction(p,n,t,cross(n,t)),radius,false,float2(Random(seed),Random(seed)),s);
  RayDesc ray;ray.Origin=s.samplePosition;ray.Direction=-n;ray.TMin=.00001;ray.TMax=2*radius;
  RAB_RayPayload hit=RAB_TraceSurface(ray,1);if(hit.surface.objectId!=id+1)return 0;
- float3 result=0;for(uint k=0;k<LightLoopCount();++k){float lightWeight;uint i=LightLoopIndex(k,hit.surface.position,seed,lightWeight);if(lightWeight<=0)continue;LightData light=lights[i];float3 delta=light.positionRange.xyz-hit.surface.position;float d=length(delta);if(d<.001||d>=light.positionRange.w)continue;float3 l=delta/d;float cosine=max(dot(hit.surface.normal,l),0);
+ float3 result=0;const LightList lightList=LightListAt(hit.surface.position);const uint lightLoops=LightLoopCount(lightList);for(uint k=0;k<lightLoops;++k){float lightWeight;uint i=LightLoopIndex(k,lightList,hit.surface.position,seed,lightWeight);if(lightWeight<=0)continue;LightData light=lights[i];float3 delta=light.positionRange.xyz-hit.surface.position;float d=length(delta);if(d<.001||d>=light.positionRange.w)continue;float3 l=delta/d;float cosine=max(dot(hit.surface.normal,l),0);
  float cone=light.options.x>.5?smoothstep(light.options.y,light.directionInner.w,dot(-l,light.directionInner.xyz)):1;float fade=saturate(1-pow(d/light.positionRange.w,4));
  float3 incident=light.colorIntensity.rgb*light.colorIntensity.w*(fade*fade/max(d*d,.04))*cone*(light.options.z>.5?ShadowTransmittance(OffsetRayOrigin(hit.surface.position,hit.surface.geometry.xyz),light.positionRange.xyz):1);
  result+=lightWeight*RTXCR_EvalBssrdf(s,incident,cosine);

@@ -75,6 +75,25 @@ cbuffer Decals:register(b0,space7){DecalData decals[RT_MAX_DECALS];};
 // Up to RT_MAX_LIGHTS local lights (counts.x); previous frame for temporal reuse.
 StructuredBuffer<LightData> lights : register(RT_LIGHT_REGISTER);
 StructuredBuffer<LightData> previousLights : register(RT_PREVIOUS_LIGHT_REGISTER);
+// Light grid (RtSceneLimits.h), rebuilt by LightGridMain every frame while regirOptions.y > 0 (more lights than RT_FULL_LIGHT_LOOP).
+RWStructuredBuffer<uint> lightGrid : register(u0, space11);
+float LightGridCellSize(uint level){return float(RT_LIGHT_GRID_CELL)*float(1u<<level);}
+int3 LightGridOrigin(uint level){return int3(floor(eye.xyz/LightGridCellSize(level)))-int3(RT_LIGHT_GRID_X,RT_LIGHT_GRID_Y,RT_LIGHT_GRID_Z)/2;}
+uint LightGridIndex(uint level,int3 cell){return ((level*RT_LIGHT_GRID_Z+uint(cell.z))*RT_LIGHT_GRID_Y+uint(cell.y))*RT_LIGHT_GRID_X+uint(cell.x);}
+// Every analytic light that can reach p: first entry and count in lightGrid. false: no complete list
+// (grid off, p outside every level, or more lights than RT_LIGHT_GRID_CAPACITY); sample all lights then.
+bool LightGridList(float3 p,out uint first,out uint count){
+    first=0;count=0;if(regirOptions.y<.5)return false;
+    [unroll]for(uint level=0;level<RT_LIGHT_GRID_LEVELS;++level){const int3 cell=int3(floor(p/LightGridCellSize(level)))-LightGridOrigin(level);
+        if(all(cell>=0)&&all(cell<int3(RT_LIGHT_GRID_X,RT_LIGHT_GRID_Y,RT_LIGHT_GRID_Z))){first=LightGridIndex(level,cell)*RT_LIGHT_GRID_STRIDE;count=lightGrid[first];++first;return count<=RT_LIGHT_GRID_CAPACITY;}}
+    return false;
+}
+// Lights a shading point considers: its grid cell's list, or all lights (first 0, count = all, grid false).
+struct LightList{uint first,count;bool grid;};
+LightList LightListAt(float3 p){LightList list;list.first=0;list.count=uint(counts.x);list.grid=false;uint first,count;if(list.count>RT_FULL_LIGHT_LOOP&&LightGridList(p,first,count)){list.first=first;list.count=count;list.grid=true;}return list;}
+uint LightListLight(LightList list,uint k){return list.grid?lightGrid[list.first+k]:k;}
+// Most lights of a list shaded exactly (one shadow ray each) before sampling takes over.
+uint LightListExact(LightList list){return list.grid?uint(RT_GRID_EXACT_LIGHTS):uint(RT_FULL_LIGHT_LOOP);}
 RWTexture2D<float4> bloomLevels[6] : register(u15);
 RWTexture2D<float4> nrdDiffuse:register(u21);
 RWTexture2D<float4> nrdSpecular:register(u22);
@@ -293,7 +312,7 @@ float3 DiffuseBrdf(float3 n,float3 v,float3 l,float3 color,float metallic){float
 // cost follows the lights near each pixel. 8 was too low for real rooms: a corridor of 15
 // lamps fell back to 2 RIS picks (ReSTIR DI then reused them) and RR smeared the noise into
 // warped, blotchy lighting on a still camera. 32 keeps such scenes exact.
-#define RT_FULL_LIGHT_LOOP 32
+// RT_FULL_LIGHT_LOOP (32) lives in RtSceneLimits.h: the renderer builds the light grid only above it.
 #define RT_LIGHT_SAMPLES 2
 #define RT_LIGHT_CANDIDATES 16
 float LightTarget(LightData l,float3 p){float3 d=l.positionRange.xyz-p;float distance2=dot(d,d),range=l.positionRange.w;if(l.colorIntensity.w<=0||distance2>=range*range)return 0;float fade=saturate(1-pow(sqrt(distance2)/range,4));return dot(l.colorIntensity.rgb,float3(.2126,.7152,.0722))*l.colorIntensity.w*fade*fade/max(distance2,.04);}
@@ -305,14 +324,22 @@ static bool rtIndirectLights=false;
 // traced; with 0 RR moved highlights with the floor and they tore and trailed while the camera moved.
 static float rtLightSpecularPeak=0,rtLightSpecularDistance=0;
 void NoteLightHighlight(float3 specular,float distance){const float peak=dot(specular,float3(.2126,.7152,.0722));if(peak>rtLightSpecularPeak){rtLightSpecularPeak=peak;rtLightSpecularDistance=distance;}}
-uint LightLoopCount(){const uint count=uint(counts.x);if(rtIndirectLights)return min(count,1u);return count<=RT_FULL_LIGHT_LOOP?count:RT_LIGHT_SAMPLES;}
+// The list is the point's light-grid cell when the scene has more than RT_FULL_LIGHT_LOOP lights, so a point
+// reached by at most 32 of 10000 lights is still shaded exactly.
+uint LightLoopCount(LightList list){const uint count=list.count;if(rtIndirectLights)return min(count,1u);return count<=LightListExact(list)?count:RT_LIGHT_SAMPLES;}
 // Light index for loop iteration k and its estimator weight (exactly 1 in the full loop).
-uint LightLoopIndex(uint k,float3 p,inout uint seed,out float weight){
-    uint count=uint(counts.x);weight=1;if(count<=(rtIndirectLights?1u:uint(RT_FULL_LIGHT_LOOP)))return k;
+uint LightLoopIndex(uint k,LightList list,float3 p,inout uint seed,out float weight){
+    uint count=list.count;weight=1;if(count<=(rtIndirectLights?1u:LightListExact(list)))return LightListLight(list,k);
     uint selected=0;float selectedTarget=0,sum=0;
+    if(list.grid){
+        // Grid list: one candidate per stratum (min(count, RT_LIGHT_CANDIDATES) equal slices, a short list is enumerated).
+        // Each light lies in one stratum, so its RIS weight is target * stratum size (disjoint strategies, no 1/M).
+        const uint strata=min(count,uint(RT_LIGHT_CANDIDATES));
+        for(uint c=0;c<strata;++c){const uint begin=c*count/strata,size=(c+1)*count/strata-begin;uint i=LightListLight(list,begin+min(uint(Random(seed)*float(size)),size-1));float target=LightTarget(lights[i],p),w=target*float(size);sum+=w;if(w>0&&Random(seed)*sum<w){selected=i;selectedTarget=target;}}
+        weight=selectedTarget>0?sum/(selectedTarget*float(LightLoopCount(list))):0;return selected;}
     for(uint c=0;c<RT_LIGHT_CANDIDATES;++c){uint i=min(uint(Random(seed)*count),count-1);float target=LightTarget(lights[i],p);sum+=target;if(target>0&&Random(seed)*sum<target){selected=i;selectedTarget=target;}}
     // RIS: (1/M) sum(target/sourcePdf) / target(selected), source pdf 1/count, averaged over the samples.
-    weight=selectedTarget>0?sum*float(count)/(float(RT_LIGHT_CANDIDATES)*selectedTarget*float(LightLoopCount())):0;
+    weight=selectedTarget>0?sum*float(count)/(float(RT_LIGHT_CANDIDATES)*selectedTarget*float(LightLoopCount(list))):0;
     return selected;
 }
 #if E999_NEURAL_SHADER
@@ -320,8 +347,9 @@ uint LightLoopIndex(uint k,float3 p,inout uint seed,out float weight){
 #endif
 float3 Direct(float3 p,float3 n,float3 v,float3 color,float roughness,float metallic,inout uint seed,out float3 diffuseLight) {
     diffuseLight=0;float3 result=0; float3 f0=lerp(.04.xxx,color,metallic);
-    for(uint k=0;k<LightLoopCount();++k) {
-        float lightWeight;uint i=LightLoopIndex(k,p,seed,lightWeight);if(lightWeight<=0)continue;
+    const LightList lightList=LightListAt(p);const uint lightLoops=LightLoopCount(lightList);
+    for(uint k=0;k<lightLoops;++k) {
+        float lightWeight;uint i=LightLoopIndex(k,lightList,p,seed,lightWeight);if(lightWeight<=0)continue;
         LightData l=lights[i]; float3 delta=l.positionRange.xyz-p;
         float distance=length(delta); if(distance>=l.positionRange.w || l.colorIntensity.w<=0) continue;
         float3 direction=delta/max(distance,.001); float ndl=saturate(dot(n,direction)); if(ndl<=0) continue;
@@ -421,9 +449,9 @@ float3 CameraFogWithTransmission(float3 color,RayDesc cameraRay,float depth,inou
     float3 position=cameraRay.Origin+cameraRay.Direction*sampleDistance,scattering=0;
     uint lightCount=uint(counts.x+diOptions.w);
     if(lightCount>0){
-        uint index=PtChooseLight(Random(seed));RAB_Surface volume=RAB_EmptySurface();volume.position=position;
+        uint index=PtChooseLightAt(Random(seed),position);RAB_Surface volume=RAB_EmptySurface();volume.position=position;
         float2 lightUv;lightUv.x=Random(seed);lightUv.y=Random(seed);RAB_LightSample light=RAB_SamplePolymorphicLight(RAB_LoadLightInfo(index,false),volume,lightUv);ApplyEmissionMap(light,index,lightUv);
-        float3 delta=light.position-position;if(dot(delta,delta)>1e-8)scattering+=light.incident/PtLightSelectionPdf(index)*FogPhase(dot(normalize(delta),cameraRay.Direction))*(light.shadow?ShadowTransmittance(position,light.position):1);
+        float3 delta=light.position-position;if(dot(delta,delta)>1e-8)scattering+=light.incident/PtLightSelectionPdfAt(index,position)*FogPhase(dot(normalize(delta),cameraRay.Direction))*(light.shadow?ShadowTransmittance(position,light.position):1);
     }
     // Sky and sun in-scattering (shadowed sun samples give light shafts).
     [loop]for(uint k=SkyLightFirst();k<2;++k){float3 skyDirection,skyRadiance;float skyPdf,skyDistance;SkyLightSample(k,seed,skyDirection,skyRadiance,skyPdf,skyDistance);scattering+=skyRadiance*(FogPhase(dot(skyDirection,cameraRay.Direction))/skyPdf)*ShadowTransmittance(position,position+skyDirection*skyDistance);}
@@ -638,8 +666,8 @@ uint flags=(uint)o.uvMesh.w;
         float emissionWeight=1;/* flag 16384: emissive but not in the light list (particles) */if(!previousDelta&&lightingOptions.x>0&&any(o.emissionGlass.rgb>0)&&(flags&16384)==0)emissionWeight=PowerHeuristic(previousPdf,EmissivePdf(id,(q.CommittedPrimitiveIndex()+q.CommittedGeometryIndex()),previousSurface,p));
         float3 direct=0,directDiffuse=0,emissiveDiffuse=0,skyDiffuse=0;const bool rtxdiDirect=bounce==0&&diOptions.x>.5&&character==0;
         if(rtxdiDirect){RAB_Surface surface=RAB_EmptySurface();surface.position=p;surface.depth=length(p-eye.xyz);surface.normal=n;surface.roughness=roughness;surface.color=color;surface.metallic=metallic;surface.view=-ray.Direction;surface.objectId=id+1;surface.occlusionLoss=1-occlusion;direct=DirectRtxdi(pixel,surface,previousPosition,directDiffuse);restirPrimaryUsed=true;}
-        // With ReSTIR DI, a few analytic lights are still shaded exactly here (RtxdiFirstLight).
-        if(!rtxdiDirect||RtxdiExactAnalyticLights()){float3 analyticDiffuse;rtIndirectLights=bounce>0;direct+=Direct(p,n,-ray.Direction,color,roughness,metallic,seed,analyticDiffuse);rtIndirectLights=false;directDiffuse+=analyticDiffuse;}
+        // With ReSTIR DI, the analytic lights of points reached by at most RT_FULL_LIGHT_LOOP of them are still shaded exactly here.
+        if(!rtxdiDirect||RtxdiExactAnalyticLightsAt(p)){float3 analyticDiffuse;rtIndirectLights=bounce>0;direct+=Direct(p,n,-ray.Direction,color,roughness,metallic,seed,analyticDiffuse);rtIndirectLights=false;directDiffuse+=analyticDiffuse;}
         if(!rtxdiDirect){if(pathOptions.x>.5)direct+=DirectEmissive(p,n,-ray.Direction,color,roughness,metallic,seed,bounce+1<(uint)pathOptions.y,emissiveDiffuse);directDiffuse+=emissiveDiffuse;}
         direct+=DirectSky(p,n,-ray.Direction,color,roughness,metallic,seed,bounce+1<(uint)pathOptions.y,skyDiffuse,pathOptions.x>.5);directDiffuse+=skyDiffuse;
         {float3 fireDiffuse;direct+=FluidFireDirect(p,n,-ray.Direction,color,roughness,metallic,seed,fireDiffuse);directDiffuse+=fireDiffuse;}
@@ -896,6 +924,33 @@ groupshared uint exposureBinWeight[EXPOSURE_BINS];groupshared int exposureBinLog
     const uint2 triangleData=emissiveTriangles[thread.x];const ObjectData o=objects[triangleData.x];const uint mesh=uint(o.uvMesh.z),t=triangleData.y*3;
     const uint i[3]={indices[NonUniformResourceIndex(mesh)][t],indices[NonUniformResourceIndex(mesh)][t+1],indices[NonUniformResourceIndex(mesh)][t+2]};
     [unroll]for(uint k=0;k<3;++k){emissiveCache[thread.x*6+k]=float4(mul(float4(VertexPosition(mesh,i[k]),1),o.world).xyz,0);emissiveCache[thread.x*6+3+k]=float4(mul(float4(VertexPreviousPosition(mesh,i[k]),1),o.previousWorld).xyz,0);}}
+// Light grid build: one group per 4x4x4 block of cells. Each chunk of 64 lights is culled against the block
+// (one light per thread), the survivors are compacted in light order into shared memory, and every thread
+// then tests them against its own cell. A light belongs to a cell when its current or previous range sphere
+// (padded by RT_LIGHT_GRID_PAD) touches the cell, so lists stay complete for both frames' temporal reuse.
+groupshared float4 gridCurrent[64],gridPrevious[64];groupshared uint gridIndex[64],gridWaveTotals[64];
+float4 GridSphere(LightData l){return float4(l.positionRange.xyz,l.colorIntensity.w>0&&l.positionRange.w>0?l.positionRange.w+RT_LIGHT_GRID_PAD:-1);}
+bool GridTouches(float4 sphere,float3 lo,float3 hi){if(sphere.w<0)return false;const float3 d=max(max(lo-sphere.xyz,sphere.xyz-hi),0);return dot(d,d)<=sphere.w*sphere.w;}
+[numthreads(64,1,1)]void LightGridMain(uint3 group:SV_GroupID,uint thread:SV_GroupIndex){
+    const uint3 blocks=uint3(RT_LIGHT_GRID_X,RT_LIGHT_GRID_Y,RT_LIGHT_GRID_Z)/4;const uint perLevel=blocks.x*blocks.y*blocks.z,level=group.x/perLevel,b=group.x%perLevel;
+    const int3 block=int3(b%blocks.x,(b/blocks.x)%blocks.y,b/(blocks.x*blocks.y))*4,cell=block+int3(thread%4,(thread/4)%4,thread/16);
+    const float size=LightGridCellSize(level);const int3 origin=LightGridOrigin(level);
+    // A little slack so points on a cell face (floor() rounding in LightGridList) never miss a light.
+    const float slack=size*1e-3;const float3 blockLo=float3(origin+block)*size-slack,blockHi=blockLo+4*size+2*slack,lo=float3(origin+cell)*size-slack,hi=lo+size+2*slack;
+    const uint first=LightGridIndex(level,cell)*RT_LIGHT_GRID_STRIDE,total=uint(counts.x),lanes=WaveGetLaneCount(),wave=thread/lanes,waves=(64+lanes-1)/lanes;uint count=0;
+    for(uint chunk=0;chunk<total;chunk+=64){
+        const uint i=chunk+thread;float4 current=-1,previous=-1;if(i<total){current=GridSphere(lights[i]);previous=GridSphere(previousLights[i]);}
+        const bool touches=GridTouches(current,blockLo,blockHi)||GridTouches(previous,blockLo,blockHi);
+        const uint offset=WavePrefixCountBits(touches),waveTotal=WaveActiveCountBits(touches);if(WaveIsFirstLane())gridWaveTotals[wave]=waveTotal;
+        GroupMemoryBarrierWithGroupSync();
+        uint before=0,survivors=0;for(uint w=0;w<waves;++w){if(w<wave)before+=gridWaveTotals[w];survivors+=gridWaveTotals[w];}
+        if(touches){gridCurrent[before+offset]=current;gridPrevious[before+offset]=previous;gridIndex[before+offset]=i;}
+        GroupMemoryBarrierWithGroupSync();
+        for(uint k=0;k<survivors;++k)if(GridTouches(gridCurrent[k],lo,hi)||GridTouches(gridPrevious[k],lo,hi)){if(count<RT_LIGHT_GRID_CAPACITY)lightGrid[first+1+count]=gridIndex[k];++count;}
+        GroupMemoryBarrierWithGroupSync();
+    }
+    lightGrid[first]=count;
+}
 [numthreads(256,1,1)]
 void ExposureMain(uint3 thread:SV_GroupThreadID){
     uint i=thread.x;uint2 size=uint2(counts.zw);if(i<EXPOSURE_BINS){exposureBinWeight[i]=0;exposureBinLog[i]=0;}GroupMemoryBarrierWithGroupSync();

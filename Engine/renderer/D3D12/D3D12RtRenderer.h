@@ -123,6 +123,11 @@ bool HdriActive()const{return m_Hdri&&!m_AtmosphereSettings.enabled;}
     void SetReGirEnabled(D3D12CommandContext&,bool);
     UINT64 ReGirDispatchCount()const{return m_ReGirDispatches;}
     ID3D12Resource* ReGirBuffer()const{return m_ReGirRis.Get();}
+    // Light grid (RtSceneLimits.h): on by default, built each frame the scene has more than RT_FULL_LIGHT_LOOP lights.
+    // Turning it off (comparison tests only) samples every light at every point as before.
+    void SetLightGridEnabled(bool enabled){m_LightGridEnabled=enabled;}
+    UINT64 LightGridBuildCount()const{return m_LightGridBuilds;}
+    ID3D12Resource* LightGridBuffer()const{return m_LightGrid.Get();}
     void SetReStirGiEnabled(D3D12CommandContext&,bool enabled);
     ID3D12Resource* GiReservoirBuffer()const{return m_GiReservoirs.Get();} // Optional diagnostic readback; caller must drain.
     UINT GiReservoirSide()const{return UINT((m_Serial-1)%2);}
@@ -209,6 +214,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource> m_Output,m_History,m_EmissiveObjects,m_MeshStrides;UINT m_EmissiveCount=0,m_EmissiveTriangleCount=0;
     Microsoft::WRL::ComPtr<ID3D12Resource> m_DiReservoirs,m_DiSurfaces,m_DiNeighbors,m_EmissiveTriangles,m_EmissiveCache;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_EmissiveCacheState;bool m_ReStir=false,m_ReStirGi=false;
     Microsoft::WRL::ComPtr<ID3D12Resource> m_GiReservoirs,m_ReGirRis;bool m_ReGir=false;UINT64 m_ReGirDispatches=0;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_LightGrid;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_LightGridState;bool m_LightGridEnabled=true,m_LightGridActive=false;UINT64 m_LightGridBuilds=0;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_Objects;std::vector<unsigned char> m_ObjectData;std::vector<DirectX::XMFLOAT4X4> m_PreviousTransforms;
     // Persistently mapped per-slot object buffers; only objects changed since the slot's last
     // use are copied (A-6). Static large scenes no longer re-upload every object each frame.

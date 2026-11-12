@@ -2,7 +2,8 @@
 // 1) Unbiasedness: 4 lights (exact loop) vs the same 4 + 1000 out-of-range lights
 //    (RIS path) must converge to the same accumulated radiance.
 // 2) 1024 active lights render finite results with and without ReSTIR DI.
-// 3) Scene rejects light 1025; raster keeps the 8 most important for a viewpoint.
+// 3) 10000 lights with the light grid keep the mean of sampling every light (with and without ReSTIR DI) at far less noise.
+// 4) Scene rejects light 16385; raster keeps the 8 most important for a viewpoint.
 #include "Engine/renderer/D3D12/D3D12RtRenderer.h"
 #include "Engine/renderer/D3D12/D3D12CommandContext.h"
 #include "Engine/renderer/resources/CubeMesh.h"
@@ -85,8 +86,34 @@ int main(int argc,char** argv){try{
      renderer.SetReStirEnabled(device,context,true);const double grid0=accumulate(mixed,256);renderer.SetReGirEnabled(context,true);const double grid1=accumulate(mixed,256);renderer.SetReGirEnabled(context,false);renderer.SetReStirEnabled(device,context,false);
      const double gridError=std::abs(grid1-grid0)/std::max(grid0,1e-9);std::cout<<"1024 lights + emissive panel ReSTIR DI="<<grid0<<" with ReGIR="<<grid1<<" relative="<<gridError<<'\n';
      Need(grid0>.001,"Mixed light scene rendered no light");Need(gridError<.03,"ReGIR changes the mean of ReSTIR DI");}
-    bool rejected=false;try{full.AddLight(Light{});}catch(const std::length_error&){rejected=true;}Need(rejected,"Light 1025 was accepted");
+    // Light grid (RtSceneLimits.h): 10000 lights over an 80 x 80 m floor seen from above. Every point only considers its cell's
+    // list, which must hold every light that can reach it, so the mean equals sampling all lights (grid off), with and without
+    // ReSTIR DI. The field puts a few lights on most points (shaded exactly) and more on some (RIS over the list); a cluster of
+    // 300 overflows its cells (more than RT_LIGHT_GRID_CAPACITY: those points fall back to all lights).
+    {Scene field;{SceneObject floor;floor.mesh=cube;floor.transform.scale={80,.1f,80};floor.transform.position={0,-.6f,0};floor.material.baseColor={.7f,.7f,.7f,1};floor.material.roughness=.6f;field.Add(floor);
+      SceneObject box;box.mesh=cube;box.material.baseColor={.7f,.6f,.5f,1};field.Add(box);}
+     unsigned state=7;const auto random=[&]{state=state*1664525u+1013904223u;return float(state>>8)/16777216.f;};
+     for(unsigned i=0;i<9700;++i){Light l;l.position={-40+80*random(),-.4f+1.6f*random(),-40+80*random()};l.range=1.2f+1.2f*random();l.intensity=.6f;l.color={1,.8f+.2f*random(),.6f+.3f*random()};l.castsShadow=(i%2)==0;field.AddLight(l);}
+     for(unsigned i=0;i<300;++i){Light l;l.position={2.5f+1.2f*(random()-.5f),-.3f+random(),1.5f+1.2f*(random()-.5f)};l.range=2.5f;l.intensity=.05f;l.color={.6f,.8f,1};l.castsShadow=(i%3)==0;field.AddLight(l);}
+     Need(field.GetLights().size()==10000,"Field scene did not keep 10000 lights");
+     const XMFLOAT3 high{0,5,-4};XMFLOAT4X4 fieldVp;XMStoreFloat4x4(&fieldVp,XMMatrixLookAtLH(XMLoadFloat3(&high),XMVectorSet(.5f,-.5f,.5f,1),XMVectorSet(0,1,0,0))*XMMatrixPerspectiveFovLH(1.2f,1,.1f,300));
+     // Mean and per-pixel frame-to-frame change (noise) of independent frames.
+     const auto measure=[&](unsigned frames,double& noise){context.WaitForGpu();renderer.SetAccumulationEnabled(false);renderer.Prepare(device,context,field);double sum=0,change=0,level=0;std::vector<float> previous,current;
+      for(unsigned i=0;i<frames;++i){context.RenderRt(target.Get(),renderer,field,fieldVp,high,false);sum+=Energy(device,context,renderer,&current);
+       if(!previous.empty()){for(size_t k=0;k<current.size();++k){change+=std::abs(double(current[k])-previous[k]);level+=current[k];}}previous.swap(current);}
+      noise=change/std::max(level,1e-9);return sum/frames;};
+     double noiseAll=0,noiseGrid=0,noiseReuse=0;const UINT64 builds=renderer.LightGridBuildCount();
+     renderer.SetLightGridEnabled(false);const double all=measure(quick?384:768,noiseAll);renderer.SetLightGridEnabled(true);
+     const double grid=measure(256,noiseGrid);Need(renderer.LightGridBuildCount()>builds,"Light grid was not built for 10000 lights");
+     renderer.SetReStirEnabled(device,context,true);const double reuse=measure(256,noiseReuse);renderer.SetReStirEnabled(device,context,false);
+     const double gridError=std::abs(grid-all)/std::max(all,1e-9),reuseError=std::abs(reuse-all)/std::max(all,1e-9);
+     std::cout<<"10000 lights all="<<all<<" grid="<<grid<<" (relative "<<gridError<<") grid+ReSTIR DI="<<reuse<<" (relative "<<reuseError<<"); frame-to-frame noise all="<<noiseAll<<" grid="<<noiseGrid<<" grid+DI="<<noiseReuse<<'\n';
+     Need(all>.001,"10000-light field is unlit");Need(gridError<.03,"Light grid changes the mean of the light loop");Need(reuseError<.03,"Light grid changes the mean of ReSTIR DI");
+     // Measured 2026-11-12: all 1.84, grid 1.13 (2 picks from the list), grid + ReSTIR DI 0.29.
+     Need(noiseGrid<.75*noiseAll&&noiseReuse<.25*noiseAll,"Light grid did not reduce light sampling noise");}
+    while(full.GetLights().size()<Scene::MaxLights)full.AddLight(Light{});Need(full.GetLights().size()==16384,"Scene did not take 16384 lights");
+    bool rejected=false;try{full.AddLight(Light{});}catch(const std::length_error&){rejected=true;}Need(rejected,"Light 16385 was accepted");
     auto raster=SelectImportantLights(full.GetLights(),eye,Scene::MaxRasterLights);Need(raster.size()==Scene::MaxRasterLights,"Raster light selection size");
     context.WaitForGpu();for(UINT64 i=0;i<messages->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T size=0;messages->GetMessage(i,nullptr,&size);std::vector<unsigned char> storage(size);auto* message=reinterpret_cast<D3D12_MESSAGE*>(storage.data());Check(messages->GetMessage(i,message,&size));if(message->Severity<=D3D12_MESSAGE_SEVERITY_ERROR)throw std::runtime_error(message->pDescription);}
-    std::cout<<"RT 1024-light buffers, unbiased RIS light loop, ReSTIR DI, light limit and raster top-8 "<<(quick?"debug layer":"GPU validation")<<" passed.\n";return 0;
+    std::cout<<"RT 16384-light buffers, unbiased RIS light loop, ReSTIR DI, light grid, light limit and raster top-8 "<<(quick?"debug layer":"GPU validation")<<" passed.\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

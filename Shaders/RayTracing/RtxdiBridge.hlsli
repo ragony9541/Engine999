@@ -44,7 +44,12 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel,bool previous){
 // ReSTIR DI resamples only the mesh lights after them. Picking one of a handful of spot lights per
 // pixel left coarse noise in lit floor pools that DLSS RR smeared into wrinkles while the camera moved.
 uint RtxdiFirstLight(){return uint(counts.x)<=RT_FULL_LIGHT_LOOP?uint(counts.x):0;}
-bool RtxdiExactAnalyticLights(){return RtxdiFirstLight()>0;}
+// Per point with the light grid: where at most RT_FULL_LIGHT_LOOP analytic lights reach p (its cell list), Direct() shades them
+// exactly and ReSTIR DI leaves them out (zero target there, see RAB_SamplePolymorphicLight), so 10000 street lamps a few of
+// which reach each point are noise-free like a 15-lamp room.
+bool RtxdiExactAnalyticLightsAt(float3 p){const LightList list=LightListAt(p);return list.count<=LightListExact(list);}
+// Set while DirectRtxdi runs: analytic lights then have zero target at surfaces where Direct() shades them exactly.
+static bool rtDiAnalyticExclusion=false;
 // ReSTIR PT samples the sun as one virtual light after the analytic and mesh lights (PT next-event estimation and
 // its reuse only; DI/ReGIR never select it). Without it bounce light from the sun reached secondary vertices only
 // when a BSDF ray happened to hit the 0.5 degree sun disk, so sun-lit scenes lost their indirect light under PT.
@@ -56,6 +61,11 @@ bool PtSunLight(uint index){return sunIrradiance.w>.5&&index==PtSunLightIndex();
 float PtAnalyticChoice(){return counts.x<.5?0:(diOptions.w<.5?1:.5);}
 float PtLightSelectionPdf(uint index){float a=PtAnalyticChoice();return index<uint(counts.x)?a/max(counts.x,1):(1-a)/max(diOptions.w,1);}
 uint PtChooseLight(float u){float a=PtAnalyticChoice();if(u<a)return min(uint(u/a*counts.x),uint(counts.x)-1);return uint(counts.x)+min(uint((u-a)/(1-a)*diOptions.w),uint(diOptions.w)-1);}
+// Same split for one-sample estimators at a point (fog, volume and fluid in-scattering): the analytic half picks from the point's
+// light-grid list instead of all lights. An empty complete list returns light 0, which cannot reach p (zero contribution).
+// ReSTIR PT keeps PtChooseLight: its shifts re-evaluate the selection pdf at moved vertices.
+uint PtChooseLightAt(float u,float3 p){float a=PtAnalyticChoice();if(u>=a)return PtChooseLight(u);const LightList list=LightListAt(p);if(!list.grid)return PtChooseLight(u);if(list.count==0)return 0;return LightListLight(list,min(uint(u/a*float(list.count)),list.count-1));}
+float PtLightSelectionPdfAt(uint index,float3 p){if(index>=uint(counts.x))return PtLightSelectionPdf(index);const LightList list=LightListAt(p);return PtAnalyticChoice()/max(float(list.count),1);}
 int RAB_TranslateLightIndex(uint index,bool currentToPrevious){return index<uint(counts.x+diOptions.w)||PtSunLight(index)?int(index):-1;}
 RAB_LightInfo RAB_LoadLightInfo(uint index,bool previous){RAB_LightInfo light;light.index=index;light.previous=previous;return light;}
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light,RAB_Surface surface,float2 uv){
@@ -74,6 +84,7 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light,RAB_Surface surfa
         // evaluate a final sample apply ApplyEmissionMap, which keeps the estimate unbiased.
         sample.radiance=o.emissionGlass.rgb;sample.solidAnglePdf=squaredDistance/max(.5*abs(dot(areaNormal,delta*rsqrt(squaredDistance))),1e-12);incident=sample.radiance/sample.solidAnglePdf;
     }else{
+        if(rtDiAnalyticExclusion&&RtxdiExactAnalyticLightsAt(surface.position))return sample;
         LightData l;if(light.previous)l=previousLights[light.index];else l=lights[light.index];sample.shadow=l.options.z>.5;float z=1-2*uv.x,r=sqrt(max(0,1-z*z)),angle=uv.y*6.2831853;
         sample.position=l.positionRange.xyz+.08*float3(r*cos(angle),z,r*sin(angle));float3 delta=sample.position-surface.position;float distance=length(delta);if(distance<.001||distance>=l.positionRange.w||l.colorIntensity.w<=0)return sample;
         float3 direction=delta/distance;float cone=l.options.x>.5?smoothstep(l.options.y,l.directionInner.w,dot(-direction,l.directionInner.xyz)):1;
@@ -126,14 +137,24 @@ RTXDI_ReservoirBufferParameters DiBufferParameters(){RTXDI_ReservoirBufferParame
 #include "RtxdiGiBridge.hlsli"
 void StoreEmptyDi(uint2 pixel){if(giOptions.x>.5){RTXDI_StoreGIReservoir(RTXDI_EmptyGIReservoir(),DiBufferParameters(),pixel,uint(diOptions.z));if(giOptions.z>.5)RTXDI_StoreGIReservoir(RTXDI_EmptyGIReservoir(),DiBufferParameters(),pixel,2);}if(diOptions.x<.5&&giOptions.x<.5&&ptOptions.x<.5)return;diSurfaces[uint(diOptions.z)*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=RAB_EmptySurface();if(diOptions.x>.5)RTXDI_StoreDIReservoir(RTXDI_EmptyDIReservoir(),DiBufferParameters(),pixel,uint(diOptions.z));}
 float3 DirectRtxdi(uint2 pixel,RAB_Surface surface,float3 previousPosition,out float3 diffuseLight){
-    diffuseLight=0;
-    uint side=uint(diOptions.z),lightCount=uint(counts.x+diOptions.w)-RtxdiFirstLight();diSurfaces[side*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=surface;
+    diffuseLight=0;rtDiAnalyticExclusion=true;
+    uint side=uint(diOptions.z);diSurfaces[side*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=surface;
     RTXDI_RandomSamplerState rng=RTXDI_InitRandomSampler(pixel,uint(parameters.z),1);RTXDI_DIReservoir initial=RTXDI_EmptyDIReservoir();RAB_LightSample selected=RAB_EmptyLightSample();
-    // With ReGIR: 8 candidates from the grid (analytic lights) and 8 uniform over emissive triangles. The two regions are disjoint, so
-    // each candidate's weight is normalised by its own strategy's count (x2 of the 16 that FinalizeResampling divides by).
-    const bool regir=regirOptions.x>.5&&RegirAnalyticLights().numLights>0;const bool split=regir&&diOptions.w>.5;
-    RTXDI_LocalLightSelectionContext selection,emissive=RTXDI_InitializeLocalLightSelectionContextUniform(RegirEmissiveLights());if(regir)selection=RegirSelection(surface,rng);else selection=RTXDI_InitializeLocalLightSelectionContextUniform(RegirLights());
-    if(lightCount>0)for(uint i=0;i<16;++i){uint light;float invSourcePdf;RAB_LightInfo info;if(split&&i>=8)RTXDI_SelectNextLocalLight(emissive,RTXDI_GetNextRandom(rng),info,light,invSourcePdf);else RTXDI_SelectNextLocalLight(selection,RTXDI_GetNextRandom(rng),info,light,invSourcePdf);if(split)invSourcePdf*=2;float2 uv=float2(RTXDI_GetNextRandom(rng),RTXDI_GetNextRandom(rng));RAB_LightSample candidate=RAB_SamplePolymorphicLight(info,surface,uv);if(RTXDI_StreamSample(initial,light,uv,RTXDI_GetNextRandom(rng),RAB_GetLightSampleTargetPdfForSurface(candidate,surface),invSourcePdf))selected=candidate;}
+    // Analytic candidates: none where Direct() shades this point's lights exactly; else its light-grid list (uniform, every light
+    // that can reach it); else (no complete list) the ReGIR cell or all analytic lights. With both analytic and emissive candidates,
+    // 8 come from each. The two regions are disjoint, so each candidate's weight is normalised by its own strategy's count
+    // (x2 of the 16 that FinalizeResampling divides by).
+    const LightList list=LightListAt(surface.position);const bool exact=list.count<=LightListExact(list),gridList=!exact&&list.grid;
+    const uint emissiveCount=uint(diOptions.w),analyticCount=exact?0:list.count,lightCount=analyticCount+emissiveCount;
+    const bool regir=!exact&&!gridList&&regirOptions.x>.5&&RegirAnalyticLights().numLights>0;const bool split=(regir||gridList)&&emissiveCount>0;
+    RTXDI_LocalLightSelectionContext selection,emissive=RTXDI_InitializeLocalLightSelectionContextUniform(RegirEmissiveLights());if(regir)selection=RegirSelection(surface,rng);else if(exact)selection=emissive;else selection=RTXDI_InitializeLocalLightSelectionContextUniform(RegirLights());
+    // Grid list: one candidate per stratum of the list (8 strata beside 8 emissive candidates, else 16; a short list is enumerated).
+    // FinalizeResampling divides by the total M, so a stratum candidate carries stratum size * M and an emissive one E * M / 8.
+    const uint strata=gridList?min(list.count,split?8u:16u):0u,candidates=gridList?strata+(split?8u:0u):16u;
+    if(lightCount>0)for(uint i=0;i<candidates;++i){uint light;float invSourcePdf;RAB_LightInfo info;const float u=RTXDI_GetNextRandom(rng);
+        if(gridList){if(i<strata){const uint begin=i*list.count/strata,size=(i+1)*list.count/strata-begin;light=LightListLight(list,begin+min(uint(u*float(size)),size-1));info=RAB_LoadLightInfo(light,false);invSourcePdf=float(size*candidates);}
+                     else{RTXDI_SelectNextLocalLight(emissive,u,info,light,invSourcePdf);invSourcePdf*=float(candidates)/8;}}
+        else{if(split&&i>=8)RTXDI_SelectNextLocalLight(emissive,u,info,light,invSourcePdf);else RTXDI_SelectNextLocalLight(selection,u,info,light,invSourcePdf);if(split)invSourcePdf*=2;}float2 uv=float2(RTXDI_GetNextRandom(rng),RTXDI_GetNextRandom(rng));RAB_LightSample candidate=RAB_SamplePolymorphicLight(info,surface,uv);if(RTXDI_StreamSample(initial,light,uv,RTXDI_GetNextRandom(rng),RAB_GetLightSampleTargetPdfForSurface(candidate,surface),invSourcePdf))selected=candidate;}
     RTXDI_FinalizeResampling(initial,1,initial.M);RTXDI_DIReservoir reservoir=initial;
     RTXDI_ReservoirBufferParameters buffers=DiBufferParameters();
     if(diOptions.y>.5&&lightCount>0){
@@ -150,8 +171,8 @@ float3 DirectRtxdi(uint2 pixel,RAB_Surface surface,float3 previousPosition,out f
         reuse.uniformRandomNumber=RTXDI_JenkinsHash(uint(parameters.z));
         int2 temporalPixel;reservoir=RTXDI_DISpatioTemporalResampling(pixel,surface,initial,rng,motion,side^1,runtime,buffers,reuse,temporalPixel,selected);
     }
-    if(!RTXDI_IsValidDIReservoir(reservoir)){RTXDI_StoreDIReservoir(reservoir,buffers,pixel,side);return 0;}
-    selected=RAB_SamplePolymorphicLight(RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir),false),surface,RTXDI_GetDIReservoirSampleUV(reservoir));ApplyEmissionMap(selected,RTXDI_GetDIReservoirLightIndex(reservoir),RTXDI_GetDIReservoirSampleUV(reservoir));
+    if(!RTXDI_IsValidDIReservoir(reservoir)){rtDiAnalyticExclusion=false;RTXDI_StoreDIReservoir(reservoir,buffers,pixel,side);return 0;}
+    selected=RAB_SamplePolymorphicLight(RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir),false),surface,RTXDI_GetDIReservoirSampleUV(reservoir));rtDiAnalyticExclusion=false;ApplyEmissionMap(selected,RTXDI_GetDIReservoirLightIndex(reservoir),RTXDI_GetDIReservoirSampleUV(reservoir));
     const float3 visibility=selected.shadow?ShadowTransmittance(OffsetRayOrigin(surface.position,surface.normal),selected.position):1;
     const float invPdf=RTXDI_GetDIReservoirInvPdf(reservoir);
     // Final visibility reuse: the stored reservoir carries this pixel's shadow result and an occluded

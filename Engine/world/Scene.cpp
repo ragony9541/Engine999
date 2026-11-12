@@ -6,7 +6,7 @@ namespace e999
 {
     std::size_t Scene::AddLight(Light light)
     {
-        if (m_Lights.size() >= MaxLights) throw std::length_error("Scene supports at most 1024 local lights.");
+        if (m_Lights.size() >= MaxLights) throw std::length_error("Scene supports at most 16384 local lights.");
         m_Lights.push_back(std::move(light));
         return m_Lights.size() - 1;
     }

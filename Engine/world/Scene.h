@@ -62,7 +62,7 @@ namespace e999
     {
     public:
         // RT consumes every light (RT_MAX_LIGHTS); raster draws the most important MaxRasterLights.
-        static constexpr std::size_t MaxLights = 1024;
+        static constexpr std::size_t MaxLights = 16384;
         static constexpr std::size_t MaxRasterLights = 8;
         // Render objects (model parts). Matches RT_MAX_OBJECTS; RtSceneLimits.h asserts it.
         static constexpr std::size_t MaxObjects = 65536;

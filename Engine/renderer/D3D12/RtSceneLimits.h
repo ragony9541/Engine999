@@ -24,7 +24,7 @@
 #define RT_EMISSIVE_SLOT 49154
 #define RT_PREVIOUS_SLOT 49158
 // Local lights live in root-SRV structured buffers (current and previous frame).
-#define RT_MAX_LIGHTS 1024
+#define RT_MAX_LIGHTS 16384
 #define RT_LIGHT_REGISTER t49159
 #define RT_PREVIOUS_LIGHT_REGISTER t49160
 #define RT_LIGHT_SLOT 49159
@@ -56,3 +56,25 @@
 #define RT_REGIR_CELLS (16 * 16 * 16)
 #define RT_REGIR_LIGHTS_PER_CELL 512
 #define RT_REGIR_SLOTS (RT_REGIR_CELLS * RT_REGIR_LIGHTS_PER_CELL)
+
+// Light grid: camera-centred cascades of world cells, each listing every analytic light whose
+// range sphere (current or previous frame) touches the cell. A shading point only considers its
+// cell's list, so the cost and noise follow the lights that can reach it, not the scene total.
+// Level k has cells of RT_LIGHT_GRID_CELL * 2^k metres; a point uses the finest level containing it.
+// Each cell stores [count, light 0 .. light RT_LIGHT_GRID_CAPACITY-1]; a count above the capacity
+// means the list is incomplete and the point falls back to sampling every light.
+#define RT_LIGHT_GRID_X 32
+#define RT_LIGHT_GRID_Y 16
+#define RT_LIGHT_GRID_Z 32
+#define RT_LIGHT_GRID_LEVELS 4
+#define RT_LIGHT_GRID_CELL 2.0
+#define RT_LIGHT_GRID_CAPACITY 64
+#define RT_LIGHT_GRID_CELLS (RT_LIGHT_GRID_X * RT_LIGHT_GRID_Y * RT_LIGHT_GRID_Z * RT_LIGHT_GRID_LEVELS)
+#define RT_LIGHT_GRID_STRIDE (RT_LIGHT_GRID_CAPACITY + 1)
+// Lights sample a 0.08 m sphere (RAB_SamplePolymorphicLight); membership pads the range by this.
+#define RT_LIGHT_GRID_PAD 0.1
+// Points reached by at most this many analytic lights shade them exactly (PureRt.hlsl Direct()).
+#define RT_FULL_LIGHT_LOOP 32
+// With the light grid, points whose cell lists at most this many lights shade them exactly (one shadow ray each);
+// larger lists use RIS / ReSTIR DI over the list.
+#define RT_GRID_EXACT_LIGHTS 8

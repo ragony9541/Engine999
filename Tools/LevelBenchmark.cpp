@@ -91,6 +91,12 @@ int wmain(int argc,wchar_t** argv){try{
  if(hasCamera)place=[&](Camera& camera,float t){const XMFLOAT3 from{fixedCamera[0],fixedCamera[1],fixedCamera[2]},to{fixedCamera[3],fixedCamera[4],fixedCamera[5]};const float s=t*.3f;
   camera.LookAt({from.x+(to.x-from.x)*s,from.y+(to.y-from.y)*s,from.z+(to.z-from.z)*s},to);};
  std::cout<<"bounds min "<<minimum.x<<' '<<minimum.y<<' '<<minimum.z<<" max "<<maximum.x<<' '<<maximum.y<<' '<<maximum.z<<", ground "<<floorY<<(hasCamera?", fixed camera":"")<<"\n";
+ // E999_BENCH_LIGHTS=N scatters N shadowed point lights (fixed seed) over the level, 0.5..6 m above the ground;
+ // E999_BENCH_LIGHT_RANGE (m, default 6) and E999_BENCH_LIGHT_INTENSITY (default 4). E999_BENCH_NIGHT=1 turns the sky off.
+ if(const char* text=std::getenv("E999_BENCH_LIGHTS")){const unsigned n=unsigned(std::stoul(text));const float range=std::getenv("E999_BENCH_LIGHT_RANGE")?std::stof(std::getenv("E999_BENCH_LIGHT_RANGE")):6.f,intensity=std::getenv("E999_BENCH_LIGHT_INTENSITY")?std::stof(std::getenv("E999_BENCH_LIGHT_INTENSITY")):4.f;
+  unsigned state=12345;const auto random=[&]{state=state*1664525u+1013904223u;return float(state>>8)/16777216.f;};
+  for(unsigned i=0;i<n;++i){Light l;l.position={minimum.x+random()*size.x,floorY+.5f+random()*std::min(5.5f,std::max(.5f,size.y-1)),minimum.z+random()*size.z};l.range=range;l.intensity=intensity;l.color={1,.75f+.25f*random(),.5f+.4f*random()};level.AddLight(l);}
+  std::cout<<"benchmark lights: "<<n<<" (range "<<range<<" m)\n";}
  D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;desc.Width=Width;desc.Height=Height;desc.DepthOrArraySize=desc.MipLevels=desc.SampleDesc.Count=1;desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET|D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
  ComPtr<ID3D12Resource> target;Check(device.GetDevice()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&target)));
  D3D12_DESCRIPTOR_HEAP_DESC h{};h.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;h.NumDescriptors=1;ComPtr<ID3D12DescriptorHeap> rtvs;Check(device.GetDevice()->CreateDescriptorHeap(&h,IID_PPV_ARGS(&rtvs)));auto rtv=rtvs->GetCPUDescriptorHandleForHeapStart();D3D12_RENDER_TARGET_VIEW_DESC view{};view.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;view.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2D;device.GetDevice()->CreateRenderTargetView(target.Get(),&view,rtv);
@@ -133,7 +139,8 @@ int wmain(int argc,wchar_t** argv){try{
   const auto prepare=Clock::now();D3D12RtRenderer renderer(device);renderer.Resize(Width,Height);renderer.SetPathOptions(option("E999_BENCH_PATHGI",1)!=0,unsigned(option("E999_BENCH_BOUNCES",3)),true);renderer.SetReStirEnabled(device,context,option("E999_BENCH_DI",1)!=0);renderer.SetReStirGiEnabled(context,option("E999_BENCH_GI",1)!=0);if(option("E999_BENCH_REGIR",0))renderer.SetReGirEnabled(context,true);if(option("E999_BENCH_PT",0))renderer.SetReStirPtEnabled(context,true);/* E999_BENCH_PT=1: ReSTIR PT */renderer.SetBloom(true,.09f);renderer.SetFog(true,.0008f,6);
   // E999_BENCH_EXPOSURE=fixed keeps exposure at +1.5 EV (no auto exposure), so settle luma measures radiance only.
   const char* exposure=std::getenv("E999_BENCH_EXPOSURE");const bool fixedExposure=exposure&&std::string(exposure)=="fixed";
-  AtmosphereSettings sky;sky.enabled=true;sky.timeOfDay=15;sky.azimuth=30;renderer.SetAtmosphere(context,sky);renderer.SetAutoExposure(!fixedExposure,1.5f);
+  if(option("E999_BENCH_GRID",1)==0)renderer.SetLightGridEnabled(false); /* E999_BENCH_GRID=0: no light grid (comparison) */
+  AtmosphereSettings sky;sky.enabled=!std::getenv("E999_BENCH_NIGHT");sky.timeOfDay=15;sky.azimuth=30;renderer.SetAtmosphere(context,sky);renderer.SetAutoExposure(!fixedExposure,1.5f);
   // E999_BENCH_DENOISER=nrd forces NRD (what a game without nvngx_dlssd.dll gets); =none uses neither (still frames
   // accumulate, so the settled image is the exact mean of the per-frame estimator).
   const char* denoiser=std::getenv("E999_BENCH_DENOISER");const std::string denoiserName=denoiser?denoiser:"";
