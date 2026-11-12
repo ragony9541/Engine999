@@ -140,7 +140,8 @@ int wmain(int argc,wchar_t** argv){try{
   // E999_BENCH_EXPOSURE=fixed keeps exposure at +1.5 EV (no auto exposure), so settle luma measures radiance only.
   const char* exposure=std::getenv("E999_BENCH_EXPOSURE");const bool fixedExposure=exposure&&std::string(exposure)=="fixed";
   if(option("E999_BENCH_GRID",1)==0)renderer.SetLightGridEnabled(false); /* E999_BENCH_GRID=0: no light grid (comparison) */
-  AtmosphereSettings sky;sky.enabled=!std::getenv("E999_BENCH_NIGHT");sky.timeOfDay=15;sky.azimuth=30;renderer.SetAtmosphere(context,sky);renderer.SetAutoExposure(!fixedExposure,1.5f);
+  /* E999_BENCH_TIME (hours, default 15) and E999_BENCH_AZIMUTH (degrees, default 30) place the sun. */
+  AtmosphereSettings sky;sky.enabled=!std::getenv("E999_BENCH_NIGHT");sky.timeOfDay=std::getenv("E999_BENCH_TIME")?std::stof(std::getenv("E999_BENCH_TIME")):15.f;sky.azimuth=std::getenv("E999_BENCH_AZIMUTH")?std::stof(std::getenv("E999_BENCH_AZIMUTH")):30.f;renderer.SetAtmosphere(context,sky);renderer.SetAutoExposure(!fixedExposure,1.5f);
   // E999_BENCH_DENOISER=nrd forces NRD (what a game without nvngx_dlssd.dll gets); =none uses neither (still frames
   // accumulate, so the settled image is the exact mean of the per-frame estimator).
   const char* denoiser=std::getenv("E999_BENCH_DENOISER");const std::string denoiserName=denoiser?denoiser:"";

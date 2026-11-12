@@ -14,6 +14,51 @@ elif extension == ".fbx":
     bpy.ops.import_scene.fbx(filepath=source)
 else:
     raise SystemExit("Unsupported input: " + source)
+
+
+def occlusion_output(tree):
+    # The glTF exporter reads ambient occlusion from a group named "glTF Material Output" with an "Occlusion" input.
+    group = bpy.data.node_groups.get("glTF Material Output")
+    if group is None:
+        group = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
+        group.interface.new_socket("Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
+    node = tree.nodes.new("ShaderNodeGroup")
+    node.node_tree = group
+    return node
+
+
+# NVIDIA ORCA FBX scenes (Bistro, Emerald Square) pack occlusion / roughness / metalness into the R / G / B
+# channels of a "*_Specular" texture. Blender's FBX importer wires that texture to "Specular IOR Level" and
+# leaves Metallic at 1, so every exported material was a fully metallic mirror with a constant roughness
+# (Bistro's tree trunks rendered like brass). Rewire it as glTF occlusion + metallic-roughness; FBX materials
+# without such a texture become dielectric.
+if extension == ".fbx":
+    packed = plain = 0
+    for material in bpy.data.materials:
+        if not material.use_nodes:
+            continue
+        tree = material.node_tree
+        bsdf = next((n for n in tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is None:
+            continue
+        specular = bsdf.inputs["Specular IOR Level"]
+        link = next((l for l in specular.links if l.from_node.type == "TEX_IMAGE" and l.from_node.image
+                     and "specular" in l.from_node.image.name.lower()), None)
+        if link is None:
+            bsdf.inputs["Metallic"].default_value = 0.0
+            plain += 1
+            continue
+        image_node = link.from_node
+        tree.links.remove(link)
+        specular.default_value = 0.5
+        image_node.image.colorspace_settings.name = "Non-Color"
+        split = tree.nodes.new("ShaderNodeSeparateColor")
+        tree.links.new(image_node.outputs["Color"], split.inputs["Color"])
+        tree.links.new(split.outputs["Green"], bsdf.inputs["Roughness"])
+        tree.links.new(split.outputs["Blue"], bsdf.inputs["Metallic"])
+        tree.links.new(split.outputs["Red"], occlusion_output(tree).inputs["Occlusion"])
+        packed += 1
+    print("ORCA packed specular materials", packed, "plain", plain)
 # Textures above the limit are halved until they fit (4K sources would make multi-GB GLBs).
 for image in bpy.data.images:
     if image.size[0] > limit or image.size[1] > limit:
