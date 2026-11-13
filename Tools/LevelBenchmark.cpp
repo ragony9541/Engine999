@@ -14,6 +14,7 @@
 #include "Engine/renderer/scene/Camera.h"
 #include "Engine/world/Scene.h"
 #include "Engine/renderer/resources/Mesh.h"
+#include "Engine/renderer/resources/TextureCooking.h"
 #include <DirectXTex.h>
 #include <DirectXPackedVector.h>
 #include <algorithm>
@@ -62,13 +63,14 @@ static double HdrMeanLuma(const D3D12Device& device,D3D12CommandContext& context
 int wmain(int argc,wchar_t** argv){try{
  std::cout.setf(std::ios::unitbuf);if(argc<5)throw std::runtime_error("LevelBenchmark <output folder> <width> <height> <model.E999> [more models...]");
  const std::filesystem::path out=argv[1];std::filesystem::create_directories(out);const UINT Width=UINT(std::stoul(argv[2])),Height=UINT(std::stoul(argv[3]));
- CoInitializeEx(nullptr,COINIT_MULTITHREADED);D3D12Device device(true);D3D12CommandContext context(device);
+ // Textures load as the editor ships them: BC7 companions cooked in the background (first run cooks, later runs use them).
+ CoInitializeEx(nullptr,COINIT_MULTITHREADED);e999::texturecook::EnableBackgroundCooking(true);D3D12Device device(true);D3D12CommandContext context(device);
  // Load: every model's parts become render objects of one scene.
  Scene level;std::size_t triangles=0;const auto loadStart=Clock::now();
  for(int i=4;i<argc;++i){const auto start=Clock::now();Scene part=ModelLoader::Load(device,context,argv[i]);std::size_t partTriangles=0;
   for(auto& object:part.GetObjects()){partTriangles+=object.mesh?object.mesh->GetIndexCount()/3:0;level.Add(object);}triangles+=partTriangles;
   std::wcout<<L"loaded "<<std::filesystem::path(argv[i]).filename().wstring()<<L": "<<part.GetObjects().size()<<L" objects, "<<partTriangles<<L" triangles, "<<Ms(start)/1000<<L" s\n";}
- context.WaitForGpu();const double loadSeconds=Ms(loadStart)/1000;
+ context.WaitForGpu();const double loadSeconds=Ms(loadStart)/1000;if(const unsigned failed=e999::texturecook::WaitForBackgroundCooks())std::cout<<failed<<" texture cooks failed\n";
  // Bounds of the whole level (object AABBs in world space).
  // Ground: the lowest of the wide flat objects (under 2 m tall, at least half the widest one), so props
  // or basements below the street do not put the camera underground and roofs are not taken for floors.
@@ -136,7 +138,7 @@ int wmain(int argc,wchar_t** argv){try{
  if(device.GetRaytracingTier()>=D3D12_RAYTRACING_TIER_1_1&&!std::getenv("E999_BENCH_QUICK")){
   // Isolation switches: E999_BENCH_BOUNCES (1..8), E999_BENCH_DI=0, E999_BENCH_GI=0 (ReSTIR GI), E999_BENCH_PATHGI=0 (no indirect at all).
   const auto option=[](const char* name,int fallback){const char* v=std::getenv(name);return v?std::atoi(v):fallback;};
-  const auto prepare=Clock::now();D3D12RtRenderer renderer(device);renderer.Resize(Width,Height);renderer.SetPathOptions(option("E999_BENCH_PATHGI",1)!=0,unsigned(option("E999_BENCH_BOUNCES",3)),true);renderer.SetReStirEnabled(device,context,option("E999_BENCH_DI",1)!=0);renderer.SetReStirGiEnabled(context,option("E999_BENCH_GI",1)!=0);if(option("E999_BENCH_REGIR",0))renderer.SetReGirEnabled(context,true);if(option("E999_BENCH_PT",0))renderer.SetReStirPtEnabled(context,true);/* E999_BENCH_PT=1: ReSTIR PT */renderer.SetBloom(true,.09f);renderer.SetFog(true,.0008f,6);
+  const auto prepare=Clock::now();D3D12RtRenderer renderer(device,option("E999_BENCH_OMM",0)!=0);renderer.Resize(Width,Height);if(option("E999_BENCH_SER",0))renderer.SetSerEnabled(context,true);/* E999_BENCH_OMM=1 / E999_BENCH_SER=1 */renderer.SetPathOptions(option("E999_BENCH_PATHGI",1)!=0,unsigned(option("E999_BENCH_BOUNCES",3)),true);renderer.SetReStirEnabled(device,context,option("E999_BENCH_DI",1)!=0);renderer.SetReStirGiEnabled(context,option("E999_BENCH_GI",1)!=0);if(option("E999_BENCH_REGIR",0))renderer.SetReGirEnabled(context,true);if(option("E999_BENCH_PT",0))renderer.SetReStirPtEnabled(context,true);/* E999_BENCH_PT=1: ReSTIR PT */renderer.SetBloom(true,.09f);renderer.SetFog(true,.0008f,6);
   // E999_BENCH_EXPOSURE=fixed keeps exposure at +1.5 EV (no auto exposure), so settle luma measures radiance only.
   const char* exposure=std::getenv("E999_BENCH_EXPOSURE");const bool fixedExposure=exposure&&std::string(exposure)=="fixed";
   if(option("E999_BENCH_GRID",1)==0)renderer.SetLightGridEnabled(false); /* E999_BENCH_GRID=0: no light grid (comparison) */

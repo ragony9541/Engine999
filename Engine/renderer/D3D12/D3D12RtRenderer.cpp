@@ -19,6 +19,7 @@
 #include <unordered_map>
 #include <stdexcept>
 #include <cstring>
+#include <cstdio>
 #include <algorithm>
 #include <cmath>
 #include <future>
@@ -43,7 +44,7 @@ namespace { // GPU marker: names the following breadcrumbs in DRED device-remove
 using Microsoft::WRL::ComPtr;
 using namespace DirectX;
 namespace {
-void Check(HRESULT hr,const char* msg) { if(FAILED(hr)) throw std::runtime_error(msg); }
+void Check(HRESULT hr,const char* msg) { if(FAILED(hr)){char code[16];std::snprintf(code,sizeof(code)," (0x%08X)",unsigned(hr));throw std::runtime_error(std::string(msg)+code);} }
 // The driver compiles each large RT variant on the calling thread. Device
 // creation is free-threaded and NVAPI pipeline options are device-global, so
 // independent variants are created concurrently inside the caller's scope.
@@ -375,7 +376,7 @@ void D3D12RtRenderer::Resize(UINT width,UINT height) {
  auto descriptor=[&](unsigned i,ID3D12Resource* resource,DXGI_FORMAT format){auto handle=m_Heap->GetCPUDescriptorHandleForHeapStart();handle.ptr+=(RT_SRV_COUNT+i)*SIZE_T(m_Stride);D3D12_UNORDERED_ACCESS_VIEW_DESC view{};view.ViewDimension=D3D12_UAV_DIMENSION_TEXTURE2D;view.Format=format;m_Device->CreateUnorderedAccessView(resource,nullptr,&view,handle);};
  descriptor(0,m_Output.Get(),m_Hdr?DXGI_FORMAT_R16G16B16A16_FLOAT:DXGI_FORMAT_R8G8B8A8_UNORM);descriptor(1,m_History.Get(),DXGI_FORMAT_R32G32B32A32_FLOAT);descriptor(2,m_Radiance.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT);descriptor(3,m_Depth.Get(),DXGI_FORMAT_R32_FLOAT);descriptor(4,m_Motion.Get(),DXGI_FORMAT_R16G16_FLOAT);descriptor(5,m_Upscaled.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT);descriptor(6,m_NormalId.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT);descriptor(7,m_Filtered.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT);
  for(unsigned i=0;i<4;++i){auto format=i==3?DXGI_FORMAT_R32_FLOAT:DXGI_FORMAT_R16G16B16A16_FLOAT;m_RrGuides[i]=texture(m_InputWidth,m_InputHeight,format);descriptor(8+i,m_RrGuides[i].Get(),format);}
- auto structured=[&](UINT index,UINT count,UINT stride){D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;desc.Width=UINT64(count)*stride;desc.Height=desc.DepthOrArraySize=desc.MipLevels=desc.SampleDesc.Count=1;desc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;ComPtr<ID3D12Resource> resource;Check(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,nullptr,IID_PPV_ARGS(&resource)),"RTXDI buffer allocation failed");D3D12_UNORDERED_ACCESS_VIEW_DESC view{};view.ViewDimension=D3D12_UAV_DIMENSION_BUFFER;view.Buffer.NumElements=count;view.Buffer.StructureByteStride=stride;auto handle=m_Heap->GetCPUDescriptorHandleForHeapStart();handle.ptr+=(RT_SRV_COUNT+index)*SIZE_T(m_Stride);m_Device->CreateUnorderedAccessView(resource.Get(),nullptr,&view,handle);return resource;};
+ auto structured=[&](UINT index,UINT count,UINT stride){D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;desc.Width=UINT64(count)*stride;desc.Height=desc.DepthOrArraySize=desc.MipLevels=desc.SampleDesc.Count=1;desc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;ComPtr<ID3D12Resource> resource;Check(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,nullptr,IID_PPV_ARGS(&resource)),("RTXDI buffer allocation failed: slot "+std::to_string(index)+", "+std::to_string(desc.Width>>20)+" MB").c_str());D3D12_UNORDERED_ACCESS_VIEW_DESC view{};view.ViewDimension=D3D12_UAV_DIMENSION_BUFFER;view.Buffer.NumElements=count;view.Buffer.StructureByteStride=stride;auto handle=m_Heap->GetCPUDescriptorHandleForHeapStart();handle.ptr+=(RT_SRV_COUNT+index)*SIZE_T(m_Stride);m_Device->CreateUnorderedAccessView(resource.Get(),nullptr,&view,handle);return resource;};
  m_DiReservoirs=structured(12,m_ReStir?2*((m_InputWidth+15)/16)*((m_InputHeight+15)/16)*256:1,24);m_DiSurfaces=structured(13,(m_ReStir||m_ReStirGi||m_ReStirPt)?2*m_InputWidth*m_InputHeight:1,96);
  m_GiReservoirs=structured(14,m_ReStirGi?3*((m_InputWidth+15)/16)*((m_InputHeight+15)/16)*256:1,32);
  for(unsigned i=0;i<6;++i){UINT w=std::max(1u,(width+((1u<<(i+1))-1))>>(i+1)),h=std::max(1u,(height+((1u<<(i+1))-1))>>(i+1));m_BloomLevels[i]=texture(w,h,DXGI_FORMAT_R16G16B16A16_FLOAT);descriptor(15+i,m_BloomLevels[i].Get(),DXGI_FORMAT_R16G16B16A16_FLOAT);}
