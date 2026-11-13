@@ -110,7 +110,13 @@ int main(int argc,char** argv){try{
      std::cout<<"10000 lights all="<<all<<" grid="<<grid<<" (relative "<<gridError<<") grid+ReSTIR DI="<<reuse<<" (relative "<<reuseError<<"); frame-to-frame noise all="<<noiseAll<<" grid="<<noiseGrid<<" grid+DI="<<noiseReuse<<'\n';
      Need(all>.001,"10000-light field is unlit");Need(gridError<.03,"Light grid changes the mean of the light loop");Need(reuseError<.03,"Light grid changes the mean of ReSTIR DI");
      // Measured 2026-11-12: all 1.84, grid 1.13 (2 picks from the list), grid + ReSTIR DI 0.29.
-     Need(noiseGrid<.75*noiseAll&&noiseReuse<.25*noiseAll,"Light grid did not reduce light sampling noise");}
+     Need(noiseGrid<.75*noiseAll&&noiseReuse<.25*noiseAll,"Light grid did not reduce light sampling noise");
+     // ReSTIR PT next-event estimation picks analytic lights from the grid list at each path vertex (PtChooseLightAt): same mean
+     // as picking among all 10000, less noise in the indirect light.
+     {double noisePtAll=0,noisePtGrid=0;renderer.SetReStirPtEnabled(context,true);
+      renderer.SetLightGridEnabled(false);const double ptAll=measure(quick?384:768,noisePtAll);renderer.SetLightGridEnabled(true);const double ptGrid=measure(384,noisePtGrid);renderer.SetReStirPtEnabled(context,false);
+      const double ptError=std::abs(ptGrid-ptAll)/std::max(ptAll,1e-9);std::cout<<"10000 lights ReSTIR PT all="<<ptAll<<" grid="<<ptGrid<<" (relative "<<ptError<<"); noise all="<<noisePtAll<<" grid="<<noisePtGrid<<'\n';
+      Need(ptAll>.001,"10000-light field is unlit with ReSTIR PT");Need(ptError<.03,"Light grid changes the mean of ReSTIR PT");Need(noisePtGrid<noisePtAll,"Light grid did not reduce ReSTIR PT noise");}}
     while(full.GetLights().size()<Scene::MaxLights)full.AddLight(Light{});Need(full.GetLights().size()==16384,"Scene did not take 16384 lights");
     bool rejected=false;try{full.AddLight(Light{});}catch(const std::length_error&){rejected=true;}Need(rejected,"Light 16385 was accepted");
     auto raster=SelectImportantLights(full.GetLights(),eye,Scene::MaxRasterLights);Need(raster.size()==Scene::MaxRasterLights,"Raster light selection size");
