@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Engine_999_V3 VERSION 1.2.4.0 LANGUAGES CXX RC)
+project(Engine_999_V3 VERSION 1.2.5.0 LANGUAGES CXX RC)
 if(MSVC)
  # Keep Ninja's /showIncludes parser independent of the Windows display language.
  # Existing compiler caches may contain a corrupted localized prefix.
@@ -1454,6 +1454,9 @@ if(BUILD_TESTING AND TARGET DxrShaders)
  add_dependencies(RtManyLightsTests DxrShaders)
  add_test(NAME RtManyLightsTests COMMAND RtManyLightsTests)
  set_tests_properties(RtManyLightsTests PROPERTIES TIMEOUT 3600 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+ # Debug layer only: also covers the ReSTIR PT light-grid case, whose GPU validation exceeds an hour.
+ add_test(NAME RtManyLightsQuickTests COMMAND RtManyLightsTests --quick)
+ set_tests_properties(RtManyLightsQuickTests PROPERTIES TIMEOUT 900 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
 add_executable(TextureCookingTests Tests/TextureCookingTests.cpp)
 target_link_libraries(TextureCookingTests PRIVATE EngineRuntime DirectXTex d3dcompiler)
 add_dependencies(TextureCookingTests DxrShaders)
