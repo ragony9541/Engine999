@@ -54,6 +54,13 @@ int main(int argc,char** argv){try{
     std::cout<<"centre colour "<<colour[0]<<','<<colour[1]<<','<<colour[2]<<" saturation 0 -> "<<grey[0]<<','<<grey[1]<<','<<grey[2]<<'\n';
     Need(colour[0]>colour[1]+20,"Test surface is not saturated red");Need(std::abs(grey[0]-grey[1])<3&&std::abs(grey[1]-grey[2])<3,"Saturation 0 did not produce grey");
     bool rejected=false;try{renderer.SetColorGrading(true,3,1,0);}catch(const std::invalid_argument&){rejected=true;}Need(rejected,"Out-of-range saturation accepted");
+    // Local exposure: with a fixed exposure the uniform face is its own local mean. Under-exposed it lifts (strength x
+    // distance below middle grey), over-exposed it is pulled down by half that; strength 0 changes nothing.
+    {renderer.SetColorGrading(false,1,1,0);renderer.SetAutoExposure(false,10);const auto luma=[&](float ev,bool local,float strength){renderer.SetExposureEV(ev);renderer.SetLocalExposure(local,strength);settle(40);const auto c=centre();return .2126*c[0]+.7152*c[1]+.0722*c[2];};
+     const double darkOff=luma(-5,false,.4f),darkOn=luma(-5,true,.4f),darkZero=luma(-5,true,0),brightOff=luma(3,false,.4f),brightOn=luma(3,true,.4f);
+     std::cout<<"local exposure: dark "<<darkOff<<" -> "<<darkOn<<" (strength 0: "<<darkZero<<"), bright "<<brightOff<<" -> "<<brightOn<<'\n';
+     Need(darkOn>darkOff*1.3&&std::abs(darkZero-darkOff)<1.5,"Local exposure did not lift an under-exposed surface");Need(brightOn<brightOff-2,"Local exposure did not soften an over-exposed surface");
+     bool bad=false;try{renderer.SetLocalExposure(true,1.5f);}catch(const std::invalid_argument&){bad=true;}Need(bad,"Out-of-range local exposure accepted");renderer.SetLocalExposure(false,.4f);renderer.SetExposureEV(0);}
     context.WaitForGpu();for(UINT64 i=0;i<messages->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T size=0;messages->GetMessage(i,nullptr,&size);std::vector<unsigned char> storage(size);auto* message=reinterpret_cast<D3D12_MESSAGE*>(storage.data());Check(messages->GetMessage(i,message,&size));if(message->Severity<=D3D12_MESSAGE_SEVERITY_ERROR)throw std::runtime_error(message->pDescription);}
     std::cout<<"RT auto exposure, compensation and colour grading "<<(quick?"debug layer":"GPU validation")<<" passed.\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

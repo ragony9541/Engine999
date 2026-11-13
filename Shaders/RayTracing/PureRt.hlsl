@@ -901,8 +901,10 @@ float3 BloomPrefilter(float3 color){float brightness=dot(color,float3(.2126,.715
 void BloomMain(uint3 dispatch:SV_DispatchThreadID){
     uint2 pixel=dispatch.xy;uint width,height;bloomLevels[bloomLevel].GetDimensions(width,height);if(any(pixel>=uint2(width,height)))return;
     float3 sum=0;uint2 size=uint2(counts.zw);if(bloomLevel>0)bloomLevels[bloomLevel-1].GetDimensions(size.x,size.y);
-    for(uint y=0;y<2;++y)for(uint x=0;x<2;++x){uint2 q=min(pixel*2+uint2(x,y),size-1);[branch]if(bloomLevel==0)sum+=BloomPrefilter(PostHdr(q)*SceneExposure());else sum+=bloomLevels[bloomLevel-1][q].rgb;}
-    bloomLevels[bloomLevel][pixel]=float4(sum*.25,1);
+    // Alpha carries the mean log2 exposed luminance (unthresholded) for local exposure (LocalExposure).
+    float logSum=0;
+    for(uint y=0;y<2;++y)for(uint x=0;x<2;++x){uint2 q=min(pixel*2+uint2(x,y),size-1);[branch]if(bloomLevel==0){const float3 c=PostHdr(q)*SceneExposure();sum+=BloomPrefilter(c);logSum+=log2(max(dot(c,float3(.2126,.7152,.0722)),1e-6));}else{const float4 v=bloomLevels[bloomLevel-1][q];sum+=v.rgb;logSum+=v.a;}}
+    bloomLevels[bloomLevel][pixel]=float4(sum*.25,logSum*.25);
 }
 float3 BloomAt(uint level,float2 uv){
     uint width,height;bloomLevels[level].GetDimensions(width,height);float2 coord=uv*float2(width,height)-.5,fraction=frac(coord);int2 base=int2(floor(coord)),size=int2(width,height)-1;
@@ -993,9 +995,25 @@ float3 HdrDisplay(float3 color){
 // Static triangular dither of +-1 8-bit step: dark smooth gradients otherwise quantise into contour
 // blotches (visible since RR output became smoother in 1.1.0). Fixed per pixel, so it adds no flicker.
 float Dither(uint2 p){uint h=p.x*1973u+p.y*9277u+0x68e31da4u;h=(h^(h>>16))*0x7feb352du;h=(h^(h>>15))*0x846ca68bu;h^=h>>16;return (float(h&0xffffu)+float(h>>16))/65535.-1;}
+// Local exposure (Unreal-style contrast scales, hdrOptions.w = strength 0..1): the local mean log luminance is blended
+// from the 1/8..1/64 pyramid levels, each weighted by how close its mean is to this pixel (a cheap edge stop: next to a
+// bright sky a dark facade takes the finer, darker level, so the lift does not halo across the edge). Below middle grey
+// the local contrast shrinks by the strength (shade lifts), above it by half (sunlit areas keep their punch); detail
+// around the local mean is kept. At most 2 EV either way.
+float LocalExposure(float2 uv,float3 color){
+    const float strength=hdrOptions.w;[branch]if(strength<=0)return 1;
+    const float pixelLog=log2(max(dot(color,float3(.2126,.7152,.0722)),1e-6)),middle=log2(.18);float local=0,total=0;
+    [unroll]for(uint level=2;level<6;++level){uint width,height;bloomLevels[level].GetDimensions(width,height);float2 coord=uv*float2(width,height)-.5,f=frac(coord);int2 b=int2(floor(coord)),s=int2(width,height)-1;
+        const float mean=lerp(lerp(bloomLevels[level][clamp(b,0,s)].a,bloomLevels[level][clamp(b+int2(1,0),0,s)].a,f.x),lerp(bloomLevels[level][clamp(b+int2(0,1),0,s)].a,bloomLevels[level][clamp(b+1,0,s)].a,f.x),f.y);
+        const float d=mean-pixelLog,w=exp2(float(level))*exp(-d*d*.5);local+=mean*w;total+=w;}
+    local=total>1e-6?local/total:pixelLog;
+    const float lift=(local<middle?strength:strength*.5)*(middle-local);
+    return exp2(clamp(lift,-2,2));
+}
 [numthreads(8,8,1)]
 void ToneMain(uint3 dispatch:SV_DispatchThreadID){
     uint2 pixel=dispatch.xy;if(any(pixel>=uint2(counts.zw)))return;float3 color=PostHdr(pixel)*SceneExposure();
+    color*=LocalExposure((float2(pixel)+.5)/counts.zw,color);
     if(postOptions.x>0){float3 bloom=0;float2 uv=(float2(pixel)+.5)/counts.zw;for(uint level=0;level<6;++level)bloom+=BloomAt(level,uv);color+=bloom*(postOptions.x/6);}
     [branch]if(hdrOptions.x>.5){outputImage[pixel]=float4(HdrDisplay(WhiteBalance(color))*hdrOptions.y,1);return;}
     outputImage[pixel]=float4(saturate(Srgb(Grade(Filmic(WhiteBalance(color))))+Dither(pixel)/255),1);

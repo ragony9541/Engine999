@@ -85,6 +85,8 @@ public:
     // temperature -1 (cool) .. 1 (warm), applied in the tone pass.
     void SetAutoExposure(bool enabled,float speed);
     void SetColorGrading(bool enabled,float saturation,float contrast,float temperature);
+    // Local exposure 0..1: shrinks local contrast below middle grey by the strength (shade lifts) and above it by half.
+    void SetLocalExposure(bool enabled,float strength);
     // Physical sky + sun (B-6). Disabled keeps the original gradient sky. Changing the time of
     // day recomputes the sky LUT on the CPU (about 1 ms) and restarts accumulation only.
     void SetAtmosphere(const AtmosphereSettings& settings);
@@ -237,7 +239,7 @@ private:
     std::vector<DirectX::XMFLOAT4> m_LastLights; // four float4 per light, as uploaded
     bool m_HasHistory=false;std::uint64_t m_PrepareSignature=0;
     bool m_Accumulate=true;
-    bool m_AutoExposure=false,m_ExposureReset=true,m_ColorGrading=false;float m_AutoExposureSpeed=1.5f,m_Saturation=1,m_Contrast=1,m_Temperature=0;UINT64 m_ExposureDispatches=0;
+    bool m_AutoExposure=false,m_ExposureReset=true,m_ColorGrading=false,m_LocalExposure=false;float m_LocalExposureStrength=.4f;float m_AutoExposureSpeed=1.5f,m_Saturation=1,m_Contrast=1,m_Temperature=0;UINT64 m_ExposureDispatches=0;
     std::chrono::steady_clock::time_point m_LastExposureTime{};Microsoft::WRL::ComPtr<ID3D12Resource> m_ExposureBuffer;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_ExposurePso;
     bool m_WindEnabled=true;float m_WindTime=0;float m_ExposureEV=0;bool m_DiffuseGi=true,m_Denoise=true;unsigned m_Bounces=3;
 };

@@ -196,6 +196,10 @@ def configure_graphics
   graphics.rt.saturation = 1.1 # 0..2. 1 원본, 0 흑백.
   graphics.rt.contrast = 1.1 # 0.5..2. 중간 회색 기준 대비.
   graphics.rt.temperature = 0.05 # -1(차갑게)..1(따뜻하게). 밝기는 유지.
+  # 지역 노출(Unreal Local Exposure 방식, RT 전용): 화면을 1/8..1/64 크기로 줄인 밝기와 비교해 중간 회색보다 어두운 영역(그늘·골목)은 대비를 strength만큼,
+  # 밝은 영역은 그 절반만큼 줄입니다. 세부 질감은 유지되고 최대 ±2 EV. 밝은 하늘 옆 어두운 벽은 더 작은 단계를 써서 경계 번짐을 줄입니다. 4K에서 약 0.1 ms.
+  graphics.rt.local_exposure = true # true로 켬. false면 전역 노출만.
+  graphics.rt.local_exposure_strength = 0.4 # 0..1. 0 = 효과 없음, 0.4 = 중간 회색보다 4 EV 어두운 그늘이 약 1.6 EV 밝아짐(밝은 쪽은 절반만 눌림).
   graphics.rt.wind = true # RT 씬의 바람 변형.
   # 물리 기반 하늘·태양(RT 전용). false면 기존 단색 그라디언트 하늘. 켜면 낮 야외가 크게 밝아지므로 auto_exposure=true 또는 exposure 0 부근을 권장합니다.
   # 하늘은 다중 산란(Hillaire 2020)과 지면 반사율 0.3을 포함해, 맑은 날 그늘이 받는 하늘빛이 수평면 기준 태양의 약 9%(정오)~20%(오후 5시)입니다(이전 약 6%라 그늘이 거의 검었음).
