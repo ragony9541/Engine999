@@ -131,7 +131,7 @@ namespace e999
                 want(source.albedoTexture,TextureColorSpace::SRGB,source.alphaMasked?source.alphaCutoff:0.0f);
                 want(source.normalTexture,TextureColorSpace::Linear,0);want(source.roughnessTexture,TextureColorSpace::Linear,0);
                 want(source.metallicTexture,TextureColorSpace::Linear,0);want(source.emissiveTexture,TextureColorSpace::SRGB,0);
-                want(source.occlusionTexture,TextureColorSpace::Linear,0);
+                want(source.occlusionTexture,TextureColorSpace::Linear,0);want(source.heightTexture,TextureColorSpace::Linear,0);
             }
             const size_t workers=std::clamp<size_t>(std::thread::hardware_concurrency(),2,16)-1,window=workers*2;
             std::deque<std::future<std::shared_ptr<TextureData>>> decoding;size_t next=0;
@@ -194,12 +194,14 @@ namespace e999
             material.emissiveTexture = loadTexture(source.emissiveTexture, TextureColorSpace::SRGB);
             material.occlusionTexture = loadTexture(source.occlusionTexture, TextureColorSpace::Linear);
             material.occlusionStrength = source.occlusionStrength;
+            // Parallax occlusion mapping (raster and RT) from the converter's height map; 0 scale keeps it off.
+            material.heightTexture = loadTexture(source.heightTexture, TextureColorSpace::Linear); material.heightScale = source.heightTexture.empty() ? 0.0f : source.heightScale;
             material.clearcoat = source.clearcoat; material.clearcoatRoughness = source.clearcoatRoughness;
             material.sheenColor = { source.sheenColor[0], source.sheenColor[1], source.sheenColor[2] }; material.sheenRoughness = source.sheenRoughness;
             material.textureRequests = { sourceRequest(source.albedoTexture, TextureColorSpace::SRGB, source.alphaMasked ? source.alphaCutoff : 0.0f),
                 sourceRequest(source.normalTexture, TextureColorSpace::Linear), sourceRequest(source.roughnessTexture, TextureColorSpace::Linear),
                 sourceRequest(source.metallicTexture, TextureColorSpace::Linear), sourceRequest(source.emissiveTexture, TextureColorSpace::SRGB),
-                sourceRequest(source.occlusionTexture, TextureColorSpace::Linear) };
+                sourceRequest(source.occlusionTexture, TextureColorSpace::Linear), sourceRequest(source.heightTexture, TextureColorSpace::Linear) };
             if (source.terrain) LoadTerrainMaterial(device, context, directory, source, material);
             materials.push_back(std::move(material));
         }

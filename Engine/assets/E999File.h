@@ -59,6 +59,10 @@ namespace e999
         float clearcoat = 0, clearcoatRoughness = 0.03f;
         std::array<float, 3> sheenColor{ 0, 0, 0 };
         float sheenRoughness = 0.3f;
+        // Version 8: height map (linear red channel, white = high) for parallax occlusion mapping; heightScale is the
+        // relief depth in UV units 0..0.2 (0 = off). E999Converter derives both from the normal map.
+        std::string heightTexture;
+        float heightScale = 0;
         // Terrain (B-4): generated from a .e999terrain descriptor, never written to E999 files.
         // The RGBA splat map weights layers 0..3 (tiled every layerMeters, own roughness).
         bool terrain = false;
@@ -67,8 +71,8 @@ namespace e999
         std::array<float, 4> layerMeters{ 1, 1, 1, 1 }, layerRoughness{ 1, 1, 1, 1 };
         std::array<float, 2> terrainSize{ 1, 1 };
         // Every texture reference (import copy, rename, export and validation walk these).
-        std::array<std::string*, 15> TexturePaths() { return { &albedoTexture, &normalTexture, &roughnessTexture, &metallicTexture, &emissiveTexture, &occlusionTexture, &splatTexture, &layerAlbedo[0], &layerAlbedo[1], &layerAlbedo[2], &layerAlbedo[3], &layerNormal[0], &layerNormal[1], &layerNormal[2], &layerNormal[3] }; }
-        std::array<const std::string*, 15> TexturePaths() const { return { &albedoTexture, &normalTexture, &roughnessTexture, &metallicTexture, &emissiveTexture, &occlusionTexture, &splatTexture, &layerAlbedo[0], &layerAlbedo[1], &layerAlbedo[2], &layerAlbedo[3], &layerNormal[0], &layerNormal[1], &layerNormal[2], &layerNormal[3] }; }
+        std::array<std::string*, 16> TexturePaths() { return { &albedoTexture, &normalTexture, &roughnessTexture, &metallicTexture, &emissiveTexture, &occlusionTexture, &splatTexture, &layerAlbedo[0], &layerAlbedo[1], &layerAlbedo[2], &layerAlbedo[3], &layerNormal[0], &layerNormal[1], &layerNormal[2], &layerNormal[3], &heightTexture }; }
+        std::array<const std::string*, 16> TexturePaths() const { return { &albedoTexture, &normalTexture, &roughnessTexture, &metallicTexture, &emissiveTexture, &occlusionTexture, &splatTexture, &layerAlbedo[0], &layerAlbedo[1], &layerAlbedo[2], &layerAlbedo[3], &layerNormal[0], &layerNormal[1], &layerNormal[2], &layerNormal[3], &heightTexture }; }
     };
 
     struct AssetObject
@@ -99,7 +103,7 @@ namespace e999
     public:
         // Version 7 (C-10): tangents are UV tangents (glTF or MikkTSpace) when w is +-1 and absent when
         // w is 0. Earlier files load with w = 0, so their old fallback axes are never used.
-        static constexpr std::uint32_t Version = 7;
+        static constexpr std::uint32_t Version = 8;
         static void Save(const std::filesystem::path& path, const ModelAsset& asset);
         static ModelAsset Load(const std::filesystem::path& path);
         static void Validate(const ModelAsset& asset);

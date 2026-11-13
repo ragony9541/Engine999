@@ -128,6 +128,7 @@ namespace e999
             Unit(material.occlusionStrength); TexturePath(material.emissiveTexture); TexturePath(material.occlusionTexture);
             for (auto* path : material.TexturePaths()) TexturePath(*path);
             Unit(material.clearcoat); Unit(material.clearcoatRoughness); Finite(material.sheenColor); for (float v : material.sheenColor) Unit(v); Unit(material.sheenRoughness);
+            Require(std::isfinite(material.heightScale) && material.heightScale >= 0 && material.heightScale <= 0.2f, "height scale outside 0..0.2");
             for (unsigned i = 0; i < 4; ++i) Require(std::isfinite(material.layerMeters[i]) && material.layerMeters[i] > 0, "invalid terrain layer tiling"), Unit(material.layerRoughness[i]);
         }
         for (const auto& object : asset.objects)
@@ -167,6 +168,7 @@ namespace e999
             w.String(m.albedoTexture); w.String(m.normalTexture); w.String(m.roughnessTexture); w.String(m.metallicTexture);w.U32(m.characterType);w.F32(m.scatter);w.F32(m.wetness);w.F32(m.anisotropy);
             w.Floats(m.emissive); w.F32(m.emissiveStrength); w.String(m.emissiveTexture); w.String(m.occlusionTexture); w.F32(m.occlusionStrength);
             w.F32(m.clearcoat); w.F32(m.clearcoatRoughness); w.Floats(m.sheenColor); w.F32(m.sheenRoughness);
+            w.String(m.heightTexture); w.F32(m.heightScale);
         }
         for (const auto& o : asset.objects)
         {
@@ -226,6 +228,7 @@ namespace e999
             m.albedoTexture = r.String(); m.normalTexture = r.String(); m.roughnessTexture = r.String(); m.metallicTexture = r.String();if(version>=3){m.characterType=r.U32();m.scatter=r.F32();m.wetness=r.F32();m.anisotropy=r.F32();}
             if(version>=5){r.Floats(m.emissive);m.emissiveStrength=r.F32();m.emissiveTexture=r.String();m.occlusionTexture=r.String();m.occlusionStrength=r.F32();}
             if(version>=6){m.clearcoat=r.F32();m.clearcoatRoughness=r.F32();r.Floats(m.sheenColor);m.sheenRoughness=r.F32();}
+            if(version>=8){m.heightTexture=r.String();m.heightScale=r.F32();}
             asset.materials.push_back(std::move(m));
         }
         for (std::uint32_t i = 0; i < objects; ++i)

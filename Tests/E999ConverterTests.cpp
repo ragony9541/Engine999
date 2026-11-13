@@ -103,6 +103,7 @@ int main(int argc, char** argv)
         Check(material.alphaMasked && material.doubleSided && material.alphaCutoff==.3f && material.normalStrength==.4f
             && material.roughness==.8f && material.metallic==.6f, "Material factors failed");
         Check(material.albedoTexture==material.normalTexture,"Identical source texture not shared");
+        Check(material.heightTexture.empty()&&material.heightScale==0,"Alpha-tested material got a parallax height map (or a 1x1 normal map made one)");
         const auto roughBytes=Read(directory / fs::u8path(material.roughnessTexture));
         const auto metalBytes=Read(directory / fs::u8path(material.metallicTexture));
         const auto rough=e999::DecodeImage(roughBytes.data(),roughBytes.size());
@@ -193,7 +194,13 @@ int main(int argc, char** argv)
           for(const auto* v:{&a,&b,&c}){const auto& g=v->tangent;Check(g[3]==1||g[3]==-1,"Converted tangent has no handedness");const float gl=std::sqrt(g[0]*g[0]+g[1]*g[1]+g[2]*g[2]);Check(std::abs(gl-1)<1e-3f,"Tangent is not unit length");
            Check(std::abs(g[0]*v->normal[0]+g[1]*v->normal[1]+g[2]*v->normal[2])<1e-3f,"Tangent not perpendicular to the normal");Check((g[0]*t[0]+g[1]*t[1]+g[2]*t[2])/tl>.999f,"Tangent does not follow dP/du");}}}
         // Version 6 files carry fallback axes, which load as "no tangent" (w = 0).
-        {auto bytes=Read(directory/"Cube.E999");Check(bytes.size()>8,"Converted file too small");std::uint32_t version=6;std::memcpy(bytes.data()+4,&version,4);Write(directory/"CubeV6.E999",bytes);
+        {auto bytes=Read(directory/"Cube.E999");Check(bytes.size()>8,"Converted file too small");std::uint32_t version=6;std::memcpy(bytes.data()+4,&version,4);
+         // Drop each material's v8 fields (height map string, height scale) so the bytes are a real v6 file.
+         auto u32=[&](std::size_t at){std::uint32_t v;std::memcpy(&v,bytes.data()+at,4);return v;};auto text=[&](std::size_t& at){at+=4+u32(at);};
+         const std::uint32_t meshCount=u32(16),materialCount=u32(20);std::size_t at=32;
+         for(std::uint32_t m=0;m<meshCount;++m){text(at);const auto vertices=u32(at),indices=u32(at+4);at+=8+std::size_t(vertices)*96+std::size_t(indices)*4;Check(u32(at+4)==0,"Test cube has morphs");at+=8;}
+         for(std::uint32_t m=0;m<materialCount;++m){text(at);at+=56;for(int k=0;k<4;++k)text(at);at+=16+16;text(at);text(at);at+=4+24;const auto begin=at;text(at);at+=4;bytes.erase(bytes.begin()+begin,bytes.begin()+at);at=begin;}
+         const auto size=static_cast<std::uint32_t>(bytes.size());std::memcpy(bytes.data()+8,&size,4);Write(directory/"CubeV6.E999",bytes);
          for(const auto& v:e999::E999File::Load(directory/"CubeV6.E999").meshes[0].vertices)Check(v.tangent[3]==0,"Version 6 tangent treated as valid");}
         std::cout << "Converter tests passed: " << directory.string() << '\n';
         return 0;

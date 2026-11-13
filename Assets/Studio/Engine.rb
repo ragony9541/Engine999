@@ -198,6 +198,7 @@ def configure_graphics
   graphics.rt.temperature = 0.05 # -1(차갑게)..1(따뜻하게). 밝기는 유지.
   graphics.rt.wind = true # RT 씬의 바람 변형.
   # 물리 기반 하늘·태양(RT 전용). false면 기존 단색 그라디언트 하늘. 켜면 낮 야외가 크게 밝아지므로 auto_exposure=true 또는 exposure 0 부근을 권장합니다.
+  # 하늘은 다중 산란(Hillaire 2020)과 지면 반사율 0.3을 포함해, 맑은 날 그늘이 받는 하늘빛이 수평면 기준 태양의 약 9%(정오)~20%(오후 5시)입니다(이전 약 6%라 그늘이 거의 검었음).
   graphics.rt.sky = true # true: 레일리/미 산란 하늘 + 태양 광원(부드러운 그림자, 안개 빛줄기). false면 hdri_map 또는 단색 그라디언트 하늘. 기본 조명 2개는 씬 설정에서 끌 수 있습니다.
   graphics.rt.time_of_day = 10.0 # 0..24시. 실행 중 매 프레임 바꾸면 낮/밤 순환(바꿀 때 하늘 LUT를 약 1 ms 동안 다시 계산).
   graphics.rt.sun_azimuth = 0.0 # 0..360도. 태양 경로 회전(0이면 +Z가 북쪽, +X가 동쪽).
@@ -266,6 +267,8 @@ end
 # 물리 바디가 있는 큐브·구 객체는 연기를 막는 충돌체입니다(최대 256개). Run에서만 시뮬레이션합니다(Pause 중에는 멈춘 채 표시). graphics.raster.fluid / graphics.rt.fluid = false면 시뮬레이션을 해제하고 그리지 않습니다(다시 켜면 빈 상태에서 시작). Docs/FlowD3D12.md 참고.
 # 높이(시차) 맵(Raster, 그래픽 옵션 없음): 에디터 인스펙터의 Height map(R 채널, 흰색=높음)과 Height scale(UV 단위 깊이 0..0.2, 기본 0.04).
 # Raster와 RT 모두 시차 차폐 매핑(8..32단계)으로 셰이딩 UV만 옮깁니다(깊이·윤곽·그림자는 그대로). RT는 카메라·반사·GI 광선이 맞은 모든 지점에 적용하고 접선은 삼각형 UV로 구합니다.
+# GLB 가져오기(E999 v8)는 불투명 재질의 노멀 맵을 적분해 높이 맵과 깊이(UV 0.004..0.03)를 자동으로 만듭니다(알파 테스트·블렌드 재질 제외). 끄려면 E999_CONVERT_HEIGHT=0.
+# 옛 v7 이하 모델은 다시 가져오면 적용되고, 인스펙터 Height map/scale로 바꾸거나 scale 0으로 끌 수 있습니다.
 # 정점 탄젠트(Raster/RT 공통, 그래픽 옵션 없음): GLB를 가져올 때 TANGENT가 없으면 MikkTSpace로 만들어 E999 v7에 저장합니다. 노멀 맵은
 # 정적 메시에서 이 탄젠트를 쓰고(굽기 프로그램과 같은 기준), 스킨·모프·바람·옛 v6 이하 파일은 기존처럼 UV 미분으로 계산합니다. 옛 모델은 다시 가져오면 적용됩니다.
 # 머티리얼 그래프(Raster/RT 공통, 그래픽 옵션 없음): Assets > New material graph...로 .e999matgraph 노드 그래프를 만들고 인스펙터 Material graph로

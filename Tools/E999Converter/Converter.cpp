@@ -7,6 +7,7 @@
 #include <DirectXMath.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <cwctype>
 #include <fstream>
@@ -89,6 +90,87 @@ namespace e999
             Require(std::isfinite(length) && length > 1e-16f, "Degenerate normal or tangent.");
             return XMVector3Normalize(v);
         }
+        // Height map for parallax occlusion mapping, integrated from a tangent-space normal map (glTF: +X right, +Y up).
+        // Slopes in texels: dh/dx = -nx/nz, dh/drow = +ny/nz (rows grow downwards). The Poisson equation lap h = div g is
+        // solved with wrap-around (tiling) edges, coarse to fine: each level starts from the upsampled coarser height and
+        // relaxes with Jacobi steps. Low frequencies (baked curvature of the low-poly shape, integration drift) are removed
+        // with a wide blur so only surface relief remains. Returns the relief depth in UV units (0 = flat, no map).
+        float HeightFromNormal(const ConverterImage& normal, float strength, ConverterImage& out)
+        {
+            unsigned w = normal.width, h = normal.height, shrink = 1;
+            while (std::max(w, h) / shrink > 1024 && (w / shrink) % 2 == 0 && (h / shrink) % 2 == 0) shrink *= 2;
+            w /= shrink; h /= shrink;
+            if (w < 16 || h < 16) return 0;
+            std::vector<float> gx(size_t(w) * h), gy(gx.size());
+            for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x)
+            {
+                double nx = 0, ny = 0, nz = 0;
+                for (unsigned j = 0; j < shrink; ++j) for (unsigned i = 0; i < shrink; ++i)
+                {
+                    const auto* p = &normal.pixels[(size_t(y * shrink + j) * normal.width + x * shrink + i) * 4];
+                    nx += p[0] / 127.5 - 1; ny += p[1] / 127.5 - 1; nz += p[2] / 127.5 - 1;
+                }
+                nx *= strength; ny *= strength; nz = std::max(nz / (shrink * shrink), .2) * (shrink * shrink);
+                gx[size_t(y) * w + x] = float(-nx / nz); gy[size_t(y) * w + x] = float(ny / nz);
+            }
+            struct Level { unsigned w, h; std::vector<float> gx, gy; };
+            std::vector<Level> levels{ {w, h, std::move(gx), std::move(gy)} };
+            while (levels.back().w % 2 == 0 && levels.back().h % 2 == 0 && std::min(levels.back().w, levels.back().h) > 8)
+            {
+                const auto& f = levels.back(); Level c{ f.w / 2, f.h / 2, std::vector<float>(size_t(f.w / 2) * (f.h / 2)), std::vector<float>(size_t(f.w / 2) * (f.h / 2)) };
+                for (unsigned y = 0; y < c.h; ++y) for (unsigned x = 0; x < c.w; ++x)
+                {
+                    float sx = 0, sy = 0; for (unsigned j = 0; j < 2; ++j) for (unsigned i = 0; i < 2; ++i) { sx += f.gx[size_t(2 * y + j) * f.w + 2 * x + i]; sy += f.gy[size_t(2 * y + j) * f.w + 2 * x + i]; }
+                    c.gx[size_t(y) * c.w + x] = sx * .5f; c.gy[size_t(y) * c.w + x] = sy * .5f; // mean slope x 2 texels per coarse texel
+                }
+                levels.push_back(std::move(c));
+            }
+            std::vector<float> height;
+            for (size_t l = levels.size(); l-- > 0;)
+            {
+                const auto& L = levels[l]; const unsigned lw = L.w, lh = L.h;
+                std::vector<float> start(size_t(lw) * lh, 0);
+                if (!height.empty()) for (unsigned y = 0; y < lh; ++y) for (unsigned x = 0; x < lw; ++x) start[size_t(y) * lw + x] = height[size_t(y / 2) * (lw / 2) + x / 2] * 2;
+                std::vector<float> divergence(start.size());
+                for (unsigned y = 0; y < lh; ++y) for (unsigned x = 0; x < lw; ++x)
+                {
+                    const unsigned xl = (x + lw - 1) % lw, xr = (x + 1) % lw, yu = (y + lh - 1) % lh, yd = (y + 1) % lh;
+                    const auto at = [&](const std::vector<float>& g, unsigned a, unsigned b) { return g[size_t(b) * lw + a]; };
+                    const float right = (at(L.gx, x, y) + at(L.gx, xr, y)) * .5f, left = (at(L.gx, xl, y) + at(L.gx, x, y)) * .5f;
+                    const float down = (at(L.gy, x, y) + at(L.gy, x, yd)) * .5f, up = (at(L.gy, x, yu) + at(L.gy, x, y)) * .5f;
+                    divergence[size_t(y) * lw + x] = right - left + down - up;
+                }
+                const int iterations = l + 1 == levels.size() ? 400 : 40;
+                std::vector<float> next(start.size());
+                for (int it = 0; it < iterations; ++it)
+                {
+                    for (unsigned y = 0; y < lh; ++y) for (unsigned x = 0; x < lw; ++x)
+                    {
+                        const unsigned xl = (x + lw - 1) % lw, xr = (x + 1) % lw, yu = (y + lh - 1) % lh, yd = (y + 1) % lh;
+                        next[size_t(y) * lw + x] = (start[size_t(y) * lw + xl] + start[size_t(y) * lw + xr] + start[size_t(yu) * lw + x] + start[size_t(yd) * lw + x] - divergence[size_t(y) * lw + x]) * .25f;
+                    }
+                    start.swap(next);
+                }
+                height = std::move(start);
+            }
+            // High-pass: subtract a wrap-around box blur of radius w/16 (two passes, separable).
+            const int radius = int(std::max(2u, std::min(w, h) / 16));
+            std::vector<float> blur(height), line(std::max(w, h));
+            for (unsigned y = 0; y < h; ++y) { double s = 0; for (int k = -radius; k <= radius; ++k) s += height[size_t(y) * w + (k + int(w)) % int(w)];
+                for (unsigned x = 0; x < w; ++x) { line[x] = float(s / (2 * radius + 1)); s += height[size_t(y) * w + (x + radius + 1) % w] - height[size_t(y) * w + (x + w - radius) % w]; }
+                for (unsigned x = 0; x < w; ++x) blur[size_t(y) * w + x] = line[x]; }
+            for (unsigned x = 0; x < w; ++x) { std::vector<float> column(h); for (unsigned y = 0; y < h; ++y) column[y] = blur[size_t(y) * w + x]; double s = 0; for (int k = -radius; k <= radius; ++k) s += column[(k + int(h)) % int(h)];
+                for (unsigned y = 0; y < h; ++y) { blur[size_t(y) * w + x] = float(s / (2 * radius + 1)); s += column[(y + radius + 1) % h] - column[(y + h - radius) % h]; } }
+            for (size_t i = 0; i < height.size(); ++i) height[i] -= blur[i];
+            std::vector<float> sorted(height); std::sort(sorted.begin(), sorted.end());
+            const float low = sorted[sorted.size() / 100], high = sorted[sorted.size() * 99 / 100], range = high - low;
+            const float depth = range / float(w); // texels -> UV units
+            if (!(depth > .002f)) return 0;
+            out.width = w; out.height = h; out.pixels.assign(size_t(w) * h * 4, 255);
+            for (size_t i = 0; i < height.size(); ++i) { const auto v = std::uint8_t(std::clamp((height[i] - low) / range, 0.f, 1.f) * 255 + .5f); out.pixels[i * 4] = out.pixels[i * 4 + 1] = out.pixels[i * 4 + 2] = v; }
+            // Integrated normal maps often exaggerate depth; a subtle relief reads as texture without swimming.
+            return std::clamp(depth * .5f, .004f, .03f);
+        }
         struct ImageOutput { std::string name; ConverterImage image; };
         struct Importer
         {
@@ -98,6 +180,7 @@ namespace e999
             std::map<std::pair<const cgltf_image*, int>, std::string> imagePaths;
             std::map<const cgltf_material*, std::uint32_t> materials;
             std::string textureFolder;
+            bool heightMaps = true;
             // Decoded textures are written here at once (not kept in memory) and moved into place at the end.
             fs::path spill;
             std::size_t outputBytes = 32, imageBytes = 0;std::map<const cgltf_node*,unsigned> boneIndices;
@@ -138,6 +221,25 @@ namespace e999
                 const auto relative = textureFolder + "/" + name;
                 SavePng(spill / name, decoded);images.push_back({name, {}});
                 imagePaths.emplace(key, relative);
+                return relative;
+            }
+            // Parallax height map derived from the material's normal map (HeightFromNormal), shared per source image.
+            std::map<std::pair<const cgltf_image*, int>, std::pair<std::string, float>> heights;
+            std::string HeightTexture(const cgltf_texture_view& view, float strength, float& scale)
+            {
+                scale = 0;
+                if (!view.texture || !view.texture->image || !view.texture->image->buffer_view) return {};
+                const auto key = std::make_pair(view.texture->image, int(std::lround(strength * 1000)));
+                if (const auto found = heights.find(key); found != heights.end()) { scale = found->second.second; return found->second.first; }
+                const auto* data = cgltf_buffer_view_data(view.texture->image->buffer_view);
+                ConverterImage height; std::string relative;
+                scale = HeightFromNormal(DecodeImage(data, view.texture->image->buffer_view->size), strength, height);
+                if (scale > 0)
+                {
+                    const auto name = "texture_" + std::to_string(images.size()) + ".png"; relative = textureFolder + "/" + name;
+                    imageBytes += height.pixels.size(); SavePng(spill / name, height); images.push_back({name, {}});
+                }
+                heights.emplace(key, std::make_pair(relative, scale));
                 return relative;
             }
             std::uint32_t Material(const cgltf_material* source)
@@ -222,6 +324,8 @@ namespace e999
                     m.alphaMasked = s.alpha_mode == cgltf_alpha_mode_mask; m.alphaBlend = s.alpha_mode == cgltf_alpha_mode_blend;
                     m.alphaCutoff = s.alpha_mode == cgltf_alpha_mode_blend ? 0.5f : s.alpha_cutoff; m.doubleSided = s.double_sided != 0;
                     if (!m.alphaMasked && !m.alphaBlend) m.baseColor[3] = 1;
+                    // Relief for opaque surfaces only (alpha-tested foliage and decals would shift their cut-outs).
+                    if (heightMaps && s.normal_texture.texture && !m.alphaMasked && !m.alphaBlend) m.heightTexture = HeightTexture(s.normal_texture, s.normal_texture.scale, m.heightScale);
                 }
                 Require(asset.materials.size() < 65536, "Too many materials.");
                 const auto index = static_cast<std::uint32_t>(asset.materials.size());
@@ -416,6 +520,7 @@ namespace e999
         for(cgltf_size i=0;i<data->animations_count;++i){const auto& source=data->animations[i];AssetClip clip;clip.name=source.name?source.name:"Clip_"+std::to_string(i);for(cgltf_size j=0;j<source.channels_count;++j){const auto& channel=source.channels[j];const auto& sampler=*channel.sampler;Require(sampler.interpolation!=cgltf_interpolation_type_cubic_spline,"Export LINEAR or STEP animation (bake cubic curves).");AssetTrack track;track.bone=importer.boneIndices.at(channel.target_node);track.channel=channel.target_path==cgltf_animation_path_type_translation?0:channel.target_path==cgltf_animation_path_type_rotation?1:channel.target_path==cgltf_animation_path_type_scale?2:3;track.step=sampler.interpolation==cgltf_interpolation_type_step;Require(track.channel!=3||(channel.target_node->mesh&&channel.target_node->mesh->primitives_count),"Morph animation requires a mesh node.");unsigned components=track.channel==3?unsigned(channel.target_node->mesh->primitives[0].targets_count):1;Require(components>0&&components<=MaxMorphTargets&&sampler.input->count*components==sampler.output->count&&sampler.input->count<=10000,"Invalid animation sampler.");for(cgltf_size k=0;k<sampler.input->count;++k){AssetKey key;Require(cgltf_accessor_read_float(sampler.input,k,&key.time,1),"Cannot decode key time.");if(track.channel==3){for(unsigned m=0;m<components;++m)Require(cgltf_accessor_read_float(sampler.output,k*components+m,&key.value[m],1),"Cannot decode morph weight.");}else Require(cgltf_accessor_read_float(sampler.output,k,key.value.data(),track.channel==1?4:3),"Cannot decode animation key.");if(track.channel==0)key.value[2]*=-1;else if(track.channel==1){key.value[0]*=-1;key.value[1]*=-1;}clip.duration=std::max(clip.duration,key.time);track.keys.push_back(key);}clip.tracks.push_back(std::move(track));}clip.duration=std::max(clip.duration,1.f/60);importer.asset.clips.push_back(std::move(clip));}}
         else Require(data->animations_count==0,"Animation-only GLB requires an embedded skin/model.");
         importer.textureFolder = output.stem().u8string() + "_textures";
+        { char* value = nullptr; size_t length = 0; if (_dupenv_s(&value, &length, "E999_CONVERT_HEIGHT") == 0 && value) { importer.heightMaps = value[0] != '0'; std::free(value); } } // =0: no parallax height maps
         {std::random_device random;fs::create_directories(output.parent_path());for(int i=0;i<32&&importer.spill.empty();++i){auto candidate=output.parent_path()/(".e999-spill-"+std::to_string(random()));if(fs::create_directory(candidate))importer.spill=candidate;}Require(!importer.spill.empty(),"Cannot create texture spill folder.");}
         struct Spill{fs::path path;~Spill(){std::error_code ignored;fs::remove_all(path,ignored);}} spill{importer.spill};
         std::set<const cgltf_node*> seen;
