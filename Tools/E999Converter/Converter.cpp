@@ -97,6 +97,22 @@ namespace e999
         // with a wide blur so only surface relief remains. Returns the relief depth in UV units (0 = flat, no map).
         float HeightFromNormal(const ConverterImage& normal, float strength, ConverterImage& out)
         {
+            // Only tiling surface textures (brick, stone, wood, plaster): their opposite edges continue each other. Baked
+            // normals of unique props (atlases, Bistro's Vespa / lamps) integrate into blobs that swim under parallax.
+            {
+                const auto edge = [&](bool columns)
+                {
+                    const unsigned n = columns ? normal.height : normal.width, last = (columns ? normal.width : normal.height) - 1;
+                    double across = 0, inside = 0;
+                    for (unsigned i = 0; i < n; ++i) for (int c = 0; c < 3; ++c)
+                    {
+                        const auto at = [&](unsigned a) { return double(columns ? normal.pixels[(size_t(i) * normal.width + a) * 4 + c] : normal.pixels[(size_t(a) * normal.width + i) * 4 + c]); };
+                        across += std::abs(at(0) - at(last)); inside += std::abs(at(last / 2) - at(last / 2 + 1)) + std::abs(at(1) - at(2));
+                    }
+                    return across <= inside + n * 3.0; // seam no rougher than the interior (plus 1 level per channel)
+                };
+                if (normal.width < 16 || normal.height < 16 || !edge(true) || !edge(false)) return 0;
+            }
             unsigned w = normal.width, h = normal.height, shrink = 1;
             while (std::max(w, h) / shrink > 1024 && (w / shrink) % 2 == 0 && (h / shrink) % 2 == 0) shrink *= 2;
             w /= shrink; h /= shrink;
