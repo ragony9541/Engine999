@@ -59,6 +59,39 @@ if extension == ".fbx":
         tree.links.new(split.outputs["Red"], occlusion_output(tree).inputs["Occlusion"])
         packed += 1
     print("ORCA packed specular materials", packed, "plain", plain)
+    # Blender's FBX importer links every base colour texture's alpha to the BSDF Alpha, so the glTF exporter wrote all
+    # Bistro / Emerald Square materials as alphaMode BLEND: the engine then alpha-tested every wall and street (non-opaque
+    # ray traversal everywhere, no parallax). Keep a cut-out (MASK, Math Round = cutoff 0.5) only when the texture
+    # really has transparent texels; otherwise the material is opaque.
+    import numpy
+    opaque = masked = 0
+    for material in bpy.data.materials:
+        if not material.use_nodes:
+            continue
+        tree = material.node_tree
+        bsdf = next((n for n in tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is None or not bsdf.inputs["Alpha"].is_linked:
+            continue
+        link = bsdf.inputs["Alpha"].links[0]
+        source = link.from_socket
+        cutout = False
+        if link.from_node.type == "TEX_IMAGE" and link.from_node.image and link.from_node.image.channels == 4:
+            image = link.from_node.image
+            pixels = numpy.empty(len(image.pixels), dtype=numpy.float32)
+            image.pixels.foreach_get(pixels)
+            alpha = pixels[3::4]
+            cutout = alpha.size > 0 and float((alpha < 0.5).mean()) > 0.001
+        tree.links.remove(link)
+        if cutout:
+            clip = tree.nodes.new("ShaderNodeMath")
+            clip.operation = "ROUND"
+            tree.links.new(source, clip.inputs[0])
+            tree.links.new(clip.outputs[0], bsdf.inputs["Alpha"])
+            masked += 1
+        else:
+            bsdf.inputs["Alpha"].default_value = 1.0
+            opaque += 1
+    print("FBX alpha: opaque", opaque, "cut-out", masked)
 # Textures above the limit are halved until they fit (4K sources would make multi-GB GLBs).
 for image in bpy.data.images:
     if image.size[0] > limit or image.size[1] > limit:
