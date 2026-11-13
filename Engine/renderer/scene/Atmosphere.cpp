@@ -3,12 +3,13 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <vector>
 namespace e999 {
 namespace {
 constexpr double Pi=3.14159265358979323846,GroundRadius=6360e3,TopRadius=6420e3,ViewerAltitude=2;
 // Hillaire 2020 "A Scalable and Production Ready Sky and Atmosphere Rendering Technique" (Earth).
 constexpr double RayleighScattering[3]={5.802e-6,13.558e-6,33.1e-6},MieScattering=3.996e-6,MieExtinction=4.40e-6,OzoneAbsorption[3]={.650e-6,1.881e-6,.085e-6};
-constexpr double RayleighHeight=8000,MieHeight=1200,MieG=.8,GroundAlbedo=.1,SolarIrradiance=3.2;
+constexpr double RayleighHeight=8000,MieHeight=1200,MieG=.8,GroundAlbedo=.3,SolarIrradiance=3.2;
 constexpr double SolarColor[3]={1.0,.97,.93},NightRadiance[3]={.0004,.0006,.0012};
 struct Vec{double x,y,z;};
 double Dot(Vec a,Vec b){return a.x*b.x+a.y*b.y+a.z*b.z;}
@@ -23,6 +24,40 @@ void SunTransmittance(Vec p,Vec sun,double haze,double out[3]){
  const double length=SphereExit(p,sun,TopRadius);double depth[3]{};const int steps=12;
  for(int i=0;i<steps;++i){double t=(i+.5)/steps*length;Vec q{p.x+sun.x*t,p.y+sun.y*t,p.z+sun.z*t};auto e=ExtinctionAt(std::sqrt(Dot(q,q))-GroundRadius,haze);for(int c=0;c<3;++c)depth[c]+=e.value[c]*length/steps;}
  for(int c=0;c<3;++c)out[c]=std::exp(-depth[c]);
+}
+// Multiple scattering (Hillaire 2020, section 5.5): Psi_ms(height, sun cosine) = second-order isotropic
+// scattering times 1/(1 - f_ms), the geometric series of all higher orders. Single scattering alone gave a
+// sky about 7% of the sun on a horizontal plane at 45 degrees (clear sky is 15-20%), so shade under trees
+// and in street canyons was nearly black. Per unit solar irradiance; in-scattering adds sigma_s * Psi_ms.
+constexpr int MsHeights=24,MsCosines=32;
+struct MultipleScattering{std::vector<double> lut;
+ double At(double height,double cosine,int c)const{
+  const double h=std::clamp(height/(TopRadius-GroundRadius),0.,1.)*(MsHeights-1),m=std::clamp(cosine*.5+.5,0.,1.)*(MsCosines-1);
+  const int h0=std::min(int(h),MsHeights-2),m0=std::min(int(m),MsCosines-2);const double fh=h-h0,fm=m-m0;
+  auto v=[&](int a,int b){return lut[(size_t(a)*MsCosines+b)*3+c];};
+  return (v(h0,m0)*(1-fm)+v(h0,m0+1)*fm)*(1-fh)+(v(h0+1,m0)*(1-fm)+v(h0+1,m0+1)*fm)*fh;}};
+MultipleScattering ComputeMultipleScattering(double haze){
+ MultipleScattering ms;ms.lut.assign(size_t(MsHeights)*MsCosines*3,0);constexpr int Directions=64,Steps=20;
+ ParallelChunks(size_t(MsHeights)*MsCosines,8,[&](size_t begin,size_t end,size_t){
+  for(size_t cell=begin;cell<end;++cell){
+   const double height=double(cell/MsCosines)/(MsHeights-1)*(TopRadius-GroundRadius),cosine=double(cell%MsCosines)/(MsCosines-1)*2-1;
+   const Vec origin{0,GroundRadius+std::max(height,1.),0},sun{std::sqrt(std::max(0.,1-cosine*cosine)),cosine,0};
+   double second[3]{},transfer[3]{};
+   for(int k=0;k<Directions;++k){ // Fibonacci sphere
+    const double z=1-2*(k+.5)/Directions,r=std::sqrt(std::max(0.,1-z*z)),phi=k*2.39996322972865332;const Vec d{r*std::cos(phi),z,r*std::sin(phi)};
+    const double ground=GroundHit(origin,d),length=ground>0?ground:SphereExit(origin,d,TopRadius);if(length<=0)continue;
+    double depth[3]{},l[3]{},f[3]{};
+    for(int i=0;i<Steps;++i){const double t=(i+.5)/Steps*length,dt=length/Steps;const Vec q{origin.x+d.x*t,origin.y+d.y*t,origin.z+d.z*t};const double h=std::sqrt(Dot(q,q))-GroundRadius;
+     const auto e=ExtinctionAt(h,haze);double sunT[3];SunTransmittance(q,sun,haze,sunT);
+     for(int c=0;c<3;++c){const double view=std::exp(-(depth[c]+e.value[c]*dt*.5)),scattering=RayleighScattering[c]*std::exp(-h/RayleighHeight)+MieScattering*std::exp(-h/MieHeight)*haze;
+      l[c]+=view*scattering*sunT[c]/(4*Pi)*dt;f[c]+=view*scattering*dt;depth[c]+=e.value[c]*dt;}}
+    if(ground>0){const Vec g{origin.x+d.x*ground,origin.y+d.y*ground,origin.z+d.z*ground};const double up=std::max(0.,Dot(g,sun)/std::sqrt(Dot(g,g)));double sunT[3];SunTransmittance(g,sun,haze,sunT);
+     for(int c=0;c<3;++c)l[c]+=std::exp(-depth[c])*GroundAlbedo/Pi*sunT[c]*up;}
+    for(int c=0;c<3;++c){second[c]+=l[c]/Directions;transfer[c]+=f[c]/Directions;} // sphere average = integral * isotropic phase 1/(4 pi)
+   }
+   for(int c=0;c<3;++c)ms.lut[cell*3+c]=second[c]/(1-std::min(transfer[c],.95));
+  }});
+ return ms;
 }
 }
 void ValidateAtmosphere(const AtmosphereSettings& s){
@@ -45,6 +80,7 @@ AtmosphereState ComputeAtmosphere(const AtmosphereSettings& s){
  ValidateAtmosphere(s);AtmosphereState state;state.sunDirection=SunDirection(s.timeOfDay,s.azimuth,s.latitude);state.sunCosine=float(std::cos(double(s.sunSize)*.5*Pi/180));
  const Vec sun{state.sunDirection.x,state.sunDirection.y,state.sunDirection.z},origin{0,GroundRadius+ViewerAltitude,0};const double haze=s.haze,irradiance=SolarIrradiance*s.sunIntensity;
  {double t[3];SunTransmittance(origin,sun,haze,t);state.sunIrradiance={float(irradiance*SolarColor[0]*t[0]),float(irradiance*SolarColor[1]*t[1]),float(irradiance*SolarColor[2]*t[2])};}
+ const auto multiple=ComputeMultipleScattering(haze);
  state.lut.resize(size_t(AtmosphereState::LutWidth)*AtmosphereState::LutHeight);
  ParallelChunks(state.lut.size(),256,[&](size_t begin,size_t end,size_t){
   for(size_t texel=begin;texel<end;++texel){
@@ -57,7 +93,8 @@ AtmosphereState ComputeAtmosphere(const AtmosphereSettings& s){
     const double t0=length*double(i*i)/(steps*steps),t1=length*double((i+1)*(i+1))/(steps*steps),t=(t0+t1)*.5,dt=t1-t0;
     const Vec q{origin.x+d.x*t,origin.y+d.y*t,origin.z+d.z*t};const double height=std::sqrt(Dot(q,q))-GroundRadius;
     const auto e=ExtinctionAt(height,haze);const double rayleigh=std::exp(-height/RayleighHeight),mie=std::exp(-height/MieHeight)*haze;double sunT[3];SunTransmittance(q,sun,haze,sunT);
-    for(int c=0;c<3;++c){const double view=std::exp(-(depth[c]+e.value[c]*dt*.5));radiance[c]+=view*(RayleighScattering[c]*rayleigh*rayleighPhase+MieScattering*mie*miePhase)*sunT[c]*irradiance*SolarColor[c]*dt;depth[c]+=e.value[c]*dt;}
+    const double sunCosine=Dot(q,sun)/std::sqrt(Dot(q,q));
+    for(int c=0;c<3;++c){const double view=std::exp(-(depth[c]+e.value[c]*dt*.5));radiance[c]+=view*((RayleighScattering[c]*rayleigh*rayleighPhase+MieScattering*mie*miePhase)*sunT[c]+(RayleighScattering[c]*rayleigh+MieScattering*mie)*multiple.At(height,sunCosine,c))*irradiance*SolarColor[c]*dt;depth[c]+=e.value[c]*dt;}
    }
    if(ground>0){const Vec g{origin.x+d.x*ground,origin.y+d.y*ground,origin.z+d.z*ground};const double up=std::max(0.,Dot(g,sun)/std::sqrt(Dot(g,g)));double sunT[3];SunTransmittance(g,sun,haze,sunT);
     for(int c=0;c<3;++c)radiance[c]+=std::exp(-depth[c])*GroundAlbedo/Pi*irradiance*SolarColor[c]*sunT[c]*up;}

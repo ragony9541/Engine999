@@ -50,6 +50,15 @@ int main(int argc,char** argv){try{
      std::cout<<"noon zenith "<<zenith.x<<','<<zenith.y<<','<<zenith.z<<" sun "<<day.sunIrradiance.x<<','<<day.sunIrradiance.z<<"; dusk horizon "<<horizon.x<<','<<horizon.z<<" sun "<<dusk.sunIrradiance.x<<','<<dusk.sunIrradiance.z<<" (elevation "<<std::asin(dusk.sunDirection.y)*57.3f<<"); night sun "<<dark.sunIrradiance.x<<'\n';
      Need(zenith.z>zenith.x*1.5f&&zenith.z>.05f&&zenith.z<2,"Noon zenith is not a plausible blue");Need(horizon.x>horizon.z,"Sunset horizon is not warm");
      Need(day.sunIrradiance.x>2&&dusk.sunIrradiance.x<day.sunIrradiance.x*.6f&&dusk.sunIrradiance.z<dusk.sunIrradiance.x*.7f&&dark.sunIrradiance.x==0,"Sun irradiance does not follow the atmosphere");
+     // Shade is lit by the sky: its irradiance on a horizontal plane over the sun's (luminance). Clear sky 0.1-0.2 at high
+     // sun, more at low sun. Single scattering with ground albedo 0.1 gave 0.06 at noon (black shade under trees); multiple scattering and
+     // ground albedo 0.3 give 0.092 at noon and 0.20 at 17h.
+     const auto skyRatio=[&](const AtmosphereState& a){double sky=0;const int n=48;for(int i=0;i<n;++i)for(int j=0;j<2*n;++j){const double theta=(i+.5)/n*1.5707963,phi=(j+.5)/n*3.14159265;
+       const auto l=Lut(a,{float(std::sin(theta)*std::cos(phi)),float(std::cos(theta)),float(std::sin(theta)*std::sin(phi))});sky+=(.2126*l.x+.7152*l.y+.0722*l.z)*std::cos(theta)*std::sin(theta)*(1.5707963/n)*(3.14159265/n);}
+      return sky/((.2126*a.sunIrradiance.x+.7152*a.sunIrradiance.y+.0722*a.sunIrradiance.z)*std::max(a.sunDirection.y,.01f));};
+     s.timeOfDay=12;const double noonRatio=skyRatio(day);s.timeOfDay=17;const double lateRatio=skyRatio(ComputeAtmosphere(s));
+     std::cout<<"sky / sun horizontal irradiance: noon "<<noonRatio<<" 17h "<<lateRatio<<'\n';
+     Need(noonRatio>.085&&noonRatio<.3&&lateRatio>noonRatio&&lateRatio<.6,"Sky irradiance is implausible against the sun (shade too dark or too bright)");
      bool rejected=false;try{s.timeOfDay=25;ValidateAtmosphere(s);}catch(const std::invalid_argument&){rejected=true;}Need(rejected,"Invalid time of day accepted");}
     // 2/3) RT.
     ComPtr<ID3D12Debug> debug;Check(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)));debug->EnableDebugLayer();ComPtr<ID3D12Debug1> validation;Check(debug.As(&validation));validation->SetEnableGPUBasedValidation(quick?FALSE:TRUE);
