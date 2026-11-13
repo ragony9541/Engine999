@@ -92,6 +92,22 @@ if extension == ".fbx":
             bsdf.inputs["Alpha"].default_value = 1.0
             opaque += 1
     print("FBX alpha: opaque", opaque, "cut-out", masked)
+    # FBX Visibility = 0 (objects hidden in the source app) imports as hide_viewport, but the glTF exporter still writes
+    # them. Zero-Day Measure Seven hides 1708 unscaled helper copies (49 m canisters around the set) that black out the
+    # scene. Hidden in the source = not part of the scene.
+    hidden = [o for o in bpy.data.objects if o.type == "MESH" and o.hide_viewport]
+    for obj in hidden:
+        bpy.data.objects.remove(obj, do_unlink=True)
+    print("FBX hidden meshes removed:", len(hidden))
+    # Some FBX meshes (Zero-Day's emissive accents) have textured materials but no UV layer. Blender shades them at
+    # UV (0, 0); the glTF exporter instead writes "texCoord": -1, which is invalid. Give them a zero UV layer.
+    no_uv = 0
+    for obj in bpy.data.objects:
+        if obj.type == "MESH" and not obj.data.uv_layers:
+            layer = obj.data.uv_layers.new(name="UVMap")
+            layer.data.foreach_set("uv", [0.0] * (2 * len(layer.data)))  # new() may fill per-face 0..1 squares
+            no_uv += 1
+    print("FBX meshes without UVs given a zero UV layer:", no_uv)
 # Textures above the limit are halved until they fit (4K sources would make multi-GB GLBs).
 for image in bpy.data.images:
     if image.size[0] > limit or image.size[1] > limit:
