@@ -7,7 +7,7 @@ float GlassShadowPrepass(float3 origin,float3 target,bool previous,out bool cros
  crossesGlass=false;float3 delta=target-origin;float distance=length(delta);
  RayDesc ray;ray.Origin=origin;ray.Direction=delta/max(distance,.001);ray.TMin=.00001;ray.TMax=max(distance-max(.00001,distance*.000001),.00001);
  RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;if(previous)q.TraceRayInline(previousScene,RAY_FLAG_NONE,2,ray);else q.TraceRayInline(scene,RAY_FLAG_NONE,2,ray);
- while(q.Proceed())if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE){uint id=q.CandidateInstanceID();if(objects[id].emissionGlass.w>.5)crossesGlass=true;else if(AcceptAlpha(id,q.CandidatePrimitiveIndex()+q.CandidateGeometryIndex(),q.CandidateTriangleBarycentrics()))q.CommitNonOpaqueTriangleHit();}
+ while(q.Proceed())if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE){uint id=q.CandidateInstanceID();if(objects[id].emissionGlass.w>.5)crossesGlass=true;else if(AcceptAlphaLod(id,q.CandidatePrimitiveIndex()+q.CandidateGeometryIndex(),q.CandidateTriangleBarycentrics(),SHADOW_ALPHA_LOD))q.CommitNonOpaqueTriangleHit();}
  return q.CommittedStatus()==COMMITTED_NOTHING?1:0;
 }
 float3 ShadowTransmittanceFrame(float3 origin,float3 target,bool previous){if(glassOptions.x<.5)return previous?PreviousVisibility(origin,target,false):OpaqueVisibility(origin,target);float3 delta=target-origin;float distance=length(delta);if(distance<=1e-6)return 1;

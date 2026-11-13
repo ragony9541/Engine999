@@ -216,7 +216,11 @@ float3 PreviousWorldNormal(float3 normal,ObjectData o){
 // Per-invocation state; SDK callbacks outside prefix tracing also need this.
 static bool rtPreviousPath=false;
 float3 ShadowTransmittanceFrame(float3 origin,float3 target,bool previous);
-bool AcceptAlpha(uint id,uint primitive,float2 bary){ObjectData o=objects[id];if(o.materialOptions.x<.5)return true;float alpha=o.color.a;if(((uint)o.uvMesh.w&1)!=0){uint mesh=(uint)o.uvMesh.z;uint t=primitive*3;float3 b=float3(1-bary.x-bary.y,bary);float2 uv=(VertexUv(mesh,indices[NonUniformResourceIndex(mesh)][t])*b.x+VertexUv(mesh,indices[NonUniformResourceIndex(mesh)][t+1])*b.y+VertexUv(mesh,indices[NonUniformResourceIndex(mesh)][t+2])*b.z)*o.uvMesh.xy;alpha*=MaterialTexture(o,0).SampleLevel(wrapSampler,uv,0).a;}return alpha>=o.materialOptions.y;}
+bool AcceptAlphaLod(uint id,uint primitive,float2 bary,float lod){ObjectData o=objects[id];if(o.materialOptions.x<.5)return true;float alpha=o.color.a;if(((uint)o.uvMesh.w&1)!=0){uint mesh=(uint)o.uvMesh.z;uint t=primitive*3;float3 b=float3(1-bary.x-bary.y,bary);float2 uv=(VertexUv(mesh,indices[NonUniformResourceIndex(mesh)][t])*b.x+VertexUv(mesh,indices[NonUniformResourceIndex(mesh)][t+1])*b.y+VertexUv(mesh,indices[NonUniformResourceIndex(mesh)][t+2])*b.z)*o.uvMesh.xy;alpha*=MaterialTexture(o,0).SampleLevel(wrapSampler,uv,lod).a;}return alpha>=o.materialOptions.y;}
+bool AcceptAlpha(uint id,uint primitive,float2 bary){return AcceptAlphaLod(id,primitive,bary,0);}
+// Shadow rays read the alpha cut-out at mip 2 (coverage-preserving alpha mips): shadows are soft and far foliage canopies
+// were the bulk of the trace time at mip 0.
+#define SHADOW_ALPHA_LOD 2
 // Scale-aware fp32 offset, based on the Ray Tracing Gems robust origin method.
 float3 OffsetRayOrigin(float3 p,float3 n){
     int3 offset=int3(n*768);int3 bits=asint(p);
@@ -239,7 +243,7 @@ float PreviousVisibility(float3 origin,float3 target,bool allowGlass){
     q.TraceRayInline(previousScene,RAY_FLAG_NONE,2,ray);
     while(q.Proceed())if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE){
         uint id=q.CandidateInstanceID();
-        if((!allowGlass||objects[id].emissionGlass.w<.5)&&AcceptAlpha(id,q.CandidatePrimitiveIndex()+q.CandidateGeometryIndex(),q.CandidateTriangleBarycentrics()))q.CommitNonOpaqueTriangleHit();
+        if((!allowGlass||objects[id].emissionGlass.w<.5)&&AcceptAlphaLod(id,q.CandidatePrimitiveIndex()+q.CandidateGeometryIndex(),q.CandidateTriangleBarycentrics(),SHADOW_ALPHA_LOD))q.CommitNonOpaqueTriangleHit();
     }
     return q.CommittedStatus()==COMMITTED_NOTHING?1:0;
 }
@@ -247,7 +251,7 @@ float OpaqueVisibility(float3 origin,float3 target) {
     float3 delta=target-origin; float distance=length(delta);
     RayDesc ray; ray.Origin=origin; ray.Direction=delta/max(distance,.001); ray.TMin=.00001; ray.TMax=max(distance-max(.00001,distance*.000001),.00001);
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline(scene,RAY_FLAG_NONE,2,ray); while(q.Proceed()){if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE&&AcceptAlpha(q.CandidateInstanceID(),(q.CandidatePrimitiveIndex()+q.CandidateGeometryIndex()),q.CandidateTriangleBarycentrics()))q.CommitNonOpaqueTriangleHit();}
+    q.TraceRayInline(scene,RAY_FLAG_NONE,2,ray); while(q.Proceed()){if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE&&AcceptAlphaLod(q.CandidateInstanceID(),(q.CandidatePrimitiveIndex()+q.CandidateGeometryIndex()),q.CandidateTriangleBarycentrics(),SHADOW_ALPHA_LOD))q.CommitNonOpaqueTriangleHit();}
     return q.CommittedStatus()==COMMITTED_NOTHING ? 1 : 0;
 }
 float Visibility(float3 origin,float3 target){if(glassOptions.x>.5){float3 t=ShadowTransmittance(origin,target);return max(t.r,max(t.g,t.b));}return OpaqueVisibility(origin,target);}
