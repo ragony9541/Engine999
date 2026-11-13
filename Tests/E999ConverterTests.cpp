@@ -123,7 +123,11 @@ int main(int argc, char** argv)
         {const auto path=directory/"blend.E999";e999::ConvertGlb(input,path);const auto blended=e999::E999File::Load(path).materials[0];
          Check(blended.alphaBlend&&!blended.alphaMasked&&blended.alphaCutoff==.5f,"BLEND did not import as alpha blending");}
         bad(Replace(json,"\"version\":\"2.0\"","\"version\":\"1.0\""),bin);
-        bad(Replace(json,"\"scale\":[2,3,4]","\"scale\":[0,3,4]"),bin);
+        // A zero-scale node (hidden object in an animated scene) is skipped with a warning; the rest converts.
+        Glb(input,Replace(json,"\"scale\":[2,3,4]","\"scale\":[0,3,4]"),bin);
+        {const auto hidden=e999::ConvertGlb(input,directory/"zeroscale.E999");Check(hidden.objects==1&&!hidden.warnings.empty(),"Zero-scale node was not skipped with a warning");}
+        Glb(input,Replace(Replace(json,"\"scale\":[2,3,4]","\"scale\":[0,3,4]"),"\"scale\":[-2,3,4]","\"scale\":[0,3,4]"),bin);
+        Reject([&]{e999::ConvertGlb(input,directory/"allhidden.E999");});
         bad(Replace(json,"\"children\":[1,2]","\"children\":[0,1,2]"),bin);
         bad(Replace(json,"\"TEXCOORD_0\":2","\"TEXCOORD_1\":2"),bin);
         bad(Replace(json,"\"componentType\":5123","\"componentType\":5126"),bin);
@@ -139,6 +143,22 @@ int main(int argc, char** argv)
          Check(grey.metallic<.02f&&std::abs(grey.roughness-.75f)<1e-4f&&std::abs(grey.baseColor[0]-.5f)<.01f&&grey.roughnessTexture.empty()&&grey.metallicTexture.empty(),"Dielectric spec-gloss conversion wrong");
          const auto gold=specGloss("{\"diffuseFactor\":[0,0,0,1],\"specularFactor\":[1.0,0.78,0.34],\"glossinessFactor\":1}");
          Check(gold.metallic>.95f&&gold.roughness<.01f&&std::abs(gold.baseColor[0]-1)<.03f&&std::abs(gold.baseColor[2]-.34f)<.05f,"Metal spec-gloss conversion wrong");}
+        // KHR_texture_transform (Blender mapping nodes, Zero-Day): baked into the UVs, uv' = offset + R * (scale * uv).
+        {auto transformed=[&](const std::string& baseColour,const std::string& others,bool required){std::string text=json;
+             for(std::size_t at=0;(at=text.find("{\"index\":0",at))!=std::string::npos;at+=10){const bool base=text.compare(at-19,18,"\"baseColorTexture\"")==0;
+                 text.insert(at+10,",\"extensions\":{\"KHR_texture_transform\":"+(base?baseColour:others)+"}");}
+             if(required)text=Replace(text,"\"asset\":{\"version\":\"2.0\"}","\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":[\"KHR_texture_transform\"],\"extensionsRequired\":[\"KHR_texture_transform\"]");
+             Glb(input,text,bin);static int run=0;const auto path=directory/("uvtransform"+std::to_string(run++)+".E999");const auto converted=e999::ConvertGlb(input,path);
+             return std::make_pair(e999::E999File::Load(path).meshes[0].vertices,converted.warnings);};
+         const auto closeUv=[](const std::array<float,2>& uv,float u,float v){return std::abs(uv[0]-u)<1e-5f&&std::abs(uv[1]-v)<1e-5f;};
+         const std::string tiled="{\"offset\":[0.25,0.5],\"scale\":[2,3]}";
+         const auto [scaled,scaledWarnings]=transformed(tiled,tiled,true);
+         Check(closeUv(scaled[0].uv,.25f,3.5f)&&closeUv(scaled[1].uv,2.25f,3.5f)&&closeUv(scaled[2].uv,1.25f,.5f),"Texture transform offset / scale not baked into UVs");
+         const std::string quarter="{\"rotation\":1.5707963}";const auto [rotated,rotatedWarnings]=transformed(quarter,quarter,false);
+         Check(closeUv(rotated[0].uv,1,0)&&closeUv(rotated[1].uv,1,-1),"Texture transform rotation not baked into UVs");
+         Check(std::abs(rotated[0].tangent[3])==1,"Rotated UVs lost their generated tangents");
+         const auto [mixed,mixedWarnings]=transformed(tiled,"{\"scale\":[5,5]}",false);
+         Check(closeUv(mixed[0].uv,.25f,3.5f)&&!mixedWarnings.empty(),"Mixed texture transforms did not use the base colour transform with a warning");}
         Glb(input,Replace(json,"\"NORMAL\":1,",""),bin);
         e999::ConvertGlb(input,directory/"flat.E999");
         Check(e999::E999File::Load(directory/"flat.E999").meshes[0].vertices[0].normal[2]==-1,"Flat normal generation failed");

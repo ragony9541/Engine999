@@ -206,7 +206,9 @@ namespace e999
             std::string Texture(const cgltf_texture_view& view, int channel, float invertScale = -1)
             {
                 if (!view.texture) return {};
-                Require(view.texcoord == 0 && !view.has_transform, "Only TEXCOORD_0 without texture transforms is supported.");
+                // KHR_texture_transform is baked into the primitive's UVs (UvTransform), so only the UV set is checked here.
+                Require(view.texcoord == 0 && (!view.has_transform || !view.transform.has_texcoord || view.transform.texcoord == 0),
+                    "Only TEXCOORD_0 is supported.");
                 const auto& t = *view.texture;
                 Require(!t.has_basisu && !t.has_webp && t.image, "Only embedded PNG/JPEG textures are supported.");
                 if (t.sampler)
@@ -348,6 +350,32 @@ namespace e999
                 asset.materials.push_back(std::move(m)); materials.emplace(source, index);
                 return index;
             }
+            // KHR_texture_transform: E999 materials have no UV transform, so the material's transform is applied to the UVs
+            // (uv' = offset + R(rotation) * (scale * uv), glTF order). Textures of one material normally share one
+            // mapping; when they differ the base colour's transform wins and a warning is written.
+            std::set<const cgltf_material*> mixedUvWarned;
+            const cgltf_texture_transform* UvTransform(const cgltf_material* source)
+            {
+                if (!source) return nullptr;
+                const auto& s = *source;
+                const cgltf_texture_view* views[] = {&s.pbr_metallic_roughness.base_color_texture, &s.pbr_specular_glossiness.diffuse_texture,
+                    &s.pbr_metallic_roughness.metallic_roughness_texture, &s.normal_texture, &s.occlusion_texture, &s.emissive_texture,
+                    &s.pbr_specular_glossiness.specular_glossiness_texture};
+                const cgltf_texture_transform* chosen = nullptr; bool any = false, mixed = false;
+                const auto same = [](const cgltf_texture_transform& a, const cgltf_texture_transform& b) {
+                    return a.offset[0] == b.offset[0] && a.offset[1] == b.offset[1] && a.rotation == b.rotation && a.scale[0] == b.scale[0] && a.scale[1] == b.scale[1]; };
+                static const cgltf_texture_transform identity{{0, 0}, 0, {1, 1}, 0, 0};
+                for (const auto* view : views)
+                {
+                    if (!view->texture) continue;
+                    const auto& t = view->has_transform ? view->transform : identity;
+                    if (!any) { chosen = &t; any = true; }
+                    else if (!same(*chosen, t)) mixed = true;
+                }
+                if (mixed && mixedUvWarned.insert(source).second)
+                    result.warnings.push_back("Material '" + std::string(s.name ? s.name : "") + "' uses different texture transforms per map; the base colour transform is used for all.");
+                return chosen && !same(*chosen, identity) ? chosen : nullptr;
+            }
             void Primitive(const cgltf_primitive& p, FXMMATRIX world, const std::string& name,const cgltf_skin* skin=nullptr,const cgltf_node* attachment=nullptr)
             {
                 Require(p.type == cgltf_primitive_type_triangles && !p.has_draco_mesh_compression && p.targets_count <= MaxMorphTargets,
@@ -392,6 +420,17 @@ namespace e999
                     if (!uvs.empty()) std::copy_n(uvs.data() + i*2, 2, v.uv.begin());
                     if (!colors.empty()) std::copy_n(colors.data() + i*4, 4, v.color.begin());
                     if (!tangents.empty()) std::copy_n(tangents.data() + i*4, 4, v.tangent.begin());
+                }
+                if (const auto* uvTransform = uvs.empty() ? nullptr : UvTransform(p.material))
+                {
+                    const float c = std::cos(uvTransform->rotation), s = std::sin(uvTransform->rotation);
+                    for (auto& v : mesh.vertices)
+                    {
+                        const float u = v.uv[0] * uvTransform->scale[0], w = v.uv[1] * uvTransform->scale[1];
+                        v.uv = {c * u + s * w + uvTransform->offset[0], -s * u + c * w + uvTransform->offset[1]};
+                    }
+                    // Supplied tangents follow the untransformed UVs (rotation or mirroring changes them): regenerate.
+                    if (!tangents.empty()) { tangents.clear(); for (auto& v : mesh.vertices) v.tangent = {0, 0, 0, 0}; }
                 }
                 if (normals.empty())
                 {
@@ -521,7 +560,7 @@ namespace e999
         Require(data->skins_count<=1,"Import one skeleton per GLB.");
         Require(data->nodes_count <= 65536 && data->accessors_count <= 1000000, "GLB scene is too large.");
         for (cgltf_size i = 0; i < data->extensions_required_count; ++i)
-            Require(std::strcmp(data->extensions_required[i], "KHR_materials_ior") == 0,
+            Require(std::strcmp(data->extensions_required[i], "KHR_materials_ior") == 0 || std::strcmp(data->extensions_required[i], "KHR_texture_transform") == 0,
                 std::string("Unsupported required extension: ") + data->extensions_required[i]);
         for (cgltf_size i = 0; i < data->buffer_views_count; ++i)
             Require(!data->buffer_views[i].has_meshopt_compression, "Meshopt compression is unsupported.");
@@ -539,7 +578,7 @@ namespace e999
         { char* value = nullptr; size_t length = 0; if (_dupenv_s(&value, &length, "E999_CONVERT_HEIGHT") == 0 && value) { importer.heightMaps = value[0] != '0'; std::free(value); } } // =0: no parallax height maps
         {std::random_device random;fs::create_directories(output.parent_path());for(int i=0;i<32&&importer.spill.empty();++i){auto candidate=output.parent_path()/(".e999-spill-"+std::to_string(random()));if(fs::create_directory(candidate))importer.spill=candidate;}Require(!importer.spill.empty(),"Cannot create texture spill folder.");}
         struct Spill{fs::path path;~Spill(){std::error_code ignored;fs::remove_all(path,ignored);}} spill{importer.spill};
-        std::set<const cgltf_node*> seen;
+        std::set<const cgltf_node*> seen; std::size_t zeroScaleObjects = 0;
         std::function<void(const cgltf_node*, const XMMATRIX&, unsigned)> visit;
         visit = [&](const cgltf_node* node, const XMMATRIX& parent, unsigned depth)
         {
@@ -551,7 +590,11 @@ namespace e999
             XMFLOAT4X4 local; std::memcpy(&local, values, sizeof(local));
             const auto world = XMLoadFloat4x4(&local) * parent;
             if (node->camera || node->light) importer.result.warnings.push_back("Camera/light omitted; only model geometry is converted.");
-            if (node->mesh)
+            // Zero scale hides an object in animated scenes (Zero-Day Measure Seven): it has no visible geometry, so it is
+            // skipped with a warning instead of failing the whole level.
+            const bool hidden = node->mesh && !node->skin && std::abs(XMVectorGetX(XMMatrixDeterminant(world))) <= 1e-12f;
+            if (hidden) ++zeroScaleObjects;
+            if (node->mesh && !hidden)
                 for (cgltf_size i = 0; i < node->mesh->primitives_count; ++i)
                     importer.Primitive(node->mesh->primitives[i], world,
                         std::string(node->name ? node->name : "Object") + "_" + std::to_string(i),node->skin,node);
@@ -570,6 +613,7 @@ namespace e999
         importer.result.materials = importer.asset.materials.size();
         importer.result.objects = importer.asset.objects.size();
         auto& warnings = importer.result.warnings;
+        if (zeroScaleObjects) warnings.push_back(std::to_string(zeroScaleObjects) + " zero-scale (hidden) objects were skipped.");
         if (repairedVectors) warnings.push_back(std::to_string(repairedVectors) + " degenerate normals / tangents were replaced.");
         std::sort(warnings.begin(), warnings.end()); warnings.erase(std::unique(warnings.begin(), warnings.end()), warnings.end());
         return importer.result;

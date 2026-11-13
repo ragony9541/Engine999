@@ -56,6 +56,9 @@ for (const auto& object : loaded.GetObjects())
 - 부모/자식 변환, 회전, 비균일·음수 스케일, affine 행렬의 shear.
 - glTF 오른손 좌표계에서 엔진 왼손 좌표계로 Z축을 반전하고 winding·노멀·접선도 변환한다. UV의 V축은 뒤집지 않는다.
 - 한글 입력·출력 경로.
+- 텍스처 변환(KHR_texture_transform: offset, rotation, scale)은 primitive UV에 구워 넣는다. 한 재질의 맵마다 변환이
+  다르면 베이스 컬러의 변환을 모든 맵에 쓰고 경고를 출력한다.
+- 크기가 0인 노드(애니메이션 장면에서 숨긴 물체)는 건너뛰고 경고를 출력한다. 모든 메시가 크기 0이면 오류다.
 
 배치는 정점에 구워 넣는다. 따라서 `.E999` 오브젝트의 TRS는 항등값이며, 원래 계층과 피벗은 남지 않는다.
 같은 GLB 메시를 여러 노드가 쓰더라도 현재 버전은 노드별 메시를 만든다. 재질과 변환한 텍스처는 공유한다.
@@ -64,7 +67,7 @@ for (const auto& object : loaded.GetObjects())
 ## 현재 제한
 
 다음은 오류로 거부한다: Draco/Meshopt 압축 등 primitive 확장, sparse accessor, 외부 버퍼·외부/data URI 이미지,
-PNG/JPEG가 아닌 이미지(KTX2/WebP), UV1 텍스처와 텍스처 변환(KHR_texture_transform), GLB 하나에 스켈레톤 여러 개.
+PNG/JPEG가 아닌 이미지(KTX2/WebP), UV1 텍스처, GLB 하나에 스켈레톤 여러 개.
 
 다음은 경고를 출력하고 무시한다: 투과(transmission)·volume·specular·iridescence·anisotropy·dispersion·unlit 확장
 (금속/거칠기 기본 재질로 가져옴, 유리 재질은 Inspector에서 지정), 1.5가 아닌 IOR, 클리어코트·시인 텍스처,
