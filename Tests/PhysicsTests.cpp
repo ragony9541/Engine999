@@ -88,7 +88,13 @@ static void Features(PhysicsWorld::Backend backend){
  {auto ride=make();AuthoringObject platform;platform.id=3;platform.position={0,.25f,0};platform.scale={4,.5f,4};platform.body=BodyType::Kinematic;ride.objects.push_back(platform);ride.objects[1].position={0,1.5f,0};ColliderSettings capsule;capsule.capsule=true;ride.colliders[2]=capsule;
   PhysicsWorld world;world.SetBackend(backend);run(world,ride,120);const float start=ride.objects[1].position[0];for(int i=0;i<120;++i){ride.objects[2].position[0]+=1.f/120;ride.Changed();ride.physicsCommands.push_back({PhysicsCommand::Kind::Move,2,{0,0,0}});world.Step(ride,1.0/120);}
   Require(ride.objects[1].position[0]-start>.6f,"A character standing on a moving platform must ride along.");}
- std::cout<<"Triggers / contact details and end / layers / locks / damping / time scale / overlap / convex / cloth / joints / explosion / water / platforms passed.\n";
+ // Vehicles (P8): a 1.2 t raycast car settles on its springs, drives forward upright, turns right with steer +1, brakes.
+ {auto car=make();car.objects[0].scale={400,1,400};car.objects[1].position={0,1.2f,0};car.objects[1].scale={2,.8f,4};car.objects[1].mass=1200;VehicleRequest v;v.wheels={{-.9f,-.3f,1.4f},{.9f,-.3f,1.4f},{-.9f,-.3f,-1.4f},{.9f,-.3f,-1.4f}};v.suspension=.35f;car.vehicles[2]=v;PhysicsWorld world;world.SetBackend(backend);run(world,car,120);
+  const auto& c=car.objects[1];Require(car.vehicleGrounded[2]==4&&c.position[1]>.7f&&c.position[1]<1.1f,"A vehicle must rest on its four springs.");const float startZ=c.position[2];
+  car.vehicleInputs[2]={1,0,0};run(world,car,240);Require(c.position[2]-startZ>3&&std::abs(c.rotation[0])<.2f&&std::abs(c.rotation[2])<.2f,"Throttle must drive the car forward (+Z) upright.");
+  car.vehicleInputs[2]={.5f,1,0};run(world,car,240);Require(c.rotation[1]>.3f,"Steer +1 must turn the car right (yaw towards +X).");
+  car.vehicleInputs[2]={0,0,1};run(world,car,240);const auto parked=c.position;run(world,car,60);Require(std::hypot(c.position[0]-parked[0],c.position[2]-parked[2])<.05f,"Braking must stop the car.");}
+ std::cout<<"Triggers / contact details and end / layers / locks / damping / time scale / overlap / convex / cloth / joints / explosion / water / platforms / vehicles passed.\n";
 }
 static void RubyFeatures(PhysicsWorld::Backend backend){
  auto root=std::filesystem::temp_directory_path()/(L"EnginePhysXFeatures-"+std::to_wstring(GetCurrentProcessId()));std::filesystem::create_directories(root/"Scripts");ProjectDocument document;document.session=Scene();document.session.playing=false;

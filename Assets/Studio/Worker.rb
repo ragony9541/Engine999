@@ -332,6 +332,19 @@ class StudioPhysics
   end
   def wind=(value);vector(value);raise 'Wind components must be within 1000 m/s' unless value.all? { |v| v.abs<=1000 };@wind=value.dup;@commands<<['PHYSICS_WIND',*value];end
   def wind;@wind||[0,0,0];end
+  # Vehicles: a raycast car on a dynamic body. wheels are mount points in the body's local space (forward = +Z; wheels
+  # with z > 0 steer). physics.drive each frame: throttle -1..1 (reverse), steer -1..1 (+1 = right), brake 0..1.
+  def vehicle(id,wheels:,radius:0.35,suspension:0.3,stiffness:30000,damping:3000,engine:4000,brake:8000,steer:0.6,grip:1.2,drive: :all)
+    @entities.fetch(id);raise 'Vehicle wheels must be 1..16 [x, y, z] points' unless wheels.is_a?(Array)&&wheels.size.between?(1,16);wheels.each { |w| vector(w) }
+    kind={rear:0,front:1,all:2}.fetch(drive) { raise 'drive must be :rear, :front or :all' }
+    raise 'Invalid vehicle settings' unless [radius,suspension,stiffness,damping,engine,brake,steer,grip].all? { |v| v.is_a?(Numeric)&&v.finite?&&v>=0 }&&radius>=0.01&&steer<=1.5
+    @commands<<['VEHICLE',id,wheels.size,*wheels.flatten,radius,suspension,stiffness,damping,engine,brake,steer,grip,kind];self
+  end
+  def drive(id,throttle:0,steer:0,brake:0)
+    raise 'throttle / steer must be -1..1 and brake 0..1' unless [throttle,steer,brake].all? { |v| v.is_a?(Numeric)&&v.finite? }&&throttle.abs<=1&&steer.abs<=1&&brake.between?(0,1)
+    @commands<<['VEHICLE_INPUT',id,throttle,steer,brake];self
+  end
+  def remove_vehicle(id);@commands<<['VEHICLE_REMOVE',id];self;end
   # Destruction: a contact on id of at least `impulse` (N s) destroys it and spawns `prefab` (pre-fractured pieces with
   # their own bodies, e.g. from Blender's Cell Fracture) at its position; on_break(id, pieces) follows (pieces is the spawn
   # handle). The pieces start at rest and axis-aligned with the prefab.

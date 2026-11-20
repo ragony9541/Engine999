@@ -276,6 +276,7 @@ end
 | 축 고정, 공기 저항, 슬로모션 | `physics.lock`, `physics.damping`, `physics.time_scale = 0.2` |
 | 문 경첩, 밧줄, 스프링, 끊어지는 연결 | `physics.hinge`, `physics.rope`, `physics.spring`, `physics.fixed(a, b, break_force: 500)`, `on_joint_break` |
 | 폭발, 물에 뜨기, 바람 | `physics.explode(center, radius:, impulse:)`, `physics.water(height:)`, `physics.wind = [x, y, z]` |
+| 자동차 | `physics.vehicle(id, wheels: [...])`, 매 프레임 `physics.drive(id, throttle:, steer:, brake:)` |
 | 세게 맞으면 부서지는 물체 | `physics.breakable(id, prefab: '조각.e999prefab', impulse: 15)`, `on_break` |
 | 커튼, 깃발 같은 천 | `cloth.attach(id, pin: 0.02)`, `cloth.grab` / `drag` / `release` (RT에서 보임) |
 | 적의 길찾기 | `nav.build`, `nav.path`, `nav.walk` |

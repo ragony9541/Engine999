@@ -503,6 +503,35 @@ physics.wind = [4, 0, 1]                                          # 천이 바�
 - 바람: 천의 각 삼각형을 면 방향으로 민다(바람을 정면으로 받는 면일수록 세게).
 - 움직이는 발판: 키네마틱(스크립트로 움직이는 발판)이나 동적 몸체 위에 선 `character`는 발판의 속도만큼 같이 움직인다. 앉기는 `physics.capsule(id, height: 1.0)`처럼 캡슐 높이를 바꾸면 된다.
 
+### 차량 (vehicle)
+
+동적 몸체 하나를 레이캐스트 차량으로 만든다. 바퀴는 차체 기준 위치(미터, 앞이 +Z)이고 앞쪽(z > 0) 바퀴가 조향한다.
+
+```ruby
+def start
+  physics.body(entity.id, type: :dynamic, mass: 1200)
+  physics.vehicle(entity.id, wheels: [[-0.9, -0.3, 1.4], [0.9, -0.3, 1.4], [-0.9, -0.3, -1.4], [0.9, -0.3, -1.4]],
+                  radius: 0.35, suspension: 0.35, engine: 4000, drive: :all)
+  camera.follow(entity.id, offset: [0, 3, -8])
+end
+
+def update(dt)
+  physics.drive(entity.id, throttle: input.axis(:s, :w), steer: input.axis(:a, :d), brake: input.down?(:space) ? 1 : 0)
+end
+```
+
+| 옵션 | 기본값 | 뜻 |
+|---|---|---|
+| `radius` / `suspension` | 0.35 / 0.3 m | 바퀴 반지름 / 서스펜션 길이 (광선 길이 = 둘의 합) |
+| `stiffness` / `damping` | 30000 / 3000 | 스프링 N/m / 댐퍼 N·s/m. 무거운 차는 더 크게 |
+| `engine` / `brake` | 4000 / 8000 N | 구동력 합계 / 제동력 합계 |
+| `steer` | 0.6 rad | 최대 조향각 |
+| `grip` | 1.2 | 옆 미끄러짐을 막는 마찰 계수(하중 × grip까지) |
+| `drive` | `:all` | 구동 바퀴 `:rear` / `:front` / `:all` |
+
+- `physics.drive`의 throttle −1..1(음수 후진), steer −1..1(+1 오른쪽), brake 0..1. 값은 다음 `drive`까지 유지된다.
+- 바퀴는 따로 그리지 않는다. 바퀴 모델은 차체의 자식으로 두고 스크립트로 돌린다. `physics.remove_vehicle(id)`로 해제한다.
+
 ### 부서지는 물체 (breakable)
 
 미리 조각낸 모델(블렌더 Cell Fracture 등)을 조각마다 Dynamic 몸체로 둔 프리팹으로 저장해 두고, 원본에 연결한다.
