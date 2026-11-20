@@ -587,11 +587,16 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             const bool inputFocus=GetFocus()==window.GetNativeHandle()||BackgroundMode();
             if(!control.gameCamera&&inputFocus) {
                 if(host.previewOnly&&Input::IsKeyDown(VK_MBUTTON)){auto up=camera.GetUp();auto forward=camera.GetForward();using namespace DirectX;XMFLOAT3 right;XMStoreFloat3(&right,XMVector3Normalize(XMVector3Cross(XMLoadFloat3(&up),XMLoadFloat3(&forward))));auto position=camera.GetPosition();float factor=.01f;position.x+=(-right.x*Input::MouseDeltaX()+up.x*Input::MouseDeltaY())*factor;position.y+=(-right.y*Input::MouseDeltaX()+up.y*Input::MouseDeltaY())*factor;position.z+=(-right.z*Input::MouseDeltaX()+up.z*Input::MouseDeltaY())*factor;camera.LookDirection(position,forward,up);}
-                if(Input::IsKeyDown(VK_RBUTTON)) camera.Rotate(static_cast<float>(Input::MouseDeltaX()),static_cast<float>(Input::MouseDeltaY()));
-                const float forward=float(Input::IsKeyDown('W'))-float(Input::IsKeyDown('S'));
-                const float right=float(Input::IsKeyDown('D'))-float(Input::IsKeyDown('A'));
-                const float up=float(Input::IsKeyDown('E'))-float(Input::IsKeyDown('Q'));
-                camera.Move(forward,right,up,cameraDelta*(Input::IsKeyDown(VK_SHIFT)?8.f:2.5f));
+                const bool looking=Input::IsKeyDown(VK_RBUTTON);
+                if(looking) camera.Rotate(static_cast<float>(Input::MouseDeltaX()),static_cast<float>(Input::MouseDeltaY()));
+                // Editor scenes fly like Unity: WASD / QE only while the right button is held, so W / E / R stay free for the
+                // gizmo tools. Without an authoring scene (gallery, benchmarks) the keys always fly.
+                if(looking||!host.authoring){
+                    const float forward=float(Input::IsKeyDown('W'))-float(Input::IsKeyDown('S'));
+                    const float right=float(Input::IsKeyDown('D'))-float(Input::IsKeyDown('A'));
+                    const float up=float(Input::IsKeyDown('E'))-float(Input::IsKeyDown('Q'));
+                    camera.Move(forward,right,up,cameraDelta*(Input::IsKeyDown(VK_SHIFT)?8.f:2.5f));
+                }
             }
             camera.Rotate(control.yaw,control.pitch);
             camera.Move(control.forward,control.right,control.up,1.f);
