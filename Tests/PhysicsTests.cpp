@@ -30,7 +30,51 @@ static void ParentedBodies(){
  AuthoringSession game;game.playing=true;game.assetRoot=root;SpawnPrefab(game,"Assets/Parts.e999prefab",{10,0,0});PhysicsWorld gameWorld;gameWorld.SetBackend(PhysicsWorld::Backend::CpuOnly);gameWorld.Step(game,1.0/120);
  const float top=Hit(gameWorld,game,{14,10,0},id);std::error_code ignored;std::filesystem::remove_all(root,ignored);Require(std::abs(top-.5f)<.01f&&id!=0,"Spawned prefab child has no collider.");
 }
+// P1 rigid-body features: triggers, contact details and end, layers, locks, overlap, time scale, convex hulls, Ruby API.
+static void Features(PhysicsWorld::Backend backend){
+ auto make=[&]{auto s=Scene();return s;};auto run=[&](PhysicsWorld& world,AuthoringSession& s,int steps){for(int i=0;i<steps;++i)world.Step(s,1.0/120);};
+ auto count=[](const AuthoringSession& s,PhysicsEvent::Kind kind,std::uint64_t a,std::uint64_t b){return std::count_if(s.physicsEvents.begin(),s.physicsEvents.end(),[&](auto& e){return e.kind==kind&&e.first==a&&e.second==b;});};
+ // A static trigger box between the falling cube and the floor: enter then exit, never a contact with the trigger.
+ {auto s=make();AuthoringObject zone;zone.id=3;zone.position={0,2,0};zone.scale={3,.4f,3};zone.body=BodyType::Static;s.objects.push_back(zone);BodyOptions trigger;trigger.trigger=true;s.bodyOptions[3]=trigger;PhysicsWorld world;world.SetBackend(backend);
+  std::vector<PhysicsEvent> all;std::vector<PhysicsCollision> hits;for(int i=0;i<240;++i){world.Step(s,1.0/120);all.insert(all.end(),s.physicsEvents.begin(),s.physicsEvents.end());s.physicsEvents.clear();hits.insert(hits.end(),s.collisions.begin(),s.collisions.end());s.collisions.clear();}
+  s.physicsEvents=all;Require(count(s,PhysicsEvent::Kind::TriggerEnter,3,2)==1&&count(s,PhysicsEvent::Kind::TriggerExit,3,2)==1,"Trigger must report one enter and one exit.");
+  Require(std::none_of(hits.begin(),hits.end(),[](auto& c){return c.first==3||c.second==3;}),"A trigger must not collide.");Require(s.objects[1].position[1]<.65f,"A body must fall through a trigger.");
+  auto landing=std::find_if(hits.begin(),hits.end(),[](auto& c){return (c.first==1&&c.second==2)||(c.first==2&&c.second==1);});Require(landing!=hits.end()&&landing->impulse>.05f&&std::abs(std::abs(landing->normal[1])-1)<.05f&&std::abs(landing->point[1])<.1f,"Contact must report point, normal and impulse.");
+  s.queries.push_back({9,0,{0,5,0},{0,-1,0},10,0});world.Step(s,0);Require(s.queryResults.size()==1&&s.queryResults[0].id==2,"Rays must pass through triggers.");
+  s.physicsCommands.push_back({PhysicsCommand::Kind::Teleport,2,{0,6,0}});s.physicsEvents.clear();run(world,s,2);Require(count(s,PhysicsEvent::Kind::ContactEnd,1,2)+count(s,PhysicsEvent::Kind::ContactEnd,2,1)==1,"Leaving the floor must end the contact.");}
+ std::cout<<"  trigger/contact ok\n"<<std::flush;
+ // Layers: floor on 1, cube on 2; layers 1 and 2 do not collide, so the cube falls through. Queries can skip layers.
+ {auto s=make();BodyOptions floor;floor.layer=1;BodyOptions cube;cube.layer=2;s.bodyOptions[1]=floor;s.bodyOptions[2]=cube;s.layerMasks[1]&=~(1u<<2);s.layerMasks[2]&=~(1u<<1);PhysicsWorld world;world.SetBackend(backend);run(world,s,180);Require(s.objects[1].position[1]<-2,"Non-colliding layers must pass through.");
+  s.queries.push_back({1,0,{0,5,0},{0,-1,0},10,0,~(1u<<1)});world.Step(s,0);Require(s.queryResults.size()==1&&s.queryResults[0].id!=1,"A ray layer mask must skip the floor layer.");
+  s.layerMasks.fill(~0u);s.physicsCommands.push_back({PhysicsCommand::Kind::Teleport,2,{0,3,0}});run(world,s,240);Require(s.objects[1].position[1]>.4f&&s.objects[1].position[1]<.65f,"Re-enabled layers must collide again.");}
+ std::cout<<"  layers ok\n"<<std::flush;
+ // Position / rotation locks, damping, time scale and overlap.
+ {auto s=make();BodyOptions locked;locked.lockPosition={true,false,true};locked.lockRotation={true,true,true};s.bodyOptions[2]=locked;PhysicsWorld world;world.SetBackend(backend);s.physicsCommands.push_back({PhysicsCommand::Kind::Velocity,2,{3,0,3}});run(world,s,120);
+  Require(std::abs(s.objects[1].position[0])<1e-3f&&std::abs(s.objects[1].position[2])<1e-3f&&s.objects[1].position[1]<.65f,"Locked axes must not move while gravity still acts.");
+  s.physicsTimeScale=0;auto frozen=s.objects[1].position;s.physicsCommands.push_back({PhysicsCommand::Kind::Teleport,2,{0,3,0}});run(world,s,1);frozen=s.objects[1].position;run(world,s,60);Require(std::abs(s.objects[1].position[1]-frozen[1])<1e-4f,"Time scale 0 must freeze physics.");
+  s.physicsTimeScale=.25f;run(world,s,60);const float slow=3-s.objects[1].position[1];Require(slow>.02f&&slow<.2f,"Time scale 0.25 must slow the fall (expected ~0.08 m in 0.5 s).");s.physicsTimeScale=1;
+  s.overlaps.push_back({4,0,{0,0,0},1.5f});run(world,s,1);Require(s.overlapResults.size()==1&&s.overlapResults[0].ids==std::vector<std::uint64_t>{1},"Overlap must find the floor only.");
+  auto damped=make();BodyOptions heavy;heavy.linearDamping=50;damped.bodyOptions[2]=heavy;PhysicsWorld dampedWorld;dampedWorld.SetBackend(backend);run(dampedWorld,damped,60);Require(damped.objects[1].position[1]>3.5f,"Strong linear damping must slow the fall.");}
+ std::cout<<"  locks/time/overlap/damping ok\n"<<std::flush;
+ // Convex hull of a model: a tilted cube model lands on a face (bounding-box colliders of rotated models would not).
+ {const auto assets=std::filesystem::path(__FILE__).parent_path().parent_path()/"Assets";if(std::filesystem::is_regular_file(assets/"DemoCube.E999")){auto s=make();s.assetRoot=assets;s.objects[1].primitive=2;s.objects[1].model="DemoCube.E999";s.objects[1].rotation={.3f,0,.2f};BodyOptions hull;hull.shape=1;s.bodyOptions[2]=hull;PhysicsWorld world;world.SetBackend(backend);run(world,s,480);
+   Require(s.objects[1].position[1]>.2f&&s.objects[1].position[1]<1.2f,"Convex model must rest on the floor.");BodyOptions bad;bad.shape=1;auto flat=make();flat.bodyOptions[1]=bad;PhysicsWorld rejectWorld;rejectWorld.SetBackend(backend);bool rejected=false;try{rejectWorld.Step(flat,1.0/120);}catch(const std::exception&){rejected=true;}Require(rejected,"A convex collider without a model must be rejected.");}}
+ std::cout<<"Triggers / contact details and end / layers / locks / damping / time scale / overlap / convex passed.\n";
+}
+static void RubyFeatures(PhysicsWorld::Backend backend){
+ auto root=std::filesystem::temp_directory_path()/(L"EnginePhysXFeatures-"+std::to_wstring(GetCurrentProcessId()));std::filesystem::create_directories(root/"Scripts");ProjectDocument document;document.session=Scene();document.session.playing=false;
+ {AuthoringObject zone;zone.id=3;zone.position={0,2,0};zone.scale={3,.4f,3};document.session.objects.push_back(zone);document.session.objects[1].script="Cube.rb";}document.Save(root/"Physics.e999project");ProjectDocument loaded;loaded.Load(root/"Physics.e999project");
+ {std::ofstream file(root/"Scripts/Engine.rb");file<<"def start\n physics.body(1,type: :static,layer: 1)\n physics.body(3,type: :static,trigger: true)\n physics.time_scale=1\n @probe=nil\nend\ndef update(dt)\n @probe||=physics.overlap([0,0,0],1.5,layers: [1])\n if @probe.ready? && !@said\n  puts \"overlap #{@probe.ids.inspect}\"\n  @said=true\n end\nend\ndef on_trigger_enter(t,o)\n puts \"engine-enter #{t} #{o}\"\nend\ndef on_trigger_exit(t,o)\n puts \"engine-exit #{t} #{o}\"\nend\n";}
+ {std::ofstream file(root/"Scripts/Cube.rb");file<<"def start\n physics.body(entity.id,type: :dynamic,layer: 2,lock_rotation: [true,true,true])\nend\ndef on_collision(other, contact)\n puts \"hit #{other} #{contact.impulse > 0} #{contact.normal[1] > 0.9}\" unless @hit\n @hit=true\nend\ndef on_trigger_enter(trigger)\n puts \"cube-enter #{trigger}\"\nend\n";}
+ RubyRunner ruby;std::string log;ruby.Start(root,loaded.session);auto begin=GetTickCount64();while(!ruby.Ready()&&GetTickCount64()-begin<5000){Require(ruby.Tick(loaded.session,0,log),"Ruby physics feature initialization failed.");Sleep(1);}Require(ruby.Ready(),"Ruby physics feature start timed out.");
+ loaded.session.playing=true;PhysicsWorld world;world.SetBackend(backend);for(int i=0;i<360;++i){world.Step(loaded.session,1.0/120);Require(ruby.Tick(loaded.session,1.0/120,log),("Ruby physics feature bridge failed: "+log).c_str());Sleep(1);}ruby.Stop();
+ std::error_code ignored;std::filesystem::remove_all(root,ignored);
+ for(const char* expected:{"engine-enter 3 2","engine-exit 3 2","cube-enter 3","hit 1 true true","overlap [1]"})if(log.find(expected)==std::string::npos){std::cerr<<log<<'\n';throw std::runtime_error(std::string("Ruby physics feature missing: ")+expected);}
+ Require(loaded.session.bodyOptions[1].layer==1&&loaded.session.bodyOptions[3].trigger&&loaded.session.bodyOptions[2].lockRotation[0],"Ruby body options were not applied.");
+ std::cout<<"Ruby trigger / contact / overlap / body options passed.\n";
+}
 static void CpuFallback(){
+ Features(PhysicsWorld::Backend::CpuOnly);RubyFeatures(PhysicsWorld::Backend::CpuOnly);
  ParentedBodies();
  auto scene=Scene();PhysicsWorld world;world.SetBackend(PhysicsWorld::Backend::CpuOnly);
  for(int i=0;i<240;++i)world.Step(scene,1.0/120);
@@ -67,5 +111,6 @@ int main(int argc,char** argv){try{
  auto root=std::filesystem::temp_directory_path()/(L"EnginePhysXTests-"+std::to_wstring(GetCurrentProcessId()));std::filesystem::create_directories(root/"Scripts");ProjectDocument document;document.session=Scene();document.session.playing=false;document.Save(root/"Physics.e999project");ProjectDocument loaded;loaded.Load(root/"Physics.e999project");Require(loaded.session.objects[1].body==BodyType::Dynamic,"Physics project roundtrip failed.");loaded.session.queries.push_back({1,2,{0,2,0},{0,-1,0},5,0});loaded.session.queryResults.push_back({1,1,2,{0,0,0},{0,1,0}});loaded.Load(root/"Physics.e999project");Require(loaded.session.queries.empty()&&loaded.session.queryResults.empty(),"Scene load leaked pending physics casts.");
  {std::ofstream file(root/"Scripts/Engine.rb");file<<"def start\n physics.body(1,type: :static)\n physics.body(2,type: :dynamic)\n physics.impulse(2,[0,3,0])\nend\ndef on_collision(a,b)\n puts 'physics-contact'\nend\n";}
  RubyRunner ruby;std::string log;ruby.Start(root,loaded.session);auto begin=GetTickCount64();while(!ruby.Ready()&&GetTickCount64()-begin<3000){Require(ruby.Tick(loaded.session,0,log),"Ruby physics initialization failed.");Sleep(1);}Require(ruby.Ready()&&!loaded.session.physicsCommands.empty(),"Ruby physics API missing.");loaded.session.playing=true;PhysicsWorld integration;for(int i=0;i<480;++i){integration.Step(loaded.session,1.0/120);Require(ruby.Tick(loaded.session,1.0/120,log),"Ruby/PhysX bridge failed.");Sleep(1);}Require(log.find("physics-contact")!=std::string::npos,"Ruby collision callback missing.");Require(loaded.session.objects[1].position[1]<.7f,"Ruby readback reset the physics pose.");ruby.Stop();
+ Features(PhysicsWorld::Backend::GpuOnly);RubyFeatures(PhysicsWorld::Backend::GpuOnly);
  auto unavailable=Scene();PhysicsWorld forbidden;forbidden.SetBackend(PhysicsWorld::Backend::GpuOnly);forbidden.SetAdapterLuid(0xffffffffffffffffull);bool rejected=false;try{forbidden.Step(unavailable,1.0/120);}catch(...){rejected=true;}Require(rejected&&!forbidden.UsesGpu()&&forbidden.StepCount()==0,"Explicit GPU-only mode fell back to CPU.");world.Reset();Require(!world.UsesGpu(),"GPU scene survived reset.");Require(world.ActorCount()==0,"PhysX reset failed.");std::cout<<"PhysX GPU dynamics/broadphase/gravity/contact/impulse/fixed timestep/preview/project/Ruby/GPU-only policy passed.\n";return 0;
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

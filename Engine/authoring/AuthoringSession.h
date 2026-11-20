@@ -11,10 +11,22 @@
 namespace e999 {
 enum class BodyType : unsigned { None, Static, Dynamic, Kinematic };
 struct PhysicsCommand {enum class Kind { Force, Impulse, Velocity, Teleport, Gravity, Move, Jump };Kind kind;std::uint64_t id=0;std::array<float,3> value{};};
-struct PhysicsQuery {std::uint64_t token=0,ignore=0;std::array<float,3> origin{},direction{};float distance=1,radius=0;};
+struct PhysicsQuery {std::uint64_t token=0,ignore=0;std::array<float,3> origin{},direction{};float distance=1,radius=0;std::uint32_t layers=~0u;};
 struct PhysicsHit {std::uint64_t token=0,id=0;float distance=0;std::array<float,3> position{},normal{};};
 struct ColliderSettings {bool capsule=false,mesh=false;float radius=.35f,height=1.8f,step=.3f,slope=50;};
-struct PhysicsCollision {std::uint64_t first=0,second=0;};
+// Contact begin (CONTACT) with the first contact point, its normal (from first towards second) and the summed impulse (N s).
+struct PhysicsCollision {std::uint64_t first=0,second=0;std::array<float,3> point{},normal{};float impulse=0;};
+// Per-body options set by scripts (physics.body extras / layer / trigger): rebuilt with the actor when they change.
+// shape 0 automatic (cube/model box, sphere), 1 convex hull of the model. Layers 0..31.
+struct BodyOptions {
+ unsigned layer=0,shape=0;bool trigger=false,ccd=true,sleep=true;float linearDamping=0,angularDamping=.05f;std::array<bool,3> lockPosition{},lockRotation{};
+ bool operator==(const BodyOptions& o)const{return layer==o.layer&&shape==o.shape&&trigger==o.trigger&&ccd==o.ccd&&sleep==o.sleep&&linearDamping==o.linearDamping&&angularDamping==o.angularDamping&&lockPosition==o.lockPosition&&lockRotation==o.lockRotation;}
+ bool operator!=(const BodyOptions& o)const{return !(*this==o);}
+};
+// Contact end / trigger enter / trigger exit (first = the trigger for trigger events).
+struct PhysicsEvent {enum class Kind {ContactEnd,TriggerEnter,TriggerExit};Kind kind=Kind::ContactEnd;std::uint64_t first=0,second=0;};
+struct PhysicsOverlap {std::uint64_t token=0,ignore=0;std::array<float,3> center{};float radius=1;std::uint32_t layers=~0u;};
+struct PhysicsOverlapResult {std::uint64_t token=0;std::vector<std::uint64_t> ids;};
 // Navigation (B-3): scripts bake a navmesh from the static colliders and ask for paths.
 struct NavBuild {std::uint64_t token=0;float radius=.4f,height=1.8f,climb=.4f,slope=45,cell=.2f;};
 struct NavBuildResult {std::uint64_t token=0;bool ok=false;unsigned polygons=0,triangles=0;std::string error;};
@@ -51,6 +63,9 @@ struct AuthoringSession {
  std::map<std::uint64_t,ColliderSettings> colliders;std::map<std::uint64_t,bool> grounded;
  std::vector<PhysicsQuery> queries;std::vector<PhysicsHit> queryResults;
  std::vector<NavBuild> navBuilds;std::vector<NavBuildResult> navBuildResults;std::vector<NavQuery> navQueries;std::vector<NavPathResult> navResults;std::vector<PhysicsCommand> physicsCommands;std::vector<PhysicsCollision> collisions;
+ std::map<std::uint64_t,BodyOptions> bodyOptions;std::vector<PhysicsEvent> physicsEvents;std::vector<PhysicsOverlap> overlaps;std::vector<PhysicsOverlapResult> overlapResults;
+ // layerMasks[a] bit b: layers a and b collide (kept symmetric). timeScale 0..4 scales physics time (slow motion).
+ std::array<std::uint32_t,32> layerMasks=[]{std::array<std::uint32_t,32> all{};all.fill(~0u);return all;}();float physicsTimeScale=1;
  std::vector<std::pair<std::uint64_t,std::uint64_t>> spawnReplies;
  // Particles: scripts declare systems and emit/clear; physics publishes clouds for rendering.
  std::map<std::string,ParticleSystemSettings> particleSystems;std::vector<ParticleEmit> particleEmits;std::vector<std::string> particleClears;

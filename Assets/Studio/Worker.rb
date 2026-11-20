@@ -171,6 +171,16 @@ class StudioPhysicsHit
   def ready?;@ready==true;end
   def resolve(id,distance,position,normal);@id=id==0 ? nil : id;@distance=distance;@position=position;@normal=normal;@ready=true;end
 end
+class StudioPhysicsOverlap
+  def ready?;@ready==true;end
+  def ids;@ids||[];end
+  def resolve(ids);@ids=ids;@ready=true;end
+end
+# Collision details for on_collision(other, contact): first contact point, normal pointing from the other body
+# towards this one, and the impulse in N s (how hard they hit).
+StudioContact=Struct.new(:point,:normal,:impulse) do
+  def flipped;StudioContact.new(point,normal.map { |v| -v },impulse);end
+end
 # Navigation (B-3): nav.build bakes a Recast navmesh from the static colliders (static bodies,
 # mesh colliders, terrain); nav.path asks Detour for a path. Both answer on a later tick.
 class StudioNavPath
@@ -246,18 +256,60 @@ class StudioPhysics
   def dynamic?(id);@bodies[id]==:dynamic;end
   def grounded?(id);@grounded.fetch(id,false);end
   def grounds(fields);@grounded={};fields.each_slice(2) { |id,value| @grounded[Integer(id)]=value=="1" };end
-  def initialize(entities);@bodies={};@casts={};@next_cast=0;@grounded={}; @entities=entities; @commands=[];@nav=StudioNav.new(entities,@commands);@fluid=StudioFluid.new(@commands); end
-  def cast(origin,direction,distance:100,radius:0,ignore:0)
+  def initialize(entities);@bodies={};@casts={};@overlaps={};@options={};@next_cast=0;@grounded={};@time_scale=1.0; @entities=entities; @commands=[];@nav=StudioNav.new(entities,@commands);@fluid=StudioFluid.new(@commands); end
+  # layers: nil = every layer, or an Array of layer numbers 0..31 (also a single Integer).
+  def layer_mask(layers)
+    return 4294967295 if layers.nil?
+    list=Array(layers);raise 'Layers must be numbers 0..31' unless list.all? { |l| l.is_a?(Integer)&&l.between?(0,31) }
+    list.sum(0) { |l| 1<<l }
+  end
+  def cast(origin,direction,distance:100,radius:0,ignore:0,layers:nil)
     vector(origin);vector(direction);raise 'Invalid cast range / radius' unless [distance,radius].all? { |v| v.is_a?(Numeric)&&v.finite? }&&distance.between?(0.001,10000)&&radius.between?(0,2);raise 'Physics cast limit is 128 pending queries' if @casts.size>=128
     hit=StudioPhysicsHit.new;length=Math.sqrt(direction.sum { |v| v*v });if length<1e-6;hit.resolve(0,distance,origin,[0,0,0]);return hit;end
-    @next_cast+=1;@casts[@next_cast]=hit;@commands<<['PHYSICS_RAY',@next_cast,*origin,*direction.map { |v| v/length },distance,radius,ignore];hit
+    @next_cast+=1;@casts[@next_cast]=hit;@commands<<['PHYSICS_RAY',@next_cast,*origin,*direction.map { |v| v/length },distance,radius,ignore,layer_mask(layers)];hit
   end
+  # Every body touching a sphere (triggers excluded). Result arrives next frame: ready? / ids.
+  def overlap(center,radius,layers:nil,ignore:0)
+    vector(center);raise 'Overlap radius must be 0..1000' unless radius.is_a?(Numeric)&&radius.finite?&&radius>0&&radius<=1000;raise 'Physics overlap limit is 128 pending queries' if @overlaps.size>=128
+    @next_cast+=1;result=StudioPhysicsOverlap.new;@overlaps[@next_cast]=result;@commands<<['PHYSICS_OVERLAP',@next_cast,*center,radius,layer_mask(layers),ignore];result
+  end
+  def overlap_result(fields);token=Integer(fields.shift);@overlaps.delete(token)&.resolve(fields.map { |v| Integer(v) });end
+  # Body options (the collider is rebuilt when they change). Unity-style helpers below set one at a time.
+  #   physics.body(id, type: :dynamic, layer: 2, trigger: false, shape: :convex, damping: 0.1, angular_damping: 0.05,
+  #                lock_position: [false,false,false], lock_rotation: [true,false,true], ccd: true, sleep: true)
+  BODY_OPTION_DEFAULTS={layer:0,shape: :auto,trigger:false,ccd:true,sleep:true,damping:0.0,angular_damping:0.05,lock_position:[false,false,false],lock_rotation:[false,false,false]}.freeze
+  def body_options(id,**changes)
+    @entities.fetch(id);unknown=changes.keys-BODY_OPTION_DEFAULTS.keys;raise "Unknown body option: #{unknown.first}" unless unknown.empty?
+    o=(@options[id]||BODY_OPTION_DEFAULTS).merge(changes)
+    raise 'layer must be 0..31' unless o[:layer].is_a?(Integer)&&o[:layer].between?(0,31)
+    raise 'shape must be :auto or :convex' unless %i[auto convex].include?(o[:shape])
+    %i[trigger ccd sleep].each { |k| raise "#{k} must be true or false" unless o[k]==true||o[k]==false }
+    %i[damping angular_damping].each { |k| raise "#{k} must be 0..1000" unless o[k].is_a?(Numeric)&&o[k].finite?&&o[k].between?(0,1000) }
+    %i[lock_position lock_rotation].each { |k| raise "#{k} must be [x, y, z] of true / false" unless o[k].is_a?(Array)&&o[k].size==3&&o[k].all? { |v| v==true||v==false } }
+    @options[id]=o;bit=->(v){v ? 1 : 0}
+    @commands<<['BODY_OPTIONS',id,o[:layer],o[:shape]==:convex ? 1 : 0,bit.(o[:trigger]),bit.(o[:ccd]),bit.(o[:sleep]),o[:damping],o[:angular_damping],*o[:lock_position].map(&bit),*o[:lock_rotation].map(&bit)];self
+  end
+  def layer(id,value=nil);return (@options[id]||BODY_OPTION_DEFAULTS)[:layer] if value.nil?;body_options(id,layer:value);end
+  def trigger(id,enabled=true);body_options(id,trigger:enabled);end
+  def convex(id);body_options(id,shape: :convex);end
+  def damping(id,linear:nil,angular:nil);changes={};changes[:damping]=linear unless linear.nil?;changes[:angular_damping]=angular unless angular.nil?;body_options(id,**changes);end
+  def lock(id,position:nil,rotation:nil);changes={};changes[:lock_position]=position unless position.nil?;changes[:lock_rotation]=rotation unless rotation.nil?;body_options(id,**changes);end
+  # Layers a and b collide (true) or pass through each other (false). Every pair collides by default.
+  def collide_layers(a,b,enabled=true)
+    raise 'Layers must be 0..31' unless [a,b].all? { |l| l.is_a?(Integer)&&l.between?(0,31) };raise 'enabled must be true or false' unless enabled==true||enabled==false
+    @commands<<['LAYER_COLLIDE',a,b,enabled ? 1 : 0];self
+  end
+  # 1 = normal, 0.2 = slow motion, 0 = frozen, up to 4.
+  attr_reader :time_scale
+  def time_scale=(value);raise 'Physics time scale must be 0..4' unless value.is_a?(Numeric)&&value.finite?&&value.between?(0,4);@time_scale=value.to_f;@commands<<['PHYSICS_TIME',@time_scale];end
   def cast_result(fields);token,id=fields.shift(2).map { |v| Integer(v) };values=fields.map { |v| Float(v) };@casts.delete(token)&.resolve(id,values[0],values[1,3],values[4,3]);end
-  def body(id,type: :dynamic,mass: 1,friction: 0.5,restitution: 0.1)
+  def body(id,type: :dynamic,mass: 1,friction: 0.5,restitution: 0.1,**options)
     @entities.fetch(id)
     kind={none:0,static:1,dynamic:2,kinematic:3}.fetch(type);@bodies[id]=type
     raise 'Invalid body mass/friction/restitution' unless [mass,friction,restitution].all? { |v| v.is_a?(Numeric)&&v.finite? } && mass>0 && mass<=1_000_000 && friction>=0 && friction<=10 && restitution>=0 && restitution<=1
     @commands << ['BODY',id,kind,mass,friction,restitution]
+    body_options(id,**options) unless options.empty?
+    @commands
   end
   def vector(value)
     raise 'Physics vector must contain three finite numbers' unless value.is_a?(Array)&&value.size==3&&value.all? { |v| v.is_a?(Numeric)&&v.finite?&&v.abs<=1_000_000 }
@@ -544,7 +596,12 @@ class StudioBehaviour
   def start; end
   def update(dt); end
   def on_collision(*ids); end
+  def on_collision_end(*ids); end
+  def on_trigger_enter(*ids); end
+  def on_trigger_exit(*ids); end
 end
+# on_collision(other) or on_collision(other, contact): the contact details go only to scripts that take them.
+contact_call=->(behaviour,other,contact){next unless behaviour;arity=behaviour.method(:on_collision).arity;(arity>=2||arity<=-3||(arity==-2&&contact)) ? behaviour.on_collision(other,contact) : behaviour.on_collision(other)}
 entities={}; behaviours={}; logs=[]; graphics=StudioGraphics.new; config=nil; physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input)
 $stdout=StudioOutput.new(logs)
 escape=->(value){value.to_s.gsub(/[\\\t\n\r]/) { |c| {"\\"=>"\\\\", "\t"=>"\\t", "\n"=>"\\n", "\r"=>""}[c] }}
@@ -656,7 +713,16 @@ while (line=STDIN.gets)
       behaviour.start
       behaviours[id]=behaviour;script_paths[id]=path
     when 'CONTACT'
-      a=Integer(fields[0]); b=Integer(fields[1]); config&.on_collision(a,b); behaviours[a]&.on_collision(b); behaviours[b]&.on_collision(a)
+      a=Integer(fields[0]); b=Integer(fields[1]); values=fields.drop(2).map { |v| Float(v) };contact=values.size==7 ? StudioContact.new(values[0,3],values[3,3],values[6]) : nil
+      config&.on_collision(a,b); contact_call.(behaviours[a],b,contact); contact_call.(behaviours[b],a,contact&.flipped)
+    when 'CONTACT_END'
+      a=Integer(fields[0]); b=Integer(fields[1]); config&.on_collision_end(a,b); behaviours[a]&.on_collision_end(b); behaviours[b]&.on_collision_end(a)
+    when 'TRIGGER_ENTER','TRIGGER_EXIT'
+      # Engine.rb: on_trigger_enter(trigger, other). The trigger's script and the other body's script get the other id.
+      t=Integer(fields[0]); o=Integer(fields[1]); name=command=='TRIGGER_ENTER' ? :on_trigger_enter : :on_trigger_exit
+      config&.public_send(name,t,o); behaviours[t]&.public_send(name,o); behaviours[o]&.public_send(name,t)
+    when 'OVERLAP_RESULT'
+      physics.overlap_result(fields)
     when 'TICK'
       dt=Float(fields[0]);break_hits.clear;ui.input_tick(input,dt);gameplay&.update(dt); config&.update(dt); behaviours.each_value { |b| b.update(dt) };physics.nav.update(dt)
       sequencer.update(dt);animation.update(dt);skeletal.update(dt);camera.update(dt);camera.commands.each { |command| protocol.puts(command.join("\t")) };camera.commands.clear

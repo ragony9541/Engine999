@@ -268,7 +268,12 @@ end
 | 굴러가고 떨어지는 물체 | `:dynamic`, `physics.force`, `physics.impulse`, `physics.velocity` |
 | 스크립트로 옮기는 발판, 문 | `:kinematic` 몸체를 주고 `entity.position`을 변경 |
 | 움직이지 않는 벽, 바닥 | `:static`. 복잡한 모델은 `physics.mesh(id)`로 실제 모양 충돌 |
-| 맞았는지 검사 | `physics.cast`, `on_collision` |
+| 맞았는지 검사 | `physics.cast`, `on_collision(other, contact)` (contact.impulse = 세기), `on_collision_end` |
+| 지나가면 알리는 영역 (문 앞, 골인 지점) | `physics.body(id, type: :static, trigger: true)` 후 `on_trigger_enter` / `on_trigger_exit` |
+| 범위 안의 물체 찾기 (폭발 범위) | `physics.overlap(center, radius)` → 다음 프레임 `ids` |
+| 서로 통과시키기 (아군 총알) | `physics.layer(id, 2)`, `physics.collide_layers(1, 2, false)` |
+| 굴러가는 모델을 실제 모양으로 | `physics.convex(id)` (볼록 껍질) |
+| 축 고정, 공기 저항, 슬로모션 | `physics.lock`, `physics.damping`, `physics.time_scale = 0.2` |
 | 적의 길찾기 | `nav.build`, `nav.path`, `nav.walk` |
 
 `:dynamic` 물체의 위치는 물리가 정합니다. 옮기려면 `entity.position`을 바꾸지 말고 `physics.teleport`나 `physics.move`를 쓰세요.

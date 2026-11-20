@@ -431,11 +431,65 @@ def start
 end
 ```
 
-삼각형 collider는 Static model만 지원한다. 모델의 각 part transform과 object scale을 반영하고 GPU collision 데이터를 만든다. 한 collider 최대 100만 vertex / 100만 triangle이다. 최초 생성 때 cooking 비용이 있으므로 세부 모델 전체를 무조건 충돌 지형으로 쓰지 않는다. Dynamic 모델은 box/capsule/sphere proxy를 사용한다. 물리 노드는 부모 없는 root mesh여야 한다.
+삼각형 collider는 Static model만 지원한다. 모델의 각 part transform과 object scale을 반영하고 GPU collision 데이터를 만든다. 한 collider 최대 100만 vertex / 100만 triangle이다. 최초 생성 때 cooking 비용이 있으므로 세부 모델 전체를 무조건 충돌 지형으로 쓰지 않는다. 움직이는 모델은 box/capsule/sphere 또는 아래의 볼록 껍질(convex)을 쓴다.
+
+### 몸체 옵션 (트리거·레이어·볼록 껍질·잠금·감쇠)
+
+`physics.body`에 옵션을 함께 주거나 한 가지씩 바꾸는 함수를 쓴다. 옵션이 바뀌면 그 몸체의 충돌체를 다시 만든다.
+
+```ruby
+physics.body(id, type: :dynamic, layer: 2, shape: :convex, damping: 0.1, angular_damping: 0.05,
+             lock_position: [false, false, false], lock_rotation: [true, false, true], ccd: true, sleep: true)
+physics.body(zone_id, type: :static, trigger: true)   # 통과하는 영역: on_trigger_enter / exit만 알림
+physics.layer(id, 3)                 # 레이어 0..31 (기본 0). physics.layer(id)는 현재 값
+physics.trigger(id)                  # trigger: true
+physics.convex(id)                   # 모델의 볼록 껍질로 충돌 (shape: :convex)
+physics.damping(id, linear: 0.5, angular: 1)
+physics.lock(id, position: [false, true, false], rotation: [true, true, true])
+physics.collide_layers(1, 2, false)  # 레이어 1과 2는 서로 통과 (기본은 모든 쌍이 충돌)
+physics.time_scale = 0.2             # 물리 시간 배속 0..4 (0 정지, 0.2 슬로모션)
+```
+
+| 옵션 | 값 | 설명 |
+|---|---|---|
+| `layer` | 0..31 | `collide_layers`로 충돌 여부를 정하는 레이어. `physics.cast` / `overlap`의 `layers:`로 질의에서 거를 수 있다 |
+| `trigger` | true / false | 충돌하지 않고 들어옴·나감만 알린다. 레이·스윕·overlap과 접지 검사에는 보이지 않는다. 상자·구·캡슐·볼록 껍질만 가능(삼각형 메시·지형은 불가) |
+| `shape` | `:auto` / `:convex` | `:auto`는 큐브·모델 경계 상자 또는 구. `:convex`는 모델 정점의 볼록 껍질(정점 최대 64개, GPU 동역학 조건). 모델이 아니면 오류 |
+| `damping` / `angular_damping` | 0..1000 | 이동·회전 감쇠(공기 저항). 기본 0 / 0.05 |
+| `lock_position` / `lock_rotation` | [x, y, z] true/false | 축 고정. 2D 게임처럼 Z 이동을 막거나 넘어지지 않는 물체를 만든다 |
+| `ccd` | true / false | 빠른 물체가 얇은 벽을 뚫지 않는 연속 충돌 검사. 기본 true |
+| `sleep` | true / false | false면 멈춰도 잠들지 않는다(계속 깨어 있어야 하는 물체) |
+
+### 충돌·트리거 콜백과 overlap
+
+```ruby
+# 객체 스크립트
+def on_collision(other_id, contact)   # contact를 받으면 접촉 정보가 온다 (on_collision(other_id)도 그대로 동작)
+  audio.play('Assets/Audio/hit.wav', volume: [contact.impulse / 10.0, 1].min) if contact.impulse > 2
+end
+def on_collision_end(other_id); end    # 떨어질 때
+def on_trigger_enter(other_id); end    # 트리거에 들어옴 (트리거 자신의 스크립트에는 들어온 물체, 들어온 물체의 스크립트에는 트리거)
+def on_trigger_exit(other_id); end
+
+# Engine.rb: on_collision(a, b), on_collision_end(a, b), on_trigger_enter(trigger, other), on_trigger_exit(trigger, other)
+
+def update(dt)
+  @near ||= physics.overlap(entity.world_position, 3, layers: [2], ignore: entity.id)   # 반지름 3 m 안의 몸체
+  if @near.ready?
+    @near.ids.each { |id| gameplay.attack(id, damage: 10) }
+    @near = nil
+  end
+end
+```
+
+- `contact.point`: 첫 접촉점(월드 좌표). `contact.normal`: 상대에서 이 물체 쪽을 향하는 법선. `contact.impulse`: 부딪힌 세기(N·s). 소리 크기나 낙하 피해에 쓴다.
+- 캐릭터 래그돌의 뼈 몸체는 캐릭터 id를 공유하므로 트리거에는 캐릭터당 한 번만 들어오고 나간다.
+- `physics.overlap(center, radius, layers:, ignore:)`은 다음 프레임에 `ready?`가 되고 `ids`(각 id 한 번, 트리거 제외)를 돌려준다. 대기 중 최대 128개.
+- 트리거에 들어온 물체가 삭제되면 나감 알림 없이 사라진다.
 
 카메라는 target에서 원하는 eye까지 sphere sweep으로 벽 앞에 멈추며 추적 대상은 제외한다. collision:false로 끌 수 있다. 벽은 물리 body가 있어야 감지된다. radius는 0.05..2다. 일반 `camera.look_at`도 follow에서 켠 collision 설정을 적용받는다.
 
-`on_collision(other_id)` (객체 스크립트)와 `on_collision(a,b)` (Engine.rb)는 접촉 시작 콜백이다. 캐릭터 D6 joint·GPU ragdoll은 SkeletalAnimation.md를 참조한다. trigger volume·접촉 종료는 추가 기능이다.
+`on_collision(other_id)` (객체 스크립트)와 `on_collision(a,b)` (Engine.rb)는 접촉 시작 콜백이다. 접촉 정보·접촉 끝·트리거는 위 "충돌·트리거 콜백과 overlap"을 본다. 캐릭터 D6 joint·GPU ragdoll은 SkeletalAnimation.md를 참조한다.
 
 ## 배포와 검증
 
