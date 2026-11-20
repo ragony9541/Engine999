@@ -1,0 +1,57 @@
+#pragma once
+#include <array>
+#include <cstdint>
+#include <vector>
+namespace e999 {
+// Cloth (P5): position-based (XPBD) cloth on the CPU, in world space, metres and seconds.
+// Each particle may be attached to a target (the skinned / animated position of that vertex) with a strength 0..1:
+// 1 = follows the target exactly, 0 = free, in between = an elastic tether that pulls back (a stocking hem that can be
+// pulled away from the leg and snaps back). Edges resist stretching up to maxStretch (strain limit), opposite vertices of
+// neighbouring triangles resist bending. Capsules, spheres and a ground plane push particles out (thickness apart).
+// A grab pulls one particle towards a point (mouse / script). Self-collision is not handled.
+struct ClothSettings {
+ float stretchCompliance=1e-7f; // m/N, 0 = rigid edges; larger = rubbery
+ float maxStretch=1.6f;          // strain limit: an edge never exceeds rest length x this (1..10)
+ float bendCompliance=1e-3f;     // larger = softer folds
+ float attachCompliance=1e-4f;   // tether softness for strength 0.5 (scaled by (1-s)/s)
+ float damping=.02f;             // velocity loss per substep 0..1
+ float thickness=.008f;          // collision distance in metres
+ float friction=.3f;             // 0..1 tangential velocity loss on contact
+ float grabCompliance=1e-5f;
+ unsigned substeps=8;            // 1..64 per Step
+ std::array<float,3> gravity{0,-9.81f,0};
+ bool ground=false;float groundHeight=0;
+};
+struct ClothCapsule {std::array<float,3> a{},b{};float radius=.05f;};
+class ClothSolver {
+public:
+ // triangles index positions; strength per particle (empty = all free). Throws on invalid input.
+ void Build(const std::vector<std::array<float,3>>& positions,const std::vector<std::uint32_t>& triangles,const std::vector<float>& strength={},const ClothSettings& settings={});
+ void SetSettings(const ClothSettings& settings);
+ const ClothSettings& Settings()const{return m_Settings;}
+ // Attachment targets (same count as particles), e.g. the skinned vertex positions this frame.
+ void SetTargets(const std::vector<std::array<float,3>>& targets);
+ // Colliders for the next steps (capsules include spheres: a == b).
+ void SetColliders(std::vector<ClothCapsule> capsules){m_Capsules=std::move(capsules);}
+ // Pull one particle towards point; Release lets go. Returns false for an invalid particle.
+ bool Grab(std::uint32_t particle,const std::array<float,3>& point);void MoveGrab(const std::array<float,3>& point);void Release();
+ bool Grabbing()const{return m_Grab>=0;}
+ // Nearest particle within radius of a ray (origin, unit direction); -1 when none.
+ int Pick(const std::array<float,3>& origin,const std::array<float,3>& direction,float radius)const;
+ // Teleport every particle to its target (or rest pose) with zero velocity.
+ void Reset();
+ void Step(float seconds);
+ const std::vector<std::array<float,3>>& Positions()const{return m_X;}
+ size_t Particles()const{return m_X.size();}
+ size_t Edges()const{return m_Stretch.size();}
+ // Largest current edge length / rest length (1 = unstretched).
+ float MaxStrain()const;
+private:
+ struct Link {std::uint32_t a,b;float rest;};
+ ClothSettings m_Settings;
+ std::vector<std::array<float,3>> m_X,m_Previous,m_V,m_Rest,m_Target;std::vector<float> m_Strength,m_InverseMass;
+ std::vector<Link> m_Stretch,m_Bend;std::vector<ClothCapsule> m_Capsules;
+ int m_Grab=-1;std::array<float,3> m_GrabPoint{};
+ void Solve(float dt);
+};
+}

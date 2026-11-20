@@ -1,0 +1,46 @@
+// Cloth solver (P5): hanging under gravity with a strain limit, pinned rows follow their targets, capsules stop the cloth,
+// a grabbed tethered cloth stretches and snaps back after release, picking, invalid input.
+#include "Engine/physics/Cloth.h"
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+using namespace e999;
+using Vec=std::array<float,3>;
+static void Require(bool condition,const char* message){if(!condition)throw std::runtime_error(message);}
+// n x n grid of size metres; vertical (XY at z = 0) or horizontal (XZ at height y).
+static void Grid(unsigned n,float size,bool vertical,float y,std::vector<Vec>& positions,std::vector<std::uint32_t>& triangles){
+ positions.clear();triangles.clear();
+ for(unsigned r=0;r<n;++r)for(unsigned c=0;c<n;++c){const float u=size*c/(n-1)-size*.5f,v=size*r/(n-1);positions.push_back(vertical?Vec{u,y-v,0}:Vec{u,y,v-size*.5f});}
+ for(unsigned r=0;r+1<n;++r)for(unsigned c=0;c+1<n;++c){const std::uint32_t a=r*n+c,b=a+1,d=a+n,e=d+1;for(auto i:{a,d,b,b,d,e})triangles.push_back(i);}
+}
+static float Distance(const Vec& a,const Vec& b){return std::sqrt((a[0]-b[0])*(a[0]-b[0])+(a[1]-b[1])*(a[1]-b[1])+(a[2]-b[2])*(a[2]-b[2]));}
+static void Run(ClothSolver& cloth,float seconds){for(float t=0;t<seconds;t+=1.f/60)cloth.Step(1.f/60);}
+static bool AllFinite(const ClothSolver& cloth){for(auto& p:cloth.Positions())for(float v:p)if(!std::isfinite(v))return false;return true;}
+int main(){try{
+ const unsigned n=21;std::vector<Vec> positions;std::vector<std::uint32_t> triangles;
+ // A flag hanging from its top row: it falls, stays finite and never exceeds the strain limit.
+ {Grid(n,1,false,2,positions,triangles);std::vector<float> strength(positions.size(),0.f);for(unsigned c=0;c<n;++c)strength[c]=1;ClothSettings settings;settings.maxStretch=1.1f;ClothSolver cloth;cloth.Build(positions,triangles,strength,settings);
+  Require(cloth.Particles()==n*n&&cloth.Edges()>2*n*(n-1),"Cloth edges were not built.");Run(cloth,2);Require(AllFinite(cloth),"Cloth produced non-finite positions.");
+  float lowest=1e9f;for(auto& p:cloth.Positions())lowest=std::min(lowest,p[1]);Require(lowest<2-.8f,"A cloth pinned at one edge must hang down.");Require(cloth.MaxStrain()<=1.1f+1e-3f,"Strain limit exceeded.");
+  for(unsigned c=0;c<n;++c)Require(Distance(cloth.Positions()[c],positions[c])<1e-5f,"Pinned particles must stay on their targets.");
+  // Moving the targets carries the pinned row.
+  auto targets=positions;for(auto& t:targets)t[0]+=.5f;cloth.SetTargets(targets);Run(cloth,.5f);for(unsigned c=0;c<n;++c)Require(Distance(cloth.Positions()[c],targets[c])<1e-5f,"Pinned particles must follow moved targets.");
+  std::cout<<"hanging: lowest "<<lowest<<" m, max strain "<<cloth.MaxStrain()<<"\n";}
+ // A free cloth dropped on a capsule drapes over it without entering it.
+ {Grid(n,1,false,1,positions,triangles);ClothSettings settings;ClothSolver cloth;cloth.Build(positions,triangles,{},settings);const ClothCapsule bar{{-1,.5f,0},{1,.5f,0},.2f};cloth.SetColliders({bar});Run(cloth,1.5f);Require(AllFinite(cloth),"Draped cloth became non-finite.");
+  float inside=1e9f,lowest=1e9f;for(auto& p:cloth.Positions()){const float d=std::sqrt((p[1]-.5f)*(p[1]-.5f)+p[2]*p[2]);if(std::abs(p[0])<1)inside=std::min(inside,d);lowest=std::min(lowest,p[1]);}
+  Require(inside>=.2f-2e-3f,"Cloth entered the capsule.");Require(lowest<.4f,"Cloth must drape down over the capsule.");std::cout<<"drape: closest "<<inside<<" m from the capsule axis, lowest "<<lowest<<" m\n";}
+ // Stocking hem: every particle weakly tethered to its rest pose, no gravity. Grabbing pulls it out (stretching within the
+ // limit); after release it snaps back onto the targets.
+ {Grid(n,.4f,true,1,positions,triangles);std::vector<float> strength(positions.size(),.05f);ClothSettings settings;settings.gravity={0,0,0};settings.maxStretch=2.5f;settings.stretchCompliance=2e-5f;ClothSolver cloth;cloth.Build(positions,triangles,strength,settings);
+  const std::uint32_t middle=(n/2)*n+n/2;Vec point=positions[middle];point[2]+=.3f;Require(cloth.Grab(middle,point),"Grab failed.");Run(cloth,1);
+  const float pulled=Distance(cloth.Positions()[middle],positions[middle]);Require(pulled>.15f,"A grabbed weakly tethered cloth must stretch towards the grab point.");Require(cloth.MaxStrain()<=2.5f+1e-3f,"Grab exceeded the strain limit.");
+  cloth.Release();Run(cloth,2);float worst=0;for(size_t i=0;i<positions.size();++i)worst=std::max(worst,Distance(cloth.Positions()[i],positions[i]));Require(worst<.02f,"Released cloth must snap back onto its targets.");
+  std::cout<<"grab: pulled "<<pulled<<" m, back within "<<worst<<" m after release\n";
+  const int picked=cloth.Pick({positions[middle][0],positions[middle][1],-5},{0,0,1},.01f);Require(picked==int(middle),"Pick must return the particle on the ray.");Require(cloth.Pick({5,5,-5},{0,0,1},.01f)==-1,"Pick away from the cloth must return -1.");}
+ // Invalid input.
+ {bool rejected=false;try{ClothSolver bad;bad.Build({{0,0,0},{1,0,0}},{0,1},{});}catch(const std::invalid_argument&){rejected=true;}Require(rejected,"Too few particles must be rejected.");
+  rejected=false;try{Grid(3,1,true,0,positions,triangles);triangles[0]=99;ClothSolver bad;bad.Build(positions,triangles);}catch(const std::invalid_argument&){rejected=true;}Require(rejected,"Out-of-range triangle index must be rejected.");
+  rejected=false;try{ClothSettings bad;bad.maxStretch=.5f;Grid(3,1,true,0,positions,triangles);ClothSolver cloth;cloth.Build(positions,triangles,{},bad);}catch(const std::invalid_argument&){rejected=true;}Require(rejected,"Strain limit below 1 must be rejected.");}
+ std::cout<<"Cloth hanging / strain limit / pinned targets / capsule drape / grab and snap back / pick / validation passed.\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

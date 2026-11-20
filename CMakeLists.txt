@@ -121,6 +121,7 @@ add_library(EngineRuntime STATIC
     Engine/authoring/AssetBounds.cpp
     Engine/physics/PhysicsWorld.h
     Engine/physics/PhysicsWorld.cpp
+    Engine/physics/Cloth.cpp
     Engine/authoring/ProjectDocument.h
     Engine/authoring/ProjectDocument.cpp
     Engine/scripting/RubyRunner.h
@@ -807,6 +808,10 @@ if(BUILD_TESTING)
 set_tests_properties(RtHistoryTests PROPERTIES TIMEOUT 3600 LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77) # GBV: 1685 s in a full run; timed out at 1800 s under load (2026-11-10).
  endif()
  add_test(NAME CpuPhysicsFallbackTests COMMAND PhysicsTests --cpu-only)
+add_executable(ClothTests Tests/ClothTests.cpp)
+target_link_libraries(ClothTests PRIVATE EngineRuntime)
+add_test(NAME ClothTests COMMAND ClothTests)
+set_tests_properties(ClothTests PROPERTIES TIMEOUT 120 LABELS cpu)
  set_tests_properties(CpuPhysicsFallbackTests PROPERTIES TIMEOUT 90 LABELS cpu)
  set_tests_properties(PhysicsTests PROPERTIES TIMEOUT 90 LABELS gpu)
  add_executable(SceneSwitchTests Tests/SceneSwitchTests.cpp)

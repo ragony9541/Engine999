@@ -1,0 +1,87 @@
+#include "Cloth.h"
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <stdexcept>
+#include <utility>
+namespace e999 {
+namespace {
+using Vec=std::array<float,3>;
+Vec Add(const Vec& a,const Vec& b){return {a[0]+b[0],a[1]+b[1],a[2]+b[2]};}
+Vec Sub(const Vec& a,const Vec& b){return {a[0]-b[0],a[1]-b[1],a[2]-b[2]};}
+Vec Mul(const Vec& a,float s){return {a[0]*s,a[1]*s,a[2]*s};}
+float Dot(const Vec& a,const Vec& b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+float Length(const Vec& a){return std::sqrt(Dot(a,a));}
+bool Finite(const Vec& a){return std::isfinite(a[0])&&std::isfinite(a[1])&&std::isfinite(a[2])&&std::abs(a[0])<1e6f&&std::abs(a[1])<1e6f&&std::abs(a[2])<1e6f;}
+void Validate(const ClothSettings& s){
+ auto in=[](float v,float lo,float hi){return std::isfinite(v)&&v>=lo&&v<=hi;};
+ if(!in(s.stretchCompliance,0,1)||!in(s.maxStretch,1,10)||!in(s.bendCompliance,0,10)||!in(s.attachCompliance,0,10)||!in(s.damping,0,1)||!in(s.thickness,0,1)||!in(s.friction,0,1)||!in(s.grabCompliance,0,10)||s.substeps<1||s.substeps>64||!Finite(s.gravity)||!in(s.groundHeight,-1e6f,1e6f))
+  throw std::invalid_argument("Invalid cloth settings.");
+}
+}
+void ClothSolver::Build(const std::vector<Vec>& positions,const std::vector<std::uint32_t>& triangles,const std::vector<float>& strength,const ClothSettings& settings){
+ Validate(settings);const size_t count=positions.size();
+ if(count<3||count>1000000||triangles.empty()||triangles.size()%3||(!strength.empty()&&strength.size()!=count))throw std::invalid_argument("Cloth needs at least one triangle and one strength per particle.");
+ for(auto& p:positions)if(!Finite(p))throw std::invalid_argument("Cloth positions must be finite.");
+ for(float s:strength)if(!std::isfinite(s)||s<0||s>1)throw std::invalid_argument("Cloth attach strength must be 0..1.");
+ m_Settings=settings;m_Rest=positions;m_X=positions;m_Previous=positions;m_Target=positions;m_V.assign(count,{0,0,0});m_Strength=strength.empty()?std::vector<float>(count,0.f):strength;
+ m_InverseMass.resize(count);for(size_t i=0;i<count;++i)m_InverseMass[i]=m_Strength[i]>=.999f?0.f:1.f;
+ // Unique edges (stretch) and, for every edge shared by two triangles, the two opposite vertices (bend).
+ std::map<std::pair<std::uint32_t,std::uint32_t>,std::vector<std::uint32_t>> edges;
+ for(size_t t=0;t<triangles.size();t+=3){for(int k=0;k<3;++k){auto a=triangles[t+k],b=triangles[t+(k+1)%3],c=triangles[t+(k+2)%3];if(a>=count||b>=count||c>=count)throw std::invalid_argument("Cloth triangle index out of range.");if(a==b)continue;edges[{std::min(a,b),std::max(a,b)}].push_back(c);}}
+ m_Stretch.clear();m_Bend.clear();
+ for(auto& [edge,opposite]:edges){const float rest=Length(Sub(positions[edge.first],positions[edge.second]));if(rest<=1e-7f)continue;m_Stretch.push_back({edge.first,edge.second,rest});
+  if(opposite.size()==2&&opposite[0]!=opposite[1]){const float span=Length(Sub(positions[opposite[0]],positions[opposite[1]]));if(span>1e-7f)m_Bend.push_back({opposite[0],opposite[1],span});}}
+ if(m_Stretch.empty())throw std::invalid_argument("Cloth has no edges.");
+ m_Grab=-1;
+}
+void ClothSolver::SetSettings(const ClothSettings& settings){Validate(settings);m_Settings=settings;}
+void ClothSolver::SetTargets(const std::vector<Vec>& targets){
+ if(targets.size()!=m_X.size())throw std::invalid_argument("Cloth targets must match the particle count.");
+ for(auto& p:targets)if(!Finite(p))throw std::invalid_argument("Cloth targets must be finite.");
+ m_Target=targets;
+}
+bool ClothSolver::Grab(std::uint32_t particle,const Vec& point){if(particle>=m_X.size()||m_InverseMass[particle]==0||!Finite(point))return false;m_Grab=int(particle);m_GrabPoint=point;return true;}
+void ClothSolver::MoveGrab(const Vec& point){if(m_Grab>=0&&Finite(point))m_GrabPoint=point;}
+void ClothSolver::Release(){m_Grab=-1;}
+int ClothSolver::Pick(const Vec& origin,const Vec& direction,float radius)const{
+ int best=-1;float bestDistance=radius,bestDepth=1e30f;
+ for(size_t i=0;i<m_X.size();++i){const Vec to=Sub(m_X[i],origin);const float t=Dot(to,direction);if(t<0)continue;const float d=Length(Sub(to,Mul(direction,t)));
+  if(d<bestDistance-1e-6f||(d<=bestDistance+1e-6f&&t<bestDepth)){if(d<=radius){best=int(i);bestDistance=d;bestDepth=t;}}}
+ return best;
+}
+void ClothSolver::Reset(){m_X=m_Target;m_Previous=m_X;m_V.assign(m_X.size(),{0,0,0});}
+float ClothSolver::MaxStrain()const{float worst=0;for(auto& l:m_Stretch)worst=std::max(worst,Length(Sub(m_X[l.a],m_X[l.b]))/l.rest);return worst;}
+void ClothSolver::Step(float seconds){
+ if(!std::isfinite(seconds)||seconds<0||seconds>1)throw std::invalid_argument("Cloth step must be 0..1 s.");
+ if(seconds==0||m_X.empty())return;
+ const float dt=seconds/float(m_Settings.substeps);
+ for(unsigned s=0;s<m_Settings.substeps;++s){
+  // Kinematic particles move to their targets this substep (interpolated would need two poses; the solver substeps are short).
+  for(size_t i=0;i<m_X.size();++i){m_Previous[i]=m_X[i];if(m_InverseMass[i]==0){m_X[i]=m_Target[i];continue;}m_V[i]=Add(m_V[i],Mul(m_Settings.gravity,dt));m_X[i]=Add(m_X[i],Mul(m_V[i],dt));}
+  Solve(dt);
+  const float keep=1-m_Settings.damping;
+  for(size_t i=0;i<m_X.size();++i){if(m_InverseMass[i]==0){m_V[i]={0,0,0};continue;}m_V[i]=Mul(Sub(m_X[i],m_Previous[i]),keep/dt);if(!Finite(m_X[i])||!Finite(m_V[i])){m_X[i]=m_Target[i];m_Previous[i]=m_X[i];m_V[i]={0,0,0};}}
+ }
+}
+void ClothSolver::Solve(float dt){
+ const float inverseDt2=1/(dt*dt);
+ // XPBD distance constraint with one iteration per substep (lambda starts at 0): dx = -C / (w + compliance / dt^2).
+ auto link=[&](std::uint32_t a,std::uint32_t b,float rest,float compliance){const float wa=m_InverseMass[a],wb=m_InverseMass[b],w=wa+wb;if(w==0)return;Vec d=Sub(m_X[a],m_X[b]);const float length=Length(d);if(length<1e-9f)return;const float c=length-rest;const float lambda=-c/(w+compliance*inverseDt2);const Vec n=Mul(d,1/length);m_X[a]=Add(m_X[a],Mul(n,wa*lambda));m_X[b]=Sub(m_X[b],Mul(n,wb*lambda));};
+ auto tether=[&](size_t i,const Vec& target,float compliance){const float w=m_InverseMass[i];if(w==0)return;Vec d=Sub(m_X[i],target);const float length=Length(d);if(length<1e-9f)return;const float lambda=-length/(w+compliance*inverseDt2);m_X[i]=Add(m_X[i],Mul(d,w*lambda/length));};
+ // Attachments: strength s -> compliance attach * (1 - s) / s (0 = no tether).
+ for(size_t i=0;i<m_X.size();++i){const float s=m_Strength[i];if(s<=0||m_InverseMass[i]==0||int(i)==m_Grab)continue;tether(i,m_Target[i],m_Settings.attachCompliance*(1-s)/s);}
+ if(m_Grab>=0)tether(size_t(m_Grab),m_GrabPoint,m_Settings.grabCompliance);
+ for(auto& l:m_Stretch)link(l.a,l.b,l.rest,m_Settings.stretchCompliance);
+ for(auto& l:m_Bend)link(l.a,l.b,l.rest,m_Settings.bendCompliance);
+ // Strain limit: no edge longer than rest x maxStretch, whatever pulls (hard projection, after the soft constraints).
+ const float limit=m_Settings.maxStretch;
+ for(auto& l:m_Stretch){const float wa=m_InverseMass[l.a],wb=m_InverseMass[l.b],w=wa+wb;if(w==0)continue;Vec d=Sub(m_X[l.a],m_X[l.b]);const float length=Length(d);const float most=l.rest*limit;if(length<=most||length<1e-9f)continue;const Vec n=Mul(d,1/length);const float c=length-most;m_X[l.a]=Sub(m_X[l.a],Mul(n,c*wa/w));m_X[l.b]=Add(m_X[l.b],Mul(n,c*wb/w));}
+ // Collisions last: push out of capsules / ground; friction removes part of the tangential motion of this substep.
+ const float thickness=m_Settings.thickness,friction=m_Settings.friction;
+ for(size_t i=0;i<m_X.size();++i){if(m_InverseMass[i]==0)continue;Vec& x=m_X[i];
+  for(auto& capsule:m_Capsules){const Vec ab=Sub(capsule.b,capsule.a);const float ab2=Dot(ab,ab);float t=ab2>1e-12f?std::clamp(Dot(Sub(x,capsule.a),ab)/ab2,0.f,1.f):0.f;const Vec closest=Add(capsule.a,Mul(ab,t));Vec d=Sub(x,closest);float length=Length(d);const float reach=capsule.radius+thickness;if(length>=reach)continue;
+   Vec n=length>1e-7f?Mul(d,1/length):Vec{0,1,0};x=Add(closest,Mul(n,reach));Vec moved=Sub(x,m_Previous[i]);Vec tangential=Sub(moved,Mul(n,Dot(moved,n)));x=Sub(x,Mul(tangential,friction));}
+  if(m_Settings.ground&&x[1]<m_Settings.groundHeight+thickness){x[1]=m_Settings.groundHeight+thickness;Vec moved=Sub(x,m_Previous[i]);x[0]-=moved[0]*friction;x[2]-=moved[2]*friction;}}
+}
+}
