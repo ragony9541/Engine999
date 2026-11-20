@@ -8,7 +8,10 @@
 #include <QColor>
 #include <QStringList>
 #include "Engine/core/ViewportOverlay.h"
+#include "Engine/authoring/AssetBounds.h"
 #include <functional>
+#include <map>
+#include <optional>
 namespace e999 {
 class ViewportGizmo:public QWidget {
 public:
@@ -16,7 +19,7 @@ public:
  // mode: 0 Move (W), 1 Rotate (E), 2 Scale (R), 3 Move + Rotate (Y). Handle codes (Pick / Begin): 0..2 axis arrow
  // (rotate mode: axis ring), 3 centre, 4..6 plane (YZ / ZX / XY), 7..9 axis ring in Move + Rotate, 10 view ring.
  int mode=0;bool snap=false;double moveStep=1,angleStep=15,scaleStep=.1;
- bool objectAxes=true;
+ bool objectAxes=true;bool showColliders=false;
  bool nativeComposite=false;ViewportOverlay RenderOverlay(unsigned width,unsigned height);void Draw(QPainter&);
  std::function<void()> changed,settled;std::function<void(const QString&)> error;
  std::function<void(const QStringList&,QPointF)> dropped;std::function<void(int,QPointF,int)> navigation;
@@ -45,6 +48,7 @@ private:
  std::uint64_t m_CenterId=0;QPolygonF m_Planes[3];
  std::array<float,3> m_DisplayAxes[3]{},m_LocalAxes[3]{};std::uint64_t m_AxesId=0;
  struct Symbol {std::uint64_t id;QColor color;QPainterPath path;};std::vector<Symbol> m_Symbols;void Symbols(QRegion&);bool m_HandleValid=false;std::array<float,16> m_OriginalWorld{};QPointF m_RotationPivot;bool m_RotationRay=false;
+ std::map<std::string,std::optional<AssetBounds>> m_ModelBounds;std::uint64_t m_BoundsAssets=0;bool m_UpdateColliders=false;
  int m_Hover=-1,m_DragCode=-1;std::vector<bool> m_RingFront[3];QPolygonF m_ViewRing;std::array<float,3> m_RotationAxis{};QPointF m_RotationTangent;double m_RotationScale=100;
  bool Hot(int code)const{return m_Drag>=0?m_DragCode==code:m_Hover==code;}
  ProjectDocument& m_Project;QWidget* m_Owner;EngineStatus m_Status;QPointF m_Pivot,m_Axis[3],m_Start;QPolygonF m_Rings[3];float m_Length=1;int m_Drag=-1,m_Operation=0;std::uint64_t m_Id=0;AuthoringObject m_Before;bool m_WasDirty=false;QPointF m_Direction;double m_RotationStart=0;bool m_Valid=false;
