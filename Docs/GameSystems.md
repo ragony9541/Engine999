@@ -503,6 +503,25 @@ physics.wind = [4, 0, 1]                                          # 천이 바�
 - 바람: 천의 각 삼각형을 면 방향으로 민다(바람을 정면으로 받는 면일수록 세게).
 - 움직이는 발판: 키네마틱(스크립트로 움직이는 발판)이나 동적 몸체 위에 선 `character`는 발판의 속도만큼 같이 움직인다. 앉기는 `physics.capsule(id, height: 1.0)`처럼 캡슐 높이를 바꾸면 된다.
 
+### 부서지는 물체 (breakable)
+
+미리 조각낸 모델(블렌더 Cell Fracture 등)을 조각마다 Dynamic 몸체로 둔 프리팹으로 저장해 두고, 원본에 연결한다.
+
+```ruby
+def start
+  physics.body(entity.id, type: :dynamic, mass: 5)
+  physics.breakable(entity.id, prefab: 'Assets/Prefabs/VaseBroken.e999prefab', impulse: 15)
+end
+
+def on_break(pieces)          # 객체 스크립트: 부서지기 직전 (pieces = 생성 핸들)
+  audio.play('Assets/Audio/glass.wav', position: entity.world_position)
+end
+# Engine.rb: def on_break(id, pieces)
+```
+
+- 이 물체가 받은 접촉 세기(`contact.impulse`, N·s)가 `impulse` 이상이면 원본을 지우고 같은 위치에 프리팹을 생성한다. `physics.unbreakable(id)`로 해제한다.
+- 조각은 정지 상태로, 프리팹에 저장된 방향 그대로 생긴다(원본의 회전·속도는 이어받지 않는다). 폭발과 함께 쓰려면 `on_break`에서 `physics.explode`를 부른다.
+
 ### 관절 (joint)
 
 두 몸체(또는 몸체와 월드)를 잇는다. 만들 때의 앵커점(월드 좌표, 기본은 첫 몸체 위치)과 축을 기준으로 하며, 핸들(정수)을 돌려준다.

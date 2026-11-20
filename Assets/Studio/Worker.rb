@@ -332,6 +332,16 @@ class StudioPhysics
   end
   def wind=(value);vector(value);raise 'Wind components must be within 1000 m/s' unless value.all? { |v| v.abs<=1000 };@wind=value.dup;@commands<<['PHYSICS_WIND',*value];end
   def wind;@wind||[0,0,0];end
+  # Destruction: a contact on id of at least `impulse` (N s) destroys it and spawns `prefab` (pre-fractured pieces with
+  # their own bodies, e.g. from Blender's Cell Fracture) at its position; on_break(id, pieces) follows (pieces is the spawn
+  # handle). The pieces start at rest and axis-aligned with the prefab.
+  attr_reader :breakables
+  def breakable(id,prefab:,impulse:20)
+    @entities.fetch(id);raise 'Breakable prefab must be an Assets/... .e999prefab path' unless prefab.is_a?(String)&&prefab.end_with?('.e999prefab')
+    raise 'Break impulse must be 0..1e7' unless impulse.is_a?(Numeric)&&impulse.finite?&&impulse.between?(0,1e7)
+    (@breakables||={})[id]={prefab:prefab,impulse:impulse};self
+  end
+  def unbreakable(id);@breakables&.delete(id);self;end
   # Joints between body a and body b (b = nil: the world). anchor (world point, default a's position) and axis are taken
   # when the joint is made. Returns a handle for remove_joint / joint_broken?. on_joint_break(handle) reports a break.
   JOINT_TYPES={fixed:0,hinge:1,slider:2,ball:3,rope:4,spring:5}.freeze
@@ -656,8 +666,14 @@ class StudioBehaviour
   def on_trigger_enter(*ids); end
   def on_trigger_exit(*ids); end
   def on_joint_break(*handles); end
+  def on_break(*args); end
 end
 # on_collision(other) or on_collision(other, contact): the contact details go only to scripts that take them.
+# Project scripts are evaluated here, not in the worker loop: a string instance_eval sees the caller's local variables,
+# so top-level script code saw the loop's entity / ields instead of its own entity.
+module StudioScriptLoader
+  def self.run(studio_script_target,studio_script_source,studio_script_path);studio_script_target.instance_eval(studio_script_source,studio_script_path,1);end
+end
 contact_call=->(behaviour,other,contact){next unless behaviour;arity=behaviour.method(:on_collision).arity;(arity>=2||arity<=-3||(arity==-2&&contact)) ? behaviour.on_collision(other,contact) : behaviour.on_collision(other)}
 entities={}; behaviours={}; logs=[]; graphics=StudioGraphics.new; config=nil; physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input)
 $stdout=StudioOutput.new(logs)
@@ -735,9 +751,9 @@ while (line=STDIN.gets)
       target=normal_path.(fields[0]);reloaded=[]
       begin
         if config&&config_path&&normal_path.(config_path)==target
-          config.instance_eval(File.read(config_path,encoding:'BOM|UTF-8'),config_path,1);config.configure_graphics;reloaded<<File.basename(config_path)
+          StudioScriptLoader.run(config,File.read(config_path,encoding:'BOM|UTF-8'),config_path);config.configure_graphics;reloaded<<File.basename(config_path)
         end
-        behaviours.each { |id,behaviour| next unless script_paths[id]&&normal_path.(script_paths[id])==target;behaviour.instance_eval(File.read(script_paths[id],encoding:'UTF-8'),script_paths[id],1);reloaded<<"#{File.basename(script_paths[id])} (entity #{id})" }
+        behaviours.each { |id,behaviour| next unless script_paths[id]&&normal_path.(script_paths[id])==target;StudioScriptLoader.run(behaviour,File.read(script_paths[id],encoding:'UTF-8'),script_paths[id]);reloaded<<"#{File.basename(script_paths[id])} (entity #{id})" }
         logs<<"Hot reload: #{reloaded.empty? ? "#{File.basename(fields[0].to_s)} is not running" : reloaded.join(', ')}\n"
       rescue SyntaxError,StandardError => error
         logs<<"Hot reload failed (previous code kept): #{error.class}: #{error.message}\n"
@@ -762,16 +778,23 @@ while (line=STDIN.gets)
     when 'CONFIG'
       path=fields[0]; config_path=path; config=StudioBehaviour.new(nil,graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay,net,sequencer)
       ui.root=File.dirname(File.dirname(File.expand_path(path)))
-      config.instance_eval(File.read(path,encoding:'BOM|UTF-8'),path,1); config.configure_graphics; config.start
+      StudioScriptLoader.run(config,File.read(path,encoding:'BOM|UTF-8'),path); config.configure_graphics; config.start
     when 'SCRIPT' 
       id=fields[0].to_i; path=fields[1]
       behaviour=StudioBehaviour.new(entities.fetch(id),graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay,net,sequencer)
-      behaviour.instance_eval(File.read(path,encoding:'UTF-8'),path,1)
+      StudioScriptLoader.run(behaviour,File.read(path,encoding:'UTF-8'),path)
       behaviour.start
       behaviours[id]=behaviour;script_paths[id]=path
     when 'CONTACT'
       a=Integer(fields[0]); b=Integer(fields[1]); values=fields.drop(2).map { |v| Float(v) };contact=values.size==7 ? StudioContact.new(values[0,3],values[3,3],values[6]) : nil
       config&.on_collision(a,b); contact_call.(behaviours[a],b,contact); contact_call.(behaviours[b],a,contact&.flipped)
+      if contact&&physics.breakables
+        [a,b].each do |id|
+          rule=physics.breakables[id];next unless rule&&contact.impulse>=rule[:impulse]&&entities[id]
+          physics.breakables.delete(id);where=(entities[id].world_position||entities[id].position).dup
+          pieces=scene.spawn(rule[:prefab],position:where);behaviours[id]&.on_break(pieces);config&.on_break(id,pieces);scene.destroy(id)
+        end
+      end
     when 'CONTACT_END'
       a=Integer(fields[0]); b=Integer(fields[1]); config&.on_collision_end(a,b); behaviours[a]&.on_collision_end(b); behaviours[b]&.on_collision_end(a)
     when 'TRIGGER_ENTER','TRIGGER_EXIT'
