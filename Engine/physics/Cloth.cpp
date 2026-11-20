@@ -60,7 +60,7 @@ void ClothSolver::Step(float seconds){
   // Kinematic particles move to their targets this substep (interpolated would need two poses; the solver substeps are short).
   for(size_t i=0;i<m_X.size();++i){m_Previous[i]=m_X[i];if(m_InverseMass[i]==0){m_X[i]=m_Target[i];continue;}m_V[i]=Add(m_V[i],Mul(m_Settings.gravity,dt));m_X[i]=Add(m_X[i],Mul(m_V[i],dt));}
   Solve(dt);
-  const float keep=1-m_Settings.damping;
+  const float keep=std::pow(1-m_Settings.damping,dt*60); // damping = velocity lost per 1/60 s, whatever the substep
   for(size_t i=0;i<m_X.size();++i){if(m_InverseMass[i]==0){m_V[i]={0,0,0};continue;}m_V[i]=Mul(Sub(m_X[i],m_Previous[i]),keep/dt);if(!Finite(m_X[i])||!Finite(m_V[i])){m_X[i]=m_Target[i];m_Previous[i]=m_X[i];m_V[i]={0,0,0};}}
  }
 }

@@ -246,8 +246,26 @@ class StudioFluid
   def clear;@commands<<['FLUID_CLEAR'];self;end
   def fluid_name(name);text=name.to_s;raise 'Fluid emitter name must be 1..64 characters without spaces or tabs' unless text.size.between?(1,64)&&!text.match?(/[\t\r\n ]/);text;end
 end
+# Cloth (P5): XPBD cloth on one part of a model node (RT renders the simulated part; Raster still draws the rest pose).
+#   cloth.attach(id, part: 0, pin: 0.05, pin_strength: 1, strength: 0, max_stretch: 1.2, stiffness: 1e-6, bend: 1e-3,
+#                damping: 0.02, thickness: 0.01, friction: 0.3, ground: true)
+#   cloth.grab(id, [x,y,z], radius: 0.2)  cloth.drag(id, [x,y,z])  cloth.release(id)  cloth.remove(id)
+class StudioCloth
+  def initialize(entities,commands);@entities=entities;@commands=commands;end
+  def attach(id,part:0,pin:0.05,pin_strength:1,strength:0,max_stretch:1.2,stiffness:1e-6,bend:1e-3,damping:0.02,thickness:0.01,friction:0.3,ground:true)
+    @entities.fetch(id);raise 'Cloth part must be an Integer 0..65535' unless part.is_a?(Integer)&&part.between?(0,65535)
+    raise 'Cloth pin / pin_strength / strength / damping / thickness / friction must be 0..1, max_stretch 1..10, stiffness 0..1, bend 0..10' unless [[pin,0,1],[pin_strength,0,1],[strength,0,1],[max_stretch,1,10],[stiffness,0,1],[bend,0,10],[damping,0,1],[thickness,0,1],[friction,0,1]].all? { |v,lo,hi| v.is_a?(Numeric)&&v.finite?&&v.between?(lo,hi) }
+    raise 'ground must be true or false' unless ground==true||ground==false
+    @commands<<['CLOTH',id,part,pin,pin_strength,strength,max_stretch,stiffness,bend,damping,thickness,friction,ground ? 1 : 0];self
+  end
+  def grab(id,point,radius:0.2);point(point);raise 'Grab radius must be 0..100' unless radius.is_a?(Numeric)&&radius.finite?&&radius>0&&radius<=100;@commands<<['CLOTH_GRAB',id,0,*point,radius];self;end
+  def drag(id,point);point(point);@commands<<['CLOTH_GRAB',id,1,*point,1];self;end
+  def release(id);@commands<<['CLOTH_GRAB',id,2,0,0,0,1];self;end
+  def remove(id);@commands<<['CLOTH_REMOVE',id];self;end
+  def point(value);raise 'Cloth point must be [x, y, z]' unless value.is_a?(Array)&&value.size==3&&value.all? { |v| v.is_a?(Numeric)&&v.finite?&&v.abs<=1_000_000 };value;end
+end
 class StudioPhysics
-  attr_reader :commands,:nav,:fluid,:entities
+  attr_reader :commands,:nav,:fluid,:entities,:cloth
   def capsule(id,radius:0.35,height:1.8,step:0.3,slope:50)
     @entities.fetch(id);raise "Invalid capsule settings" unless [radius,height,step,slope].all? { |v| v.is_a?(Numeric)&&v.finite? }&&radius.between?(0.05,10)&&height.between?(radius*2,30)&&step.between?(0,1)&&slope.between?(1,80)
     @commands<<["COLLIDER",id,radius,height,step,slope]
@@ -256,7 +274,7 @@ class StudioPhysics
   def dynamic?(id);@bodies[id]==:dynamic;end
   def grounded?(id);@grounded.fetch(id,false);end
   def grounds(fields);@grounded={};fields.each_slice(2) { |id,value| @grounded[Integer(id)]=value=="1" };end
-  def initialize(entities);@bodies={};@casts={};@overlaps={};@options={};@next_cast=0;@grounded={};@time_scale=1.0; @entities=entities; @commands=[];@nav=StudioNav.new(entities,@commands);@fluid=StudioFluid.new(@commands); end
+  def initialize(entities);@bodies={};@casts={};@overlaps={};@options={};@next_cast=0;@grounded={};@time_scale=1.0; @entities=entities; @commands=[];@nav=StudioNav.new(entities,@commands);@fluid=StudioFluid.new(@commands);@cloth=StudioCloth.new(entities,@commands); end
   # layers: nil = every layer, or an Array of layer numbers 0..31 (also a single Integer).
   def layer_mask(layers)
     return 4294967295 if layers.nil?
@@ -591,6 +609,7 @@ class StudioBehaviour
   def initialize(entity,graphics=nil,physics=nil,input=nil,camera=nil,scene=nil,debug=nil,state=nil,audio=nil,ui=nil,animation=nil,skeletal=nil,gameplay=nil,net=nil,sequencer=nil); @net=net;@sequencer=sequencer;@gameplay=gameplay;@entity=entity; @graphics=graphics; @physics=physics;@input=input;@camera=camera;@scene=scene;@debug=debug;@state=state;@audio=audio;@ui=ui;@animation=animation;@skeletal=skeletal; end
   def nav;physics&.nav;end
   def fluid;physics&.fluid;end
+  def cloth;physics&.cloth;end
   def character(speed: 4,jump: 5,radius:0.35,height:1.8,step:0.3,slope:50);physics.body(entity.id,type: :dynamic,mass:80,friction:0,restitution:0) if entity;physics.capsule(entity.id,radius:radius,height:height,step:step,slope:slope) if entity;raise 'Character script needs an entity' unless entity;StudioCharacter.new(entity.id,physics,input,speed: speed,jump: jump);end
   def configure_graphics; end
   def start; end

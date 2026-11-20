@@ -56,6 +56,8 @@ namespace e999
         // Particle cloud (B-3): mesh is a capacity-sized octahedron template; RT expands live
         // particles every frame and rebuilds the BLAS. Raster skips particle objects.
         std::shared_ptr<const ParticleCloud> particles;
+        // Cloth (P5): when set, the part is drawn from these simulated vertices (not skinned).
+        std::shared_ptr<const ClothDeformation> cloth;
     };
 
     class Scene

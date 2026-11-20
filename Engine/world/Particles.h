@@ -38,6 +38,14 @@ namespace e999
         unsigned count = 1;                // 1..65536 per command
         float spread = 0.2f;               // random position/velocity jitter 0..100
     };
+    // Cloth (P5): simulated vertices of one model part, in that part's mesh space and vertex order (one entry per mesh
+    // vertex). Physics updates it in place; Raster draws these positions / normals instead of the mesh's, RT deforms the
+    // part's BLAS from them (previous = last step, for motion vectors).
+    struct ClothDeformation
+    {
+        std::vector<DirectX::XMFLOAT3> positions, previous, normals;
+        std::uint64_t revision = 0;
+    };
     // Simulation output consumed by the renderer (shared pointer, updated in place).
     struct ParticleCloud
     {

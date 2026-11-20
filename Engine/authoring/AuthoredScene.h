@@ -43,7 +43,7 @@ private:
  std::map<std::filesystem::path,BakedGraph> m_Graphs;
  TextureStreamer& Streamer();
  bool ApplyStreamed();
- struct Binding {std::uint64_t id;Transform local;Material material;bool castsShadow=true;};
+ struct Binding {std::uint64_t id;Transform local;Material material;bool castsShadow=true;unsigned part=0;};
  std::vector<AuthoringObject> m_Nodes;Scene m_Scene;std::vector<Binding> m_Bindings;
  std::map<std::filesystem::path,Scene> m_Models;
  // After the first build, models new to the scene (spawned or placed) are read and decoded on a

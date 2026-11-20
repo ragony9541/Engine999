@@ -489,6 +489,40 @@ end
 
 카메라는 target에서 원하는 eye까지 sphere sweep으로 벽 앞에 멈추며 추적 대상은 제외한다. collision:false로 끌 수 있다. 벽은 물리 body가 있어야 감지된다. radius는 0.05..2다. 일반 `camera.look_at`도 follow에서 켠 collision 설정을 적용받는다.
 
+### 천 (cloth)
+
+모델 노드의 파트 하나를 XPBD 천으로 시뮬레이션한다. 커튼, 깃발, 테이블보처럼 정적이거나 스크립트로 움직이는 모델에 쓴다.
+
+```ruby
+def start
+  @curtain = find('Curtain')
+  cloth.attach(@curtain.id, part: 0, pin: 0.02)   # 파트 높이의 위쪽 2%를 노드에 고정, 나머지는 자유
+end
+
+def update(dt)
+  cloth.grab(@curtain.id, [0, 1, 0], radius: 0.3) if input.pressed?(:g)   # 점에서 가장 가까운 입자를 잡음
+  cloth.drag(@curtain.id, [0.5, 1.2, -0.5]) if input.down?(:g)              # 잡은 입자를 끌기
+  cloth.release(@curtain.id) unless input.down?(:g)
+end
+```
+
+| 옵션 | 범위 | 뜻 |
+|---|---|---|
+| `part` | 0..65535 | 모델 안 파트 번호(`.E999`의 오브젝트 순서) |
+| `pin` / `pin_strength` | 0..1 | 위쪽에서 고정할 높이 비율 / 고정 세기(1 = 노드를 그대로 따라감) |
+| `strength` | 0..1 | 나머지 입자를 원래 모양에 붙이는 세기. 0 = 자유로운 천, 0.05 = 당기면 늘어났다 돌아오는 천 |
+| `max_stretch` | 1..10 | 변이 늘어날 수 있는 최대 배율(늘어남 한계) |
+| `stiffness` | 0..1 | 늘어남 유연도(m/N). 0 = 안 늘어나는 변, 클수록 고무처럼 |
+| `bend` | 0..10 | 접힘 유연도. 클수록 부드럽게 접힘 |
+| `damping` | 0..1 | 1/60초마다 잃는 속도 비율(공기 저항) |
+| `thickness` / `friction` | 0..1 | 충돌 두께(m) / 마찰 |
+| `ground` | true / false | 천 아래 첫 정적 면을 바닥으로 사용 |
+
+- 충돌: 캡슐 콜라이더(`character`), 구 모델(Sphere), 바닥과 충돌한다. 상자·삼각형 메시와는 아직 충돌하지 않는다. 천끼리·자기 자신과의 충돌도 없다.
+- 렌더링: RT는 시뮬레이션한 파트를 그리고 BLAS를 매 프레임 갱신한다. **Raster는 아직 원래 모양 그대로 그린다**(다음 단계).
+- 스킨 캐릭터(뼈가 있는 모델)에는 아직 붙일 수 없다(다음 단계: 스킨 메시에 붙이기, 뼈 캡슐 충돌).
+- 천은 최대 64개, 파트당 정점 200,000개까지다. CPU에서 풀기 때문에 정점 수천 개 단위를 권장한다.
+
 `on_collision(other_id)` (객체 스크립트)와 `on_collision(a,b)` (Engine.rb)는 접촉 시작 콜백이다. 접촉 정보·접촉 끝·트리거는 위 "충돌·트리거 콜백과 overlap"을 본다. 캐릭터 D6 joint·GPU ragdoll은 SkeletalAnimation.md를 참조한다.
 
 ## 배포와 검증

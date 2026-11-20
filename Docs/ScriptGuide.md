@@ -274,6 +274,7 @@ end
 | 서로 통과시키기 (아군 총알) | `physics.layer(id, 2)`, `physics.collide_layers(1, 2, false)` |
 | 굴러가는 모델을 실제 모양으로 | `physics.convex(id)` (볼록 껍질) |
 | 축 고정, 공기 저항, 슬로모션 | `physics.lock`, `physics.damping`, `physics.time_scale = 0.2` |
+| 커튼, 깃발 같은 천 | `cloth.attach(id, pin: 0.02)`, `cloth.grab` / `drag` / `release` (RT에서 보임) |
 | 적의 길찾기 | `nav.build`, `nav.path`, `nav.walk` |
 
 `:dynamic` 물체의 위치는 물리가 정합니다. 옮기려면 `entity.position`을 바꾸지 말고 `physics.teleport`나 `physics.move`를 쓰세요.

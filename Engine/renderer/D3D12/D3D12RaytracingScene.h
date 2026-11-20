@@ -64,6 +64,11 @@ namespace e999
         std::vector<bool> m_ParticleMeshes,m_ParticleStill;std::vector<std::uint64_t> m_ParticleRevision;std::vector<std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2>> m_ParticleUpload;
         Microsoft::WRL::ComPtr<ID3D12RootSignature> m_ParticleRoot;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_ParticleState;
         bool DeformParticles(ID3D12GraphicsCommandList*,const SceneObject&,size_t mesh,UINT slot);
+        // Cloth (P5): simulated vertices uploaded per frame (position, previous, normal as float4) and written by RtSkin.cso
+        // in its cloth mode, then the BLAS is refitted.
+        std::vector<std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2>> m_ClothUpload;std::vector<std::uint64_t> m_ClothRevision;
+        bool DeformCloth(ID3D12GraphicsCommandList*,const SceneObject&,size_t mesh,UINT slot);
+        void RefitBottom(ID3D12GraphicsCommandList*,size_t mesh);
         std::vector<UINT> m_ObjectMeshes;
         std::vector<bool> m_CurveMeshes;bool m_NativeHair=false;UINT m_CurveSegments=0;
         std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> m_Geometry;

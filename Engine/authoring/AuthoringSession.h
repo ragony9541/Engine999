@@ -27,6 +27,16 @@ struct BodyOptions {
 struct PhysicsEvent {enum class Kind {ContactEnd,TriggerEnter,TriggerExit};Kind kind=Kind::ContactEnd;std::uint64_t first=0,second=0;};
 struct PhysicsOverlap {std::uint64_t token=0,ignore=0;std::array<float,3> center{};float radius=1;std::uint32_t layers=~0u;};
 struct PhysicsOverlapResult {std::uint64_t token=0;std::vector<std::uint64_t> ids;};
+// Cloth (P5) on one part of a model node (cloth.attach). Particles in the top `pin` fraction of the part's height follow
+// the node with pinStrength; the rest are tethered to their rest pose with strength (0 = free cloth, 0.05 = a stocking that
+// pulls away and snaps back). Bodies with capsule / sphere colliders and the ground push the cloth out.
+struct ClothRequest {
+ unsigned part=0;float pin=.05f,pinStrength=1,strength=0,maxStretch=1.2f,stretchCompliance=1e-6f,bendCompliance=1e-3f,damping=.02f,thickness=.01f,friction=.3f;bool ground=true;
+ bool operator==(const ClothRequest& o)const{return part==o.part&&pin==o.pin&&pinStrength==o.pinStrength&&strength==o.strength&&maxStretch==o.maxStretch&&stretchCompliance==o.stretchCompliance&&bendCompliance==o.bendCompliance&&damping==o.damping&&thickness==o.thickness&&friction==o.friction&&ground==o.ground;}
+ bool operator!=(const ClothRequest& o)const{return !(*this==o);}
+};
+// Grab (kind 0: the particle nearest point within radius), drag (1: move the grab to point), release (2).
+struct ClothGrab {unsigned kind=0;std::uint64_t id=0;std::array<float,3> point{};float radius=.2f;};
 // Navigation (B-3): scripts bake a navmesh from the static colliders and ask for paths.
 struct NavBuild {std::uint64_t token=0;float radius=.4f,height=1.8f,climb=.4f,slope=45,cell=.2f;};
 struct NavBuildResult {std::uint64_t token=0;bool ok=false;unsigned polygons=0,triangles=0;std::string error;};
@@ -63,6 +73,7 @@ struct AuthoringSession {
  std::map<std::uint64_t,ColliderSettings> colliders;std::map<std::uint64_t,bool> grounded;
  std::vector<PhysicsQuery> queries;std::vector<PhysicsHit> queryResults;
  std::vector<NavBuild> navBuilds;std::vector<NavBuildResult> navBuildResults;std::vector<NavQuery> navQueries;std::vector<NavPathResult> navResults;std::vector<PhysicsCommand> physicsCommands;std::vector<PhysicsCollision> collisions;
+ std::map<std::uint64_t,ClothRequest> clothRequests;std::vector<ClothGrab> clothGrabs;std::map<std::uint64_t,std::map<unsigned,std::shared_ptr<ClothDeformation>>> cloths;
  std::map<std::uint64_t,BodyOptions> bodyOptions;std::vector<PhysicsEvent> physicsEvents;std::vector<PhysicsOverlap> overlaps;std::vector<PhysicsOverlapResult> overlapResults;
  // layerMasks[a] bit b: layers a and b collide (kept symmetric). timeScale 0..4 scales physics time (slow motion).
  std::array<std::uint32_t,32> layerMasks=[]{std::array<std::uint32_t,32> all{};all.fill(~0u);return all;}();float physicsTimeScale=1;

@@ -14,7 +14,7 @@ struct ClothSettings {
  float maxStretch=1.6f;          // strain limit: an edge never exceeds rest length x this (1..10)
  float bendCompliance=1e-3f;     // larger = softer folds
  float attachCompliance=1e-4f;   // tether softness for strength 0.5 (scaled by (1-s)/s)
- float damping=.02f;             // velocity loss per substep 0..1
+ float damping=.02f;             // velocity lost per 1/60 s, 0..1 (air drag)
  float thickness=.008f;          // collision distance in metres
  float friction=.3f;             // 0..1 tangential velocity loss on contact
  float grabCompliance=1e-5f;
