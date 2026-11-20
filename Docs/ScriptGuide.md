@@ -274,6 +274,7 @@ end
 | 서로 통과시키기 (아군 총알) | `physics.layer(id, 2)`, `physics.collide_layers(1, 2, false)` |
 | 굴러가는 모델을 실제 모양으로 | `physics.convex(id)` (볼록 껍질) |
 | 축 고정, 공기 저항, 슬로모션 | `physics.lock`, `physics.damping`, `physics.time_scale = 0.2` |
+| 문 경첩, 밧줄, 스프링, 끊어지는 연결 | `physics.hinge`, `physics.rope`, `physics.spring`, `physics.fixed(a, b, break_force: 500)`, `on_joint_break` |
 | 커튼, 깃발 같은 천 | `cloth.attach(id, pin: 0.02)`, `cloth.grab` / `drag` / `release` (RT에서 보임) |
 | 적의 길찾기 | `nav.build`, `nav.path`, `nav.walk` |
 

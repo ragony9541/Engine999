@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <set>
 namespace e999 {
 enum class BodyType : unsigned { None, Static, Dynamic, Kinematic };
 struct PhysicsCommand {enum class Kind { Force, Impulse, Velocity, Teleport, Gravity, Move, Jump };Kind kind;std::uint64_t id=0;std::array<float,3> value{};};
@@ -24,7 +25,8 @@ struct BodyOptions {
  bool operator!=(const BodyOptions& o)const{return !(*this==o);}
 };
 // Contact end / trigger enter / trigger exit (first = the trigger for trigger events).
-struct PhysicsEvent {enum class Kind {ContactEnd,TriggerEnter,TriggerExit};Kind kind=Kind::ContactEnd;std::uint64_t first=0,second=0;};
+// JointBreak: first = the joint handle.
+struct PhysicsEvent {enum class Kind {ContactEnd,TriggerEnter,TriggerExit,JointBreak};Kind kind=Kind::ContactEnd;std::uint64_t first=0,second=0;};
 struct PhysicsOverlap {std::uint64_t token=0,ignore=0;std::array<float,3> center{};float radius=1;std::uint32_t layers=~0u;};
 struct PhysicsOverlapResult {std::uint64_t token=0;std::vector<std::uint64_t> ids;};
 // Cloth (P5) on one part of a model node (cloth.attach). Particles in the top `pin` fraction of the part's height follow
@@ -34,6 +36,15 @@ struct ClothRequest {
  unsigned part=0;float pin=.05f,pinStrength=1,strength=0,maxStretch=1.2f,stretchCompliance=1e-6f,bendCompliance=1e-3f,damping=.02f,thickness=.01f,friction=.3f;bool ground=true;
  bool operator==(const ClothRequest& o)const{return part==o.part&&pin==o.pin&&pinStrength==o.pinStrength&&strength==o.strength&&maxStretch==o.maxStretch&&stretchCompliance==o.stretchCompliance&&bendCompliance==o.bendCompliance&&damping==o.damping&&thickness==o.thickness&&friction==o.friction&&ground==o.ground;}
  bool operator!=(const ClothRequest& o)const{return !(*this==o);}
+};
+// Joints (P2) between two bodies (second = 0: the world). anchor and axis are in world space at creation.
+// type: 0 fixed, 1 hinge (rotates about axis; limits low..high radians), 2 slider (moves along axis; low..high metres),
+// 3 ball (cone limit high radians), 4 rope / distance (low..high metres apart), 5 spring (distance spring towards low).
+// motorSpeed (rad/s or m/s) with motorForce > 0 drives hinges and sliders. Break force / torque 0 = unbreakable.
+struct JointRequest {
+ unsigned type=0;std::uint64_t first=0,second=0;std::array<float,3> anchor{},axis{0,1,0};float low=0,high=0;bool limited=false;float motorSpeed=0,motorForce=0,stiffness=0,damping=0,breakForce=0,breakTorque=0;bool collide=false;
+ bool operator==(const JointRequest& o)const{return type==o.type&&first==o.first&&second==o.second&&anchor==o.anchor&&axis==o.axis&&low==o.low&&high==o.high&&limited==o.limited&&motorSpeed==o.motorSpeed&&motorForce==o.motorForce&&stiffness==o.stiffness&&damping==o.damping&&breakForce==o.breakForce&&breakTorque==o.breakTorque&&collide==o.collide;}
+ bool operator!=(const JointRequest& o)const{return !(*this==o);}
 };
 // Grab (kind 0: the particle nearest point within radius), drag (1: move the grab to point), release (2).
 struct ClothGrab {unsigned kind=0;std::uint64_t id=0;std::array<float,3> point{};float radius=.2f;};
@@ -73,6 +84,7 @@ struct AuthoringSession {
  std::map<std::uint64_t,ColliderSettings> colliders;std::map<std::uint64_t,bool> grounded;
  std::vector<PhysicsQuery> queries;std::vector<PhysicsHit> queryResults;
  std::vector<NavBuild> navBuilds;std::vector<NavBuildResult> navBuildResults;std::vector<NavQuery> navQueries;std::vector<NavPathResult> navResults;std::vector<PhysicsCommand> physicsCommands;std::vector<PhysicsCollision> collisions;
+ std::map<std::uint64_t,JointRequest> joints;std::set<std::uint64_t> brokenJoints;
  std::map<std::uint64_t,ClothRequest> clothRequests;std::vector<ClothGrab> clothGrabs;std::map<std::uint64_t,std::map<unsigned,std::shared_ptr<ClothDeformation>>> cloths;
  std::map<std::uint64_t,BodyOptions> bodyOptions;std::vector<PhysicsEvent> physicsEvents;std::vector<PhysicsOverlap> overlaps;std::vector<PhysicsOverlapResult> overlapResults;
  // layerMasks[a] bit b: layers a and b collide (kept symmetric). timeScale 0..4 scales physics time (slow motion).

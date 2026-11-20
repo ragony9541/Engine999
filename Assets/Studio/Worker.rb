@@ -274,7 +274,7 @@ class StudioPhysics
   def dynamic?(id);@bodies[id]==:dynamic;end
   def grounded?(id);@grounded.fetch(id,false);end
   def grounds(fields);@grounded={};fields.each_slice(2) { |id,value| @grounded[Integer(id)]=value=="1" };end
-  def initialize(entities);@bodies={};@casts={};@overlaps={};@options={};@next_cast=0;@grounded={};@time_scale=1.0; @entities=entities; @commands=[];@nav=StudioNav.new(entities,@commands);@fluid=StudioFluid.new(@commands);@cloth=StudioCloth.new(entities,@commands); end
+  def initialize(entities);@bodies={};@casts={};@overlaps={};@options={};@next_cast=0;@next_joint=0;@broken=[];@grounded={};@time_scale=1.0; @entities=entities; @commands=[];@nav=StudioNav.new(entities,@commands);@fluid=StudioFluid.new(@commands);@cloth=StudioCloth.new(entities,@commands); end
   # layers: nil = every layer, or an Array of layer numbers 0..31 (also a single Integer).
   def layer_mask(layers)
     return 4294967295 if layers.nil?
@@ -320,6 +320,31 @@ class StudioPhysics
   # 1 = normal, 0.2 = slow motion, 0 = frozen, up to 4.
   attr_reader :time_scale
   def time_scale=(value);raise 'Physics time scale must be 0..4' unless value.is_a?(Numeric)&&value.finite?&&value.between?(0,4);@time_scale=value.to_f;@commands<<['PHYSICS_TIME',@time_scale];end
+  # Joints between body a and body b (b = nil: the world). anchor (world point, default a's position) and axis are taken
+  # when the joint is made. Returns a handle for remove_joint / joint_broken?. on_joint_break(handle) reports a break.
+  JOINT_TYPES={fixed:0,hinge:1,slider:2,ball:3,rope:4,spring:5}.freeze
+  def joint(type,a,b=nil,anchor:nil,axis:[0,1,0],limits:nil,motor:nil,motor_force:100,stiffness:0,damping:0,break_force:nil,break_torque:nil,collide:false)
+    kind=JOINT_TYPES.fetch(type) { raise "Joint type must be one of #{JOINT_TYPES.keys.join(', ')}" }
+    @entities.fetch(a);@entities.fetch(b) if b;raise 'A joint needs two different bodies' if b==a
+    anchor||=(@entities[a].world_position||@entities[a].position).dup;vector(anchor);vector(axis);raise 'Joint axis must not be zero' if axis.all?(&:zero?)
+    low,high,limited=0,0,0
+    unless limits.nil?
+      list=limits.is_a?(Array) ? limits : [limits];raise 'limits must be [low, high] (one angle for :ball)' unless list.size.between?(1,2)&&list.all? { |v| v.is_a?(Numeric)&&v.finite? }
+      low,high=list.size==1 ? [0,list[0]] : list;raise 'Joint limit low must not exceed high' if low>high;limited=1
+    end
+    numbers=[motor||0,motor_force,stiffness,damping,break_force||0,break_torque||0];raise 'Joint motor / force / stiffness / damping / break values must be finite (forces >= 0)' unless numbers.all? { |v| v.is_a?(Numeric)&&v.finite? }&&numbers.drop(1).all? { |v| v>=0 }
+    raise 'collide must be true or false' unless collide==true||collide==false
+    @next_joint+=1;@commands<<['JOINT',@next_joint,kind,a,b||0,*anchor,*axis,low,high,limited,motor||0,motor ? motor_force : 0,stiffness,damping,break_force||0,break_torque||0,collide ? 1 : 0];@next_joint
+  end
+  def hinge(a,b=nil,anchor:nil,axis:[0,1,0],limits:nil,motor:nil,motor_force:100,break_force:nil,break_torque:nil);joint(:hinge,a,b,anchor:anchor,axis:axis,limits:limits,motor:motor,motor_force:motor_force,break_force:break_force,break_torque:break_torque);end
+  def fixed(a,b=nil,anchor:nil,break_force:nil,break_torque:nil);joint(:fixed,a,b,anchor:anchor,break_force:break_force,break_torque:break_torque);end
+  def rope(a,b=nil,anchor:nil,length:,min:0,break_force:nil);joint(:rope,a,b,anchor:anchor,limits:[min,length],break_force:break_force);end
+  def spring(a,b=nil,anchor:nil,length:0,stiffness:100,damping:5,break_force:nil);joint(:spring,a,b,anchor:anchor,limits:[length,length],stiffness:stiffness,damping:damping,break_force:break_force);end
+  def slider(a,b=nil,anchor:nil,axis:[1,0,0],limits:nil,break_force:nil);joint(:slider,a,b,anchor:anchor,axis:axis,limits:limits,break_force:break_force);end
+  def ball(a,b=nil,anchor:nil,cone:nil,break_force:nil);joint(:ball,a,b,anchor:anchor,limits:cone,break_force:break_force);end
+  def remove_joint(handle);@broken.delete(handle);@commands<<['JOINT_REMOVE',Integer(handle)];nil;end
+  def joint_broken?(handle);@broken.include?(handle);end
+  def joint_broke(handle);@broken<<handle unless @broken.include?(handle);end
   def cast_result(fields);token,id=fields.shift(2).map { |v| Integer(v) };values=fields.map { |v| Float(v) };@casts.delete(token)&.resolve(id,values[0],values[1,3],values[4,3]);end
   def body(id,type: :dynamic,mass: 1,friction: 0.5,restitution: 0.1,**options)
     @entities.fetch(id)
@@ -618,6 +643,7 @@ class StudioBehaviour
   def on_collision_end(*ids); end
   def on_trigger_enter(*ids); end
   def on_trigger_exit(*ids); end
+  def on_joint_break(*handles); end
 end
 # on_collision(other) or on_collision(other, contact): the contact details go only to scripts that take them.
 contact_call=->(behaviour,other,contact){next unless behaviour;arity=behaviour.method(:on_collision).arity;(arity>=2||arity<=-3||(arity==-2&&contact)) ? behaviour.on_collision(other,contact) : behaviour.on_collision(other)}
@@ -742,6 +768,9 @@ while (line=STDIN.gets)
       config&.public_send(name,t,o); behaviours[t]&.public_send(name,o); behaviours[o]&.public_send(name,t)
     when 'OVERLAP_RESULT'
       physics.overlap_result(fields)
+    when 'JOINT_BREAK'
+      h=Integer(fields[0]); a=Integer(fields[1]); b=Integer(fields[2]); physics.joint_broke(h)
+      config&.on_joint_break(h); behaviours[a]&.on_joint_break(h); behaviours[b]&.on_joint_break(h) if b!=0&&b!=a
     when 'TICK'
       dt=Float(fields[0]);break_hits.clear;ui.input_tick(input,dt);gameplay&.update(dt); config&.update(dt); behaviours.each_value { |b| b.update(dt) };physics.nav.update(dt)
       sequencer.update(dt);animation.update(dt);skeletal.update(dt);camera.update(dt);camera.commands.each { |command| protocol.puts(command.join("\t")) };camera.commands.clear

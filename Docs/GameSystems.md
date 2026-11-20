@@ -489,6 +489,42 @@ end
 
 카메라는 target에서 원하는 eye까지 sphere sweep으로 벽 앞에 멈추며 추적 대상은 제외한다. collision:false로 끌 수 있다. 벽은 물리 body가 있어야 감지된다. radius는 0.05..2다. 일반 `camera.look_at`도 follow에서 켠 collision 설정을 적용받는다.
 
+### 관절 (joint)
+
+두 몸체(또는 몸체와 월드)를 잇는다. 만들 때의 앵커점(월드 좌표, 기본은 첫 몸체 위치)과 축을 기준으로 하며, 핸들(정수)을 돌려준다.
+
+```ruby
+def start
+  door  = find('Door').id
+  lamp  = find('Lamp').id
+  crate = find('Crate').id
+  physics.body(door, type: :dynamic, mass: 20)
+  physics.hinge(door, nil, anchor: [-0.5, 1, 0], axis: [0, 1, 0], limits: [radians(-100), radians(100)])
+  physics.rope(lamp, nil, anchor: [0, 4, 0], length: 1.5)                 # 천장에 매달린 등
+  @glue = physics.fixed(crate, door, break_force: 500)                       # 500 N 넘으면 끊어짐
+  physics.hinge(find('Wheel').id, nil, axis: [1, 0, 0], motor: 6, motor_force: 200)   # 모터로 도는 바퀴
+end
+
+def on_joint_break(handle)
+  audio.play('Assets/Audio/snap.wav') if handle == @glue
+end
+```
+
+| 함수 | 움직임 | 옵션 |
+|---|---|---|
+| `physics.fixed(a, b)` | 붙어서 같이 움직임 | `break_force`, `break_torque` |
+| `physics.hinge(a, b, axis:)` | 축을 중심으로 회전(문, 바퀴) | `limits: [최소, 최대]` 라디안, `motor:` 속도(rad/s) + `motor_force:` |
+| `physics.slider(a, b, axis:)` | 축을 따라 미끄러짐(서랍, 엘리베이터) | `limits: [최소, 최대]` 미터 |
+| `physics.ball(a, b)` | 모든 방향으로 회전(어깨, 매달린 간판) | `cone:` 최대 기울기 라디안 |
+| `physics.rope(a, b, length:)` | a의 중심과 앵커 사이 거리가 `length` 이하(`min:` 이상) | |
+| `physics.spring(a, b, length:, stiffness:, damping:)` | a의 중심을 앵커 쪽으로 당기는 용수철 | |
+
+- b를 `nil`로 두면 월드에 고정된다. 정적 몸체끼리는 이을 수 없다(최소 한쪽은 동적 또는 키네마틱).
+- `physics.joint(:hinge, a, b, ...)`로 같은 옵션을 직접 줄 수 있다. `collide: true`면 이어진 두 몸체끼리도 충돌한다.
+- `break_force`(N) / `break_torque`(N·m)를 넘으면 끊어지고, `on_joint_break(handle)`이 Engine.rb와 두 몸체의 스크립트에 한 번 온다. `physics.joint_broken?(handle)`로 확인한다.
+- `physics.remove_joint(handle)`로 지운다. 몸체가 다시 만들어지면(옵션 변경 등) 관절도 다시 만들어진다. 최대 1024개.
+- 슬라이더 모터는 아직 없다.
+
 ### 천 (cloth)
 
 모델 노드의 파트 하나를 XPBD 천으로 시뮬레이션한다. 커튼, 깃발, 테이블보처럼 정적이거나 스크립트로 움직이는 모델에 쓴다.
