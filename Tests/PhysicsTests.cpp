@@ -2,6 +2,7 @@
 #include "Engine/authoring/ProjectDocument.h"
 #include "Engine/authoring/RuntimeScene.h"
 #include "Engine/scripting/RubyRunner.h"
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -94,7 +95,13 @@ static void Features(PhysicsWorld::Backend backend){
   car.vehicleInputs[2]={1,0,0};run(world,car,240);Require(c.position[2]-startZ>3&&std::abs(c.rotation[0])<.2f&&std::abs(c.rotation[2])<.2f,"Throttle must drive the car forward (+Z) upright.");
   car.vehicleInputs[2]={.5f,1,0};run(world,car,240);Require(c.rotation[1]>.3f,"Steer +1 must turn the car right (yaw towards +X).");
   car.vehicleInputs[2]={0,0,1};run(world,car,240);const auto parked=c.position;run(world,car,60);Require(std::hypot(c.position[0]-parked[0],c.position[2]-parked[2])<.05f,"Braking must stop the car.");}
- std::cout<<"Triggers / contact details and end / layers / locks / damping / time scale / overlap / convex / cloth / joints / explosion / water / platforms / vehicles passed.\n";
+ // P10 stability: 600 boxes dropped in a 10 x 6 x 10 block settle on the floor without tunnelling, NaN or explosion.
+ {AuthoringSession pile;pile.playing=true;AuthoringObject floor;floor.id=1;floor.position={0,-.5f,0};floor.scale={60,1,60};floor.body=BodyType::Static;pile.objects.push_back(floor);std::uint64_t id=2;
+  for(int y=0;y<6;++y)for(int z=0;z<10;++z)for(int x=0;x<10;++x){AuthoringObject box;box.id=id++;box.position={(x-4.5f)*1.05f,1+y*1.1f,(z-4.5f)*1.05f};box.scale={.9f,.9f,.9f};box.body=BodyType::Dynamic;pile.objects.push_back(box);}
+  PhysicsWorld world;world.SetBackend(backend);const auto begin=std::chrono::steady_clock::now();run(world,pile,480);const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count()/480;
+  float lowest=1e9f,highest=-1e9f;for(size_t i=1;i<pile.objects.size();++i){for(float v:pile.objects[i].position)Require(std::isfinite(v),"Pile produced a non-finite position.");lowest=std::min(lowest,pile.objects[i].position[1]);highest=std::max(highest,pile.objects[i].position[1]);}
+  Require(lowest>.3f&&highest<8,"600 stacked boxes must rest on the floor without tunnelling or flying away.");std::cout<<"pile: 600 boxes, "<<ms<<" ms per 1/120 s step, heights "<<lowest<<".."<<highest<<"\n";}
+ std::cout<<"Triggers / contact details and end / layers / locks / damping / time scale / overlap / convex / cloth / joints / explosion / water / platforms / vehicles / pile passed.\n";
 }
 static void RubyFeatures(PhysicsWorld::Backend backend){
  auto root=std::filesystem::temp_directory_path()/(L"EnginePhysXFeatures-"+std::to_wstring(GetCurrentProcessId()));std::filesystem::create_directories(root/"Scripts");ProjectDocument document;document.session=Scene();document.session.playing=false;
