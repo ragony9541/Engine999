@@ -1152,7 +1152,7 @@ namespace e999
         transition(m_HdrColor.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
         (void)clearColor;
         PrepareTextureDescriptors(scene);
-        m_CurrentMorphs.resize(scene.GetObjects().size());UINT64 objectBytes=0;for(auto& object:scene.GetObjects())objectBytes+=object.skeleton?25600:768;
+        m_CurrentMorphs.resize(scene.GetObjects().size());UINT64 objectBytes=0;for(auto& object:scene.GetObjects())objectBytes+=object.skeleton?50176:768;/* 768 + 3 x 256 bones, 256-aligned */
         // Fixed-size raster light table: the most important lights for this viewpoint.
         const auto rasterLights = SelectImportantLights(scene.GetLights(), cameraPosition, Scene::MaxRasterLights);
         UINT shadowPasses = 0;
@@ -1330,9 +1330,9 @@ namespace e999
             const auto previousCamera = XMLoadFloat4x4(m_MotionHistoryValid ? &m_PreviousViewProjection : &viewProjection);
             XMStoreFloat4x4(&constants.previousWorldViewProjection, previousWorld * previousCamera);
             auto destination=m_ObjectConstantData+constantOffset;std::memcpy(destination,&constants,sizeof(constants));
-            if(object.skeleton){const auto bytes=object.skeleton->asset->bones.size()*sizeof(XMFLOAT4X4);std::memcpy(destination+768,object.skeleton->matrices.data(),bytes);const auto& previous=(m_MotionHistoryValid&&objectIndex<m_PreviousBones.size()&&m_PreviousMeshes[objectIndex]==object.mesh.get())?m_PreviousBones[objectIndex]:object.skeleton->matrices;std::memcpy(destination+768+128*sizeof(XMFLOAT4X4),previous.data(),bytes);std::memcpy(destination+768+256*sizeof(XMFLOAT4X4),object.skeleton->normalMatrices.data(),bytes);std::array<float,MaxMorphTargets> weights=object.morphDefaults;auto animated=object.skeleton->animatedMorphs.find(object.morphNode);if(animated!=object.skeleton->animatedMorphs.end())weights=animated->second;for(unsigned m=0;m<MaxMorphTargets;++m){auto override=object.skeleton->morphs.find(object.morphNames[m]);if(override!=object.skeleton->morphs.end())weights[m]=override->second;}std::memcpy(destination+528,weights.data(),MaxMorphTargets*4);auto previousMorph=objectIndex<m_PreviousMorphs.size()&&m_MotionHistoryValid&&m_PreviousMeshes[objectIndex]==object.mesh.get()?m_PreviousMorphs[objectIndex]:weights;std::memcpy(destination+576,previousMorph.data(),MaxMorphTargets*4);m_CurrentMorphs[objectIndex]=weights;}
+            if(object.skeleton){const auto bytes=object.skeleton->asset->bones.size()*sizeof(XMFLOAT4X4);std::memcpy(destination+768,object.skeleton->matrices.data(),bytes);const auto& previous=(m_MotionHistoryValid&&objectIndex<m_PreviousBones.size()&&m_PreviousMeshes[objectIndex]==object.mesh.get())?m_PreviousBones[objectIndex]:object.skeleton->matrices;std::memcpy(destination+768+256*sizeof(XMFLOAT4X4),previous.data(),bytes);std::memcpy(destination+768+512*sizeof(XMFLOAT4X4),object.skeleton->normalMatrices.data(),bytes);std::array<float,MaxMorphTargets> weights=object.morphDefaults;auto animated=object.skeleton->animatedMorphs.find(object.morphNode);if(animated!=object.skeleton->animatedMorphs.end())weights=animated->second;for(unsigned m=0;m<MaxMorphTargets;++m){auto override=object.skeleton->morphs.find(object.morphNames[m]);if(override!=object.skeleton->morphs.end())weights[m]=override->second;}std::memcpy(destination+528,weights.data(),MaxMorphTargets*4);auto previousMorph=objectIndex<m_PreviousMorphs.size()&&m_MotionHistoryValid&&m_PreviousMeshes[objectIndex]==object.mesh.get()?m_PreviousMorphs[objectIndex]:weights;std::memcpy(destination+576,previousMorph.data(),MaxMorphTargets*4);m_CurrentMorphs[objectIndex]=weights;}
             address = m_ObjectConstants->GetGPUVirtualAddress() + constantOffset;
-            constantOffset += object.skeleton?25600:768;
+            constantOffset += object.skeleton?50176:768;
             if (cameraPass) cached = address;
             }
             if (address != boundConstants) { list->SetGraphicsRootConstantBufferView(0, address); boundConstants = address; }

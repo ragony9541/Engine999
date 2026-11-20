@@ -56,7 +56,7 @@ namespace e999
         Microsoft::WRL::ComPtr<ID3D12PipelineState> m_SkinState;
         std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> m_Deformed,m_BlasScratch;
         std::vector<std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2>> m_BoneUpload;
-        std::vector<std::array<DirectX::XMFLOAT4X4,128>> m_LastBones,m_LastNormals;
+        std::vector<std::array<DirectX::XMFLOAT4X4,256>> m_LastBones,m_LastNormals;
         std::vector<std::array<float,12>> m_LastMorphs;
         std::vector<DirectX::XMFLOAT4> m_LastWind;
         std::vector<int> m_DynamicObjects;std::vector<bool> m_DeformedReadable;

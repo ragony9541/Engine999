@@ -12,7 +12,7 @@ struct JointLimit {float twistLow=-.6f,twistHigh=.6f,swing1=.8f,swing2=.8f;};
 struct BoneImpulse {std::string bone;std::array<float,3> value{};};
 struct SkeletalRequest {std::map<std::string,JointLimit> jointLimits;std::vector<BoneImpulse> impulses;std::map<std::string,CharacterMaterial> materials;std::map<std::string,float> morphs;std::map<std::string,LimbIK> ik;std::map<std::string,SecondaryChain> secondary;std::string blendClip,blendMask;float blendWeight=0;std::string rootMotion;bool ragdoll=false;float ragdollMass=70;std::string clip;bool loop=true;float speed=1,fade=.15f;double seek=-1;std::uint64_t revision=0;};
 struct SkeletonPose {
- std::shared_ptr<const ModelAsset> asset;std::array<DirectX::XMFLOAT4X4,128> matrices,normalMatrices;
+ std::shared_ptr<const ModelAsset> asset;std::array<DirectX::XMFLOAT4X4,256> matrices,normalMatrices; // MaxSkeletonBones (raster Cube.hlsl, RtSkin.hlsl)
  std::map<std::string,float> morphs;std::map<unsigned,std::array<float,MaxMorphTargets>> animatedMorphs;
  float pelvisOffset=0;bool physicalActive=false;std::vector<std::array<float,10>> physicalLocal;std::vector<DirectX::XMFLOAT4X4> globals;std::array<float,3> rootDelta{};std::map<std::string,DirectX::XMFLOAT3> plantedFeet;
  bool initialized=false;std::uint64_t revision=0;int active=-1,previous=-1;double time=0,previousTime=0;float blend=1,fade=.15f,speed=1;bool loop=true,previousLoop=true;float previousSpeed=1;std::vector<std::array<float,10>> currentLocal,interruptedPose;

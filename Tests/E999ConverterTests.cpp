@@ -222,6 +222,17 @@ int main(int argc, char** argv)
          for(std::uint32_t m=0;m<materialCount;++m){text(at);at+=56;for(int k=0;k<4;++k)text(at);at+=16+16;text(at);text(at);at+=4+24;const auto begin=at;text(at);at+=4;bytes.erase(bytes.begin()+begin,bytes.begin()+at);at=begin;}
          const auto size=static_cast<std::uint32_t>(bytes.size());std::memcpy(bytes.data()+8,&size,4);Write(directory/"CubeV6.E999",bytes);
          for(const auto& v:e999::E999File::Load(directory/"CubeV6.E999").meshes[0].vertices)Check(v.tangent[3]==0,"Version 6 tangent treated as valid");}
+        // VRoid / VRM split one rig into several skins over the same bones: they import as one skeleton; skins that give a
+        // shared joint different bind poses are still rejected. Inverse binds with float noise in the affine column import.
+        {Bytes skinned;for(float v:{-1.f,-1.f,0.f,1.f,-1.f,0.f,0.f,1.f,0.f})F32(skinned,v);for(int i=0;i<3;++i)skinned.insert(skinned.end(),{0,0,0,0});for(int i=0;i<3;++i)for(float w:{1.f,0.f,0.f,0.f})F32(skinned,w);
+         for(int i=0;i<16;++i)F32(skinned,i%5==0?1.f:(i==3?1e-8f:0.f));for(int i=0;i<16;++i)F32(skinned,i%5==0?1.f:(i==12?.5f:0.f));
+         auto json=[](int secondBind){std::ostringstream s;s<<R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1,2]}],"nodes":[{"name":"Bone"},{"name":"Body","mesh":0,"skin":0},{"name":"Face","mesh":0,"skin":1}],)"
+          <<R"("meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2}}]}],"skins":[{"joints":[0],"inverseBindMatrices":3},{"joints":[0],"inverseBindMatrices":)"<<secondBind<<R"(}],)"
+          <<R"("accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-1,-1,0],"max":[1,1,0]},{"bufferView":1,"componentType":5121,"count":3,"type":"VEC4"},{"bufferView":2,"componentType":5126,"count":3,"type":"VEC4"},{"bufferView":3,"componentType":5126,"count":1,"type":"MAT4"},{"bufferView":4,"componentType":5126,"count":1,"type":"MAT4"}],)"
+          <<R"("bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":12},{"buffer":0,"byteOffset":48,"byteLength":48},{"buffer":0,"byteOffset":96,"byteLength":64},{"buffer":0,"byteOffset":160,"byteLength":64}],"buffers":[{"byteLength":224}]})";return s.str();};
+         Glb(directory/"twoskins.glb",json(3),skinned);const auto merged=e999::ConvertGlb(directory/"twoskins.glb",directory/"twoskins.E999");Check(merged.objects==2,"Skins sharing a skeleton must import as one rig");
+         Check(e999::E999File::Load(directory/"twoskins.E999").bones.size()>=1,"Merged rig lost its bones");
+         Glb(directory/"twoposes.glb",json(4),skinned);Reject([&]{e999::ConvertGlb(directory/"twoposes.glb",directory/"twoposes.E999");});}
         std::cout << "Converter tests passed: " << directory.string() << '\n';
         return 0;
     }

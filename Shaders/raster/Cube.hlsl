@@ -15,7 +15,7 @@ cbuffer Transform : register(b0)
     float4 subsurface;
     float4 wind;
     float4 characterSettings,morphWeights[3],previousMorphWeights[3];float4 mapSettings;float4 characterPadding[8];
-    row_major float4x4 bones[128],previousBones[128],boneNormals[128];
+    row_major float4x4 bones[256],previousBones[256],boneNormals[256]; // MaxSkeletonBones
 };
 
 Texture2DArray<float> shadowMap : register(t0);
