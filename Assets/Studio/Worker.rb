@@ -320,6 +320,18 @@ class StudioPhysics
   # 1 = normal, 0.2 = slow motion, 0 = frozen, up to 4.
   attr_reader :time_scale
   def time_scale=(value);raise 'Physics time scale must be 0..4' unless value.is_a?(Numeric)&&value.finite?&&value.between?(0,4);@time_scale=value.to_f;@commands<<['PHYSICS_TIME',@time_scale];end
+  # Environment: an explosion pushes dynamic bodies away from center (impulse in N s, linear falloff to 0 at radius, plus up
+  # times that upwards); water floats bodies below height (density kg/m^3, drag 1/s); wind (m/s) blows cloth.
+  def explode(center,radius:5,impulse:50,up:0.3)
+    vector(center);raise 'Explosion radius 0..10000, impulse within 1e7, up 0..10' unless [radius,impulse,up].all? { |v| v.is_a?(Numeric)&&v.finite? }&&radius>0&&radius<=10000&&impulse.abs<=1e7&&up.between?(0,10)
+    @commands<<['PHYSICS_EXPLODE',*center,radius,impulse,up];self
+  end
+  def water(height:0,density:1000,drag:1,enabled:true)
+    raise 'Water height must be finite, density 0..100000, drag 0..1000' unless [height,density,drag].all? { |v| v.is_a?(Numeric)&&v.finite? }&&density>0&&density<=100_000&&drag.between?(0,1000)&&(enabled==true||enabled==false)
+    @commands<<['PHYSICS_WATER',enabled ? 1 : 0,height,density,drag];self
+  end
+  def wind=(value);vector(value);raise 'Wind components must be within 1000 m/s' unless value.all? { |v| v.abs<=1000 };@wind=value.dup;@commands<<['PHYSICS_WIND',*value];end
+  def wind;@wind||[0,0,0];end
   # Joints between body a and body b (b = nil: the world). anchor (world point, default a's position) and axis are taken
   # when the joint is made. Returns a handle for remove_joint / joint_broken?. on_joint_break(handle) reports a break.
   JOINT_TYPES={fixed:0,hinge:1,slider:2,ball:3,rope:4,spring:5}.freeze

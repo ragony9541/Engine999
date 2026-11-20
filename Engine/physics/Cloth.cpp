@@ -15,7 +15,7 @@ float Length(const Vec& a){return std::sqrt(Dot(a,a));}
 bool Finite(const Vec& a){return std::isfinite(a[0])&&std::isfinite(a[1])&&std::isfinite(a[2])&&std::abs(a[0])<1e6f&&std::abs(a[1])<1e6f&&std::abs(a[2])<1e6f;}
 void Validate(const ClothSettings& s){
  auto in=[](float v,float lo,float hi){return std::isfinite(v)&&v>=lo&&v<=hi;};
- if(!in(s.stretchCompliance,0,1)||!in(s.maxStretch,1,10)||!in(s.bendCompliance,0,10)||!in(s.attachCompliance,0,10)||!in(s.damping,0,1)||!in(s.thickness,0,1)||!in(s.friction,0,1)||!in(s.grabCompliance,0,10)||s.substeps<1||s.substeps>64||!Finite(s.gravity)||!in(s.groundHeight,-1e6f,1e6f))
+ if(!in(s.stretchCompliance,0,1)||!in(s.maxStretch,1,10)||!in(s.bendCompliance,0,10)||!in(s.attachCompliance,0,10)||!in(s.damping,0,1)||!in(s.thickness,0,1)||!in(s.friction,0,1)||!in(s.grabCompliance,0,10)||s.substeps<1||s.substeps>64||!Finite(s.gravity)||!Finite(s.wind)||!in(s.groundHeight,-1e6f,1e6f))
   throw std::invalid_argument("Invalid cloth settings.");
 }
 }
@@ -29,7 +29,7 @@ void ClothSolver::Build(const std::vector<Vec>& positions,const std::vector<std:
  // Unique edges (stretch) and, for every edge shared by two triangles, the two opposite vertices (bend).
  std::map<std::pair<std::uint32_t,std::uint32_t>,std::vector<std::uint32_t>> edges;
  for(size_t t=0;t<triangles.size();t+=3){for(int k=0;k<3;++k){auto a=triangles[t+k],b=triangles[t+(k+1)%3],c=triangles[t+(k+2)%3];if(a>=count||b>=count||c>=count)throw std::invalid_argument("Cloth triangle index out of range.");if(a==b)continue;edges[{std::min(a,b),std::max(a,b)}].push_back(c);}}
- m_Stretch.clear();m_Bend.clear();
+ m_Stretch.clear();m_Bend.clear();m_Triangles=triangles;
  for(auto& [edge,opposite]:edges){const float rest=Length(Sub(positions[edge.first],positions[edge.second]));if(rest<=1e-7f)continue;m_Stretch.push_back({edge.first,edge.second,rest});
   if(opposite.size()==2&&opposite[0]!=opposite[1]){const float span=Length(Sub(positions[opposite[0]],positions[opposite[1]]));if(span>1e-7f)m_Bend.push_back({opposite[0],opposite[1],span});}}
  if(m_Stretch.empty())throw std::invalid_argument("Cloth has no edges.");
@@ -55,10 +55,14 @@ float ClothSolver::MaxStrain()const{float worst=0;for(auto& l:m_Stretch)worst=st
 void ClothSolver::Step(float seconds){
  if(!std::isfinite(seconds)||seconds<0||seconds>1)throw std::invalid_argument("Cloth step must be 0..1 s.");
  if(seconds==0||m_X.empty())return;
- const float dt=seconds/float(m_Settings.substeps);
+ const float dt=seconds/float(m_Settings.substeps);const bool windy=m_Settings.wind[0]!=0||m_Settings.wind[1]!=0||m_Settings.wind[2]!=0;
  for(unsigned s=0;s<m_Settings.substeps;++s){
   // Kinematic particles move to their targets this substep (interpolated would need two poses; the solver substeps are short).
-  for(size_t i=0;i<m_X.size();++i){m_Previous[i]=m_X[i];if(m_InverseMass[i]==0){m_X[i]=m_Target[i];continue;}m_V[i]=Add(m_V[i],Mul(m_Settings.gravity,dt));m_X[i]=Add(m_X[i],Mul(m_V[i],dt));}
+  // Wind: each triangle is pushed along its normal by the normal component of (wind - its velocity), 1 m/s^2 per m/s,
+  // shared by its three corners (a sail fills, a sheet edge-on to the wind barely moves).
+  if(windy){m_WindAcceleration.assign(m_X.size(),{0,0,0});for(size_t t=0;t+2<m_Triangles.size();t+=3){const auto a=m_Triangles[t],b=m_Triangles[t+1],c=m_Triangles[t+2];const Vec e1=Sub(m_X[b],m_X[a]),e2=Sub(m_X[c],m_X[a]);Vec n{e1[1]*e2[2]-e1[2]*e2[1],e1[2]*e2[0]-e1[0]*e2[2],e1[0]*e2[1]-e1[1]*e2[0]};const float length=Length(n);if(length<1e-12f)continue;n=Mul(n,1/length);
+   const Vec velocity=Mul(Add(Add(m_V[a],m_V[b]),m_V[c]),1.f/3);const Vec push=Mul(n,Dot(Sub(m_Settings.wind,velocity),n)/3);for(auto i:{a,b,c})m_WindAcceleration[i]=Add(m_WindAcceleration[i],push);}}
+  for(size_t i=0;i<m_X.size();++i){m_Previous[i]=m_X[i];if(m_InverseMass[i]==0){m_X[i]=m_Target[i];continue;}m_V[i]=Add(m_V[i],Mul(m_Settings.gravity,dt));if(windy)m_V[i]=Add(m_V[i],Mul(m_WindAcceleration[i],dt));m_X[i]=Add(m_X[i],Mul(m_V[i],dt));}
   Solve(dt);
   const float keep=std::pow(1-m_Settings.damping,dt*60); // damping = velocity lost per 1/60 s, whatever the substep
   for(size_t i=0;i<m_X.size();++i){if(m_InverseMass[i]==0){m_V[i]={0,0,0};continue;}m_V[i]=Mul(Sub(m_X[i],m_Previous[i]),keep/dt);if(!Finite(m_X[i])||!Finite(m_V[i])){m_X[i]=m_Target[i];m_Previous[i]=m_X[i];m_V[i]={0,0,0};}}

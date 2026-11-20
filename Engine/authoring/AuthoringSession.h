@@ -46,6 +46,10 @@ struct JointRequest {
  bool operator==(const JointRequest& o)const{return type==o.type&&first==o.first&&second==o.second&&anchor==o.anchor&&axis==o.axis&&low==o.low&&high==o.high&&limited==o.limited&&motorSpeed==o.motorSpeed&&motorForce==o.motorForce&&stiffness==o.stiffness&&damping==o.damping&&breakForce==o.breakForce&&breakTorque==o.breakTorque&&collide==o.collide;}
  bool operator!=(const JointRequest& o)const{return !(*this==o);}
 };
+// Environment (P7): radial explosions (impulse falls off linearly to 0 at radius, plus an upward share), a water plane
+// that floats bodies by their submerged bounding volume and slows them, and wind that pushes cloth.
+struct PhysicsExplosion {std::array<float,3> center{};float radius=5,impulse=50,up=.3f;};
+struct WaterSettings {bool enabled=false;float height=0,density=1000,drag=1;bool operator==(const WaterSettings& o)const{return enabled==o.enabled&&height==o.height&&density==o.density&&drag==o.drag;}};
 // Grab (kind 0: the particle nearest point within radius), drag (1: move the grab to point), release (2).
 struct ClothGrab {unsigned kind=0;std::uint64_t id=0;std::array<float,3> point{};float radius=.2f;};
 // Navigation (B-3): scripts bake a navmesh from the static colliders and ask for paths.
@@ -85,6 +89,7 @@ struct AuthoringSession {
  std::vector<PhysicsQuery> queries;std::vector<PhysicsHit> queryResults;
  std::vector<NavBuild> navBuilds;std::vector<NavBuildResult> navBuildResults;std::vector<NavQuery> navQueries;std::vector<NavPathResult> navResults;std::vector<PhysicsCommand> physicsCommands;std::vector<PhysicsCollision> collisions;
  std::map<std::uint64_t,JointRequest> joints;std::set<std::uint64_t> brokenJoints;
+ std::vector<PhysicsExplosion> explosions;WaterSettings water;std::array<float,3> wind{};
  std::map<std::uint64_t,ClothRequest> clothRequests;std::vector<ClothGrab> clothGrabs;std::map<std::uint64_t,std::map<unsigned,std::shared_ptr<ClothDeformation>>> cloths;
  std::map<std::uint64_t,BodyOptions> bodyOptions;std::vector<PhysicsEvent> physicsEvents;std::vector<PhysicsOverlap> overlaps;std::vector<PhysicsOverlapResult> overlapResults;
  // layerMasks[a] bit b: layers a and b collide (kept symmetric). timeScale 0..4 scales physics time (slow motion).

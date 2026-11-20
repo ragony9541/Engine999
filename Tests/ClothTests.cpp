@@ -26,6 +26,9 @@ int main(){try{
   // Moving the targets carries the pinned row.
   auto targets=positions;for(auto& t:targets)t[0]+=.5f;cloth.SetTargets(targets);Run(cloth,.5f);for(unsigned c=0;c<n;++c)Require(Distance(cloth.Positions()[c],targets[c])<1e-5f,"Pinned particles must follow moved targets.");
   std::cout<<"hanging: lowest "<<lowest<<" m, max strain "<<cloth.MaxStrain()<<"\n";}
+ // Wind across a hanging flag blows it downwind.
+ {Grid(n,1,false,2,positions,triangles);std::vector<float> strength(positions.size(),0.f);for(unsigned c=0;c<n;++c)strength[c]=1;ClothSettings settings;ClothSolver calm,windy;calm.Build(positions,triangles,strength,settings);settings.wind={0,0,6};windy.Build(positions,triangles,strength,settings);Run(calm,2);Run(windy,2);
+  auto meanZ=[](const ClothSolver& c){float z=0;for(auto& p:c.Positions())z+=p[2];return z/float(c.Particles());};Require(meanZ(windy)>meanZ(calm)+.1f,"Wind must blow the cloth downwind.");std::cout<<"wind: mean z "<<meanZ(calm)<<" -> "<<meanZ(windy)<<"\n";}
  // A free cloth dropped on a capsule drapes over it without entering it.
  {Grid(n,1,false,1,positions,triangles);ClothSettings settings;ClothSolver cloth;cloth.Build(positions,triangles,{},settings);const ClothCapsule bar{{-1,.5f,0},{1,.5f,0},.2f};cloth.SetColliders({bar});Run(cloth,1.5f);Require(AllFinite(cloth),"Draped cloth became non-finite.");
   float inside=1e9f,lowest=1e9f;for(auto& p:cloth.Positions()){const float d=std::sqrt((p[1]-.5f)*(p[1]-.5f)+p[2]*p[2]);if(std::abs(p[0])<1)inside=std::min(inside,d);lowest=std::min(lowest,p[1]);}

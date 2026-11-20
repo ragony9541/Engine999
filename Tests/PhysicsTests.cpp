@@ -80,7 +80,15 @@ static void Features(PhysicsWorld::Backend backend){
   Require(std::count_if(events.begin(),events.end(),[](auto& e){return e.kind==PhysicsEvent::Kind::JointBreak&&e.first==3;})==1&&weak.brokenJoints.count(3),"A fixed joint weaker than the weight must break once.");Require(weak.objects[1].position[1]<1,"A body must fall after its joint breaks.");}
  {auto springy=make();JointRequest spring;spring.type=5;spring.first=2;spring.anchor={0,4,0};spring.low=0;spring.high=0;spring.stiffness=100;spring.damping=20;springy.joints[4]=spring;PhysicsWorld world;world.SetBackend(backend);run(world,springy,480);
   const float sag=4-springy.objects[1].position[1];Require(sag>.04f&&sag<.25f,"A spring must settle about m g / k below its anchor (0.1 m).");}
- std::cout<<"Triggers / contact details and end / layers / locks / damping / time scale / overlap / convex / cloth / joints passed.\n";
+ // Environment (P7) and moving platforms (P3).
+ {auto blast=make();PhysicsWorld world;world.SetBackend(backend);run(world,blast,240);const auto rest=blast.objects[1].position;blast.explosions.push_back({{.6f,0,0},3,10,.5f});run(world,blast,30);const auto& p=blast.objects[1].position;
+  Require(p[1]>rest[1]+.3f&&p[0]<rest[0]-.1f,"An explosion must throw a nearby body away and up.");blast.explosions.push_back({{50,0,0},3,10,.5f});const auto before=blast.objects[1].position;run(world,blast,1);Require(std::abs(blast.objects[1].position[0]-before[0])<.2f,"A distant explosion must not push the body.");}
+ {auto pool=make();pool.water={true,2,1000,2};PhysicsWorld world;world.SetBackend(backend);run(world,pool,600);Require(pool.objects[1].position[1]>2.1f&&pool.objects[1].position[1]<3,"A light body must float at the water surface.");
+  auto stone=make();stone.objects[1].mass=2000;stone.water={true,2,1000,2};PhysicsWorld stoneWorld;stoneWorld.SetBackend(backend);run(stoneWorld,stone,600);Require(stone.objects[1].position[1]<.7f,"A body denser than water must sink.");}
+ {auto ride=make();AuthoringObject platform;platform.id=3;platform.position={0,.25f,0};platform.scale={4,.5f,4};platform.body=BodyType::Kinematic;ride.objects.push_back(platform);ride.objects[1].position={0,1.5f,0};ColliderSettings capsule;capsule.capsule=true;ride.colliders[2]=capsule;
+  PhysicsWorld world;world.SetBackend(backend);run(world,ride,120);const float start=ride.objects[1].position[0];for(int i=0;i<120;++i){ride.objects[2].position[0]+=1.f/120;ride.Changed();ride.physicsCommands.push_back({PhysicsCommand::Kind::Move,2,{0,0,0}});world.Step(ride,1.0/120);}
+  Require(ride.objects[1].position[0]-start>.6f,"A character standing on a moving platform must ride along.");}
+ std::cout<<"Triggers / contact details and end / layers / locks / damping / time scale / overlap / convex / cloth / joints / explosion / water / platforms passed.\n";
 }
 static void RubyFeatures(PhysicsWorld::Backend backend){
  auto root=std::filesystem::temp_directory_path()/(L"EnginePhysXFeatures-"+std::to_wstring(GetCurrentProcessId()));std::filesystem::create_directories(root/"Scripts");ProjectDocument document;document.session=Scene();document.session.playing=false;
