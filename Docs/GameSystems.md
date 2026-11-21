@@ -624,10 +624,11 @@ end
 - 마우스로 잡기: `cloth.grab_mouse(id, radius: 0.05)`가 게임 커서 아래 광선에서 가장 가까운 입자를 잡고, `cloth.drag_mouse(id)`가 같은 깊이에서 커서를 따라 끈다. `cloth.release(id)`로 놓는다. 임의 광선은 `cloth.grab_ray(id, origin, direction, radius:)` / `cloth.drag_ray(id, origin, direction)`.
 
 ```ruby
-# 스타킹: 다리에 붙어 있다가 마우스로 잡아 늘리면 원뿔처럼 늘어나고, 놓으면 다리로 돌아간다.
+# 스타킹(VrmToGlb --stocking으로 만든 14번 파트): 다리에 붙어 있다가 마우스로 잡아 늘리면 원뿔처럼 늘어나고, 놓으면 다리로 돌아간다.
 def start
   @girl = find('Girl')
-  cloth.attach(@girl.id, part: 3, pin: 0, strength: 0.4, max_stretch: 3, bones: { 'LeftUpperLeg' => 0.055, 'LeftLowerLeg' => 0.045 })
+  cloth.attach(@girl.id, part: 14, pin: 0.12, strength: 0.6, max_stretch: 3, ground: false,
+               bones: { 'J_Bip_L_UpperLeg' => 0.03, 'J_Bip_L_LowerLeg' => 0.025 })   # 윗단 12%는 다리에 고정
 end
 
 def update(dt)
