@@ -152,6 +152,16 @@ skeletal.material(entity.id, 'N00_000_00_Face_00_SKIN (Instance)', type: :toon, 
 - `outline` 0..0.02 m(기본 0 = 없음): 뒷면을 노멀 방향으로 밀어 그리는 외곽선 두께. 거리에 따라 0.5~2배로 조절해 화면에서 비슷한 굵기를 유지한다.
 - `face: true`: 그 재질은 항상 밝은 면으로 칠하고 드리운 그림자를 받지 않는다(머리카락 그림자·명암 경계가 얼굴을 가로지르지 않게). 재질 이름은 모델의 재질 이름 그대로다(VRoid는 `..._Face_00_SKIN (Instance)` 등).
 - **Raster 전용이다.** RT는 툰 재질을 일반 PBR로 그린다. 외곽선은 모션 벡터에 들어가지 않는다. 얼굴 SDF 그림자 텍스처·머리카락 엔젤링 전용 하이라이트는 없다.
+
+## 비치는 원단 (스타킹)
+
+```ruby
+skeletal.material(entity.id, 'Stocking', type: :sheer, denier: 20, skin: [0.85, 0.62, 0.52])
+```
+
+- `denier` 5..200(기본 20): 원단 두께. 정면에서 불투명도 = 1 - e^(-denier/40)(20D ≈ 0.39, 40D ≈ 0.63, 80D ≈ 0.86).
+- `skin` [r, g, b] 0..1: 원단 아래 비쳐 보일 피부색. 정면(시선과 수직)일수록 피부색이 비치고, 비스듬한 가장자리일수록 실이 겹쳐 원단색이 진해진다.
+- 실제 투명 처리가 아니라 색을 섞는 근사라서 불투명 패스로 그려지고 그림자·깊이도 불투명 물체와 같다. 원단 아래 실제 피부 메시가 아니라 `skin` 색이 보인다. **Raster 전용**(RT는 일반 PBR).
 고급스럽고 자연스러운 최종 화면은 사실적 모델, skin weights, 모션 캡처/손질된 클립, 표정 shape key, 눈/머리카락 mesh·texture와 조명으로 완성한다. 이 엔진 기능과 검증용 마네킹만으로 특정 상용 게임과 같은 품질을 보장하지 않는다.
 
 검증에는 E999 v1/v2 호환, GPU morph 픽셀 변화, material profiles, IK 목표 도달, root-motion loop/multi-loop, 실제 동적 capsule과 secondary physics/발 IK의 Ruby 통합 실행, GPU ragdoll 낙하/해제, animation events/blink/tree/state machine, Qt 실험실 조작·Run/Stop을 포함한다.

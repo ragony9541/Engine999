@@ -1313,11 +1313,12 @@ namespace e999
             XMStoreFloat4x4(&constants.shadowTransform, objectWorld * lightViewProjection);
             XMStoreFloat4x4(&constants.world, objectWorld);
             // Pixel shaders always have a valid profile record, including ordinary static draws.
-            constants.characterSettings={float(material.characterType),material.characterType==4?material.scatter:m_SubsurfaceEnabled?material.scatter:0.f,material.wetness,material.anisotropy};
+            constants.characterSettings={float(material.characterType),material.characterType>=4?material.scatter:m_SubsurfaceEnabled?material.scatter:0.f,material.wetness,material.anisotropy};
             constants.mapSettings={std::clamp(material.occlusionStrength,0.f,1.f),std::isfinite(material.heightScale)?std::clamp(material.heightScale,0.f,.2f):0.f,0,0};
             constants.characterPadding[0].x=m_ClothViews[objectIndex].SizeInBytes?1.f:0.f; // cloth: vertex slot 2 holds the simulated vertices
             constants.characterPadding[0].y=material.characterType==4?std::clamp(material.outline,0.f,.02f):0.f; // toon outline width (m)
             constants.characterPadding[0].z=material.characterType==4&&material.toonFace?1.f:0.f;
+            constants.characterPadding[1]={material.sheerSkin.x,material.sheerSkin.y,material.sheerSkin.z,0}; // sheer fabric: skin colour under it
             constants.baseColor = material.baseColor;
             constants.wind = {static_cast<float>(m_WindTime),
                 static_cast<float>(m_MotionHistoryValid ? m_PreviousWindTime : m_WindTime),

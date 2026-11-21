@@ -1023,6 +1023,9 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     if(characterType==1)metallic=0;
     float3 l = sunLight.xyz;
     float ndv = saturate(dot(n, v));
+    // Sheer fabric (kind 5, stockings): the skin underneath (characterPadding[1].rgb) shows through where the fabric faces
+    // the eye; at grazing angles the yarn overlaps and the fabric colour takes over (opacity at facing = characterSettings.y).
+    if(characterType==5){float opacity=lerp(characterSettings.y,1,pow(1-ndv,2.5));color.rgb=lerp(characterPadding[1].rgb,color.rgb,opacity);}
     float dielectric=characterType==2?.025:characterType==1?.028:.04;float3 f0 = lerp(float3(dielectric,dielectric,dielectric), color.rgb, metallic);
     float3 geometricNormal = normalize(input.normal) * (frontFace ? 1 : -1);
     float3 direct = 0;

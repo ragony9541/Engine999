@@ -27,6 +27,8 @@ namespace e999
         std::string name;unsigned characterType=0;float scatter=.5f,wetness=.4f,anisotropy=.8f;
         // Toon (characterType 4): scatter = shade (ambient lift), wetness = ramp softness, anisotropy = rim; outline width in metres (Raster).
         float outline=0;bool toonFace=false; // toonFace: no cast shadows on the toon ramp (anime faces)
+        // Sheer fabric (characterType 5): scatter = opacity where the fabric faces the eye, sheerSkin = colour showing through.
+        DirectX::XMFLOAT3 sheerSkin{.85f,.62f,.52f};
         DirectX::XMFLOAT4 baseColor{ 1, 1, 1, 1 };
         std::shared_ptr<const Texture> albedoTexture;
         DirectX::XMFLOAT2 uvScale{ 1, 1 };

@@ -275,7 +275,7 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
         XMStoreFloat4x4(&gpu.normal,XMMatrixTranspose(XMMatrixInverse(nullptr,XMLoadFloat4x4(&matrix))));
         gpu.previousWorld=gpu.world=matrix;gpu.color=material.baseColor; gpu.properties={material.roughness,material.metallic,material.indexOfRefraction,material.transmission};
         gpu.emissionGlass={material.emissiveColor.x,material.emissiveColor.y,material.emissiveColor.z,material.glass?1.f:0.f};
-        gpu.uvMesh={material.uvScale.x,material.uvScale.y,float(found->second),float((material.albedoTexture?1:0)|(material.normalTexture?2:0)|(material.roughnessTexture?4:0)|(material.metallicTexture?8:0)|(material.characterType<<4)|(m_Acceleration.NativeCurveMesh(UINT(found->second))?512:0)|(material.emissiveTexture?4096:0)|(material.occlusionTexture?8192:0)|(object.particles?16384:0))};
+        gpu.uvMesh={material.uvScale.x,material.uvScale.y,float(found->second),float((material.albedoTexture?1:0)|(material.normalTexture?2:0)|(material.roughnessTexture?4:0)|(material.metallicTexture?8:0)|((material.characterType<=3?material.characterType:0u)<<4)|(m_Acceleration.NativeCurveMesh(UINT(found->second))?512:0)|(material.emissiveTexture?4096:0)|(material.occlusionTexture?8192:0)|(object.particles?16384:0))};
         gpu.optical={std::max(material.thickness,.0001f),material.scatter,material.wetness,material.anisotropy};
         {// Non-terrain objects keep their lobes in layerTiling (terrain sets it below): clear coat,
          // coat roughness, sheen roughness, sheen colour (R8G8B8 unorm in float bits). A separate
@@ -307,7 +307,7 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
             UINT albedo[4],normals[4],roughness=0,info=std::min(material.terrainLayers,4u)|(material.terrainSplat?256u:0u),aspect;std::memcpy(&aspect,&material.terrainAspect,4);
             for(UINT layer=0;layer<4;++layer){albedo[layer]=layer<material.terrainLayers?tableSlot(material.terrainAlbedo[layer]):RT_NO_TEXTURE;normals[layer]=layer<material.terrainLayers?tableSlot(material.terrainNormal[layer]):RT_NO_TEXTURE;if(normals[layer]!=RT_NO_TEXTURE)info|=16u<<layer;roughness|=UINT(std::lround(std::clamp(material.terrainRoughness[layer],0.f,1.f)*255))<<(8*layer);}
             gpu.textures={tableSlot(material.terrainSplat),albedo[0],albedo[1],albedo[2]};gpu.textures2={albedo[3],aspect,roughness,info};gpu.terrainNormals={normals[0],normals[1],normals[2],normals[3]};
-            gpu.layerTiling={material.terrainRepeats[0],material.terrainRepeats[1],material.terrainRepeats[2],material.terrainRepeats[3]};gpu.uvMesh.w=float(32768|(material.characterType<<4));
+            gpu.layerTiling={material.terrainRepeats[0],material.terrainRepeats[1],material.terrainRepeats[2],material.terrainRepeats[3]};gpu.uvMesh.w=float(32768|((material.characterType<=3?material.characterType:0u)<<4));
         }
         for(UINT map=0;map<4;++map)if(maps[map]&&maps[map]->Ntc()){
             const auto& groups=maps[map]->Ntc()->ChannelGroups();if(groups.size()!=1||groups[0].channels<(map<2?3u:1u))throw std::runtime_error("NTC material companion channel group does not match its texture role.");
@@ -473,7 +473,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     for(size_t i=begin;i<end;++i){
         const auto& source=scene.GetObjects()[i];const auto matrix=source.transform.GetMatrix();auto& object=objects[i];
         const auto& material=source.material;const XMFLOAT4 optical{std::max(material.thickness,.0001f),material.scatter,material.wetness,material.anisotropy};
-        const float flags=float((UINT(object.uvMesh.w)&(15|4096|8192|16384|32768|65536))|ntcFlags|(material.characterType<<4)|(m_Acceleration.NativeCurveMesh(UINT(object.uvMesh.z))?512:0));
+        const float flags=float((UINT(object.uvMesh.w)&(15|4096|8192|16384|32768|65536))|ntcFlags|((material.characterType<=3?material.characterType:0u)<<4)|(m_Acceleration.NativeCurveMesh(UINT(object.uvMesh.z))?512:0));
         const XMFLOAT4 properties{material.roughness,material.metallic,material.indexOfRefraction,material.transmission};
         const bool materialChanged=std::memcmp(&object.optical,&optical,sizeof(XMFLOAT4))||object.uvMesh.w!=flags||std::memcmp(&object.color,&material.baseColor,sizeof(XMFLOAT4))||std::memcmp(&object.properties,&properties,sizeof(XMFLOAT4));
         const bool moved=std::memcmp(&matrix,&m_PreviousTransforms[i],sizeof(matrix))!=0;
