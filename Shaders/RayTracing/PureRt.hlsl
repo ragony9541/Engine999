@@ -574,7 +574,7 @@ uint flags=(uint)o.uvMesh.w;
         [branch]if(skyOptions.w>0&&(flags&16384)==0)ApplyDecals(p,geometricNormal,footprint,color,roughness,metallic,n);
         const float3 hitEmission=EmissionAt(o,uv,footprint);const float occlusion=OcclusionAt(o,uv,footprint);SetLobes(o);
         uint character=CharacterType(o);float3 characterTangent=CharacterTangent(n,p0,p1,p2,uv0,uv1,uv2);
-        if(character==2){roughness=lerp(roughness,.06,saturate(o.optical.z));metallic=0;}if(character==1)metallic=0;
+        if(character==2){roughness=lerp(roughness,.06,saturate(o.optical.z));metallic=0;}if(character==1)metallic=0;/* sheer fabric: skin shows through where it faces the eye, then shaded as a plain surface */if(character==5){float opacity=lerp(saturate(o.optical.y),1,pow(1-saturate(abs(dot(n,ray.Direction))),2.5));color=lerp(float3(o.optical.z,o.optical.w,o.optical.w*.84),color,opacity);character=0;}
         if(bounce==0)firstNormal=n;
         if(bounce==0){materialNormal=float4(n,roughness);diffuseGuide=color*(1-metallic);specularGuide=SpecularReflectance(lerp(.04.xxx,color,metallic),roughness*roughness,dot(n,-ray.Direction));}
         if(bounce==0&&nrdOptions.x>.5)NRD_MaterialFactors(n,-ray.Direction,color*(1-metallic),lerp(.04.xxx,color,metallic),roughness,diffuseGuide,specularGuide);
@@ -584,7 +584,7 @@ uint flags=(uint)o.uvMesh.w;
         attributes.specularF0=lerp(.04.xxx,color,metallic);attributes.diffuseReflectance=color*(1-metallic);
         attributes.shadingNormal=n;attributes.viewVector=-ray.Direction;
         // Unsupported lobes and out-of-bounds points keep reference tracing.
-        attributes.isDeltaLobe=o.emissionGlass.w>.5||character!=0||any(o.emissionGlass.rgb>0)||any(attributes.encodedPosition<0)||any(attributes.encodedPosition>1);
+        attributes.isDeltaLobe=o.emissionGlass.w>.5||(character!=0&&character!=5)||any(o.emissionGlass.rgb>0)||any(attributes.encodedPosition<0)||any(attributes.encodedPosition>1);
         if(NrcUpdateOnHit(neural,neuralState,attributes,q.CommittedRayT(),bounce,throughput,radiance)==NrcProgressState::TerminateImmediately)break;
 #endif
         if(bounce==0&&giOptions.x>.5&&character==0&&o.emissionGlass.w<.5&&roughness>=.35&&metallic<.5){

@@ -162,7 +162,7 @@ skeletal.material(entity.id, 'Stocking', type: :sheer, denier: 20, skin: [0.85, 
 
 - `denier` 5..200(기본 20): 원단 두께. 정면에서 불투명도 = 1 - e^(-denier/40)(20D ≈ 0.39, 40D ≈ 0.63, 80D ≈ 0.86).
 - `skin` [r, g, b] 0..1: 원단 아래 비쳐 보일 피부색. 정면(시선과 수직)일수록 피부색이 비치고, 비스듬한 가장자리일수록 실이 겹쳐 원단색이 진해진다.
-- 실제 투명 처리가 아니라 색을 섞는 근사라서 불투명 패스로 그려지고 그림자·깊이도 불투명 물체와 같다. 원단 아래 실제 피부 메시가 아니라 `skin` 색이 보인다. **Raster 전용**(RT는 일반 PBR).
+- 실제 투명 처리가 아니라 색을 섞는 근사라서 불투명 패스로 그려지고 그림자·깊이도 불투명 물체와 같다. 원단 아래 실제 피부 메시가 아니라 `skin` 색이 보인다. Raster와 RT 모두 지원한다(RT는 섞은 색을 일반 표면으로 경로 추적하며, 피부색의 파랑 성분은 초록의 0.84배로 근사한다).
 고급스럽고 자연스러운 최종 화면은 사실적 모델, skin weights, 모션 캡처/손질된 클립, 표정 shape key, 눈/머리카락 mesh·texture와 조명으로 완성한다. 이 엔진 기능과 검증용 마네킹만으로 특정 상용 게임과 같은 품질을 보장하지 않는다.
 
 검증에는 E999 v1/v2 호환, GPU morph 픽셀 변화, material profiles, IK 목표 도달, root-motion loop/multi-loop, 실제 동적 capsule과 secondary physics/발 IK의 Ruby 통합 실행, GPU ragdoll 낙하/해제, animation events/blink/tree/state machine, Qt 실험실 조작·Run/Stop을 포함한다.
