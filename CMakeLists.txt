@@ -123,6 +123,7 @@ add_library(EngineRuntime STATIC
     Engine/physics/PhysicsWorld.cpp
     Engine/physics/Cloth.cpp
     Engine/physics/ClothGpu.cpp
+    Engine/physics/Fracture.cpp
     Engine/authoring/ProjectDocument.h
     Engine/authoring/ProjectDocument.cpp
     Engine/scripting/RubyRunner.h

@@ -1,4 +1,6 @@
 #include "Engine/physics/PhysicsWorld.h"
+#include "Engine/physics/Fracture.h"
+#include "Engine/renderer/resources/CubeMesh.h"
 #include "Engine/authoring/ProjectDocument.h"
 #include "Engine/authoring/RuntimeScene.h"
 #include "Engine/scripting/RubyRunner.h"
@@ -116,6 +118,18 @@ static void Features(PhysicsWorld::Backend backend){
     {ClothRequest rip=tie;rip.tear=1.2f;rope.clothRequests[2]=rip;rope.objects[2].position={0,2,0};run(ropeWorld,rope,10);rope.objects[2].position={-3,2,0};run(ropeWorld,rope,120);const auto torn=rope.cloths[2][0];size_t degenerate=0;for(size_t k=0;k+2<torn->indices.size();k+=3)degenerate+=torn->indices[k]==torn->indices[k+1]&&torn->indices[k]==torn->indices[k+2];
      std::cout<<"rope tear: "<<degenerate<<" triangles hidden, topology "<<torn->topology<<"\n";Require(torn->topology>0&&torn->indices.size()==m.indices.size()&&degenerate>0,"An over-stretched tearable rope must publish its torn triangles.");rope.clothRequests[2]=strand;run(ropeWorld,rope,240);line=rope.cloths[2][0];}
     std::cout<<"strand: root moved "<<root<<" m, tip at "<<tip<<" m\n";Require(root<1e-3f&&tip<1,"pin_uv must hold the strand root while the rest hangs down.");std::error_code ignored;rope.clothRequests.clear();run(ropeWorld,rope,1);std::filesystem::remove_all(folder,ignored);}
+   // Runtime fracture: a closed 1 m cube splits into capped pieces whose volumes add up to the cube; FractureObject replaces the
+   // node with a group of dynamic convex pieces (cached beside the model) that fall onto the floor.
+   {ModelAsset cube;AssetMesh box;box.name="Box";for(const auto& v:CubeMesh::Vertices){AssetVertex a;a.position={v.position[0],v.position[1],v.position[2]};a.normal={v.normal[0],v.normal[1],v.normal[2]};a.uv={v.uv[0],v.uv[1]};box.vertices.push_back(a);}for(auto i:CubeMesh::Indices)box.indices.push_back(i);
+    cube.meshes.push_back(box);cube.materials.push_back(AssetMaterial{});AssetObject part;cube.objects.push_back(part);const auto pieces=FractureModel(cube,8,7);
+    auto volume=[](const ModelAsset& m){double v=0;for(const auto& mesh:m.meshes)for(size_t i=0;i+2<mesh.indices.size();i+=3){const auto& a=mesh.vertices[mesh.indices[i]].position;const auto& b=mesh.vertices[mesh.indices[i+1]].position;const auto& c=mesh.vertices[mesh.indices[i+2]].position;v+=(a[0]*(b[1]*c[2]-b[2]*c[1])+a[1]*(b[2]*c[0]-b[0]*c[2])+a[2]*(b[0]*c[1]-b[1]*c[0]))/6;}return v;};
+    const double whole=volume(cube);double sum=0;for(const auto& p:pieces)sum+=volume(p);std::cout<<"fracture: "<<pieces.size()<<" pieces, volume "<<sum<<" of "<<whole<<'\n';
+    Require(pieces.size()>=4&&std::abs(sum-whole)<std::abs(whole)*.03,"Fracture pieces must be closed and fill the model.");
+    const auto folder=std::filesystem::temp_directory_path()/("e999_fracture_"+std::to_string(GetCurrentProcessId()));std::filesystem::create_directories(folder/"Assets");E999File::Save(folder/"Assets/Box.E999",cube);
+    auto broken=make();broken.assetRoot=folder;broken.objects[1].primitive=2;broken.objects[1].model="Assets/Box.E999";broken.objects[1].position={0,2,0};PhysicsWorld fractureWorld;fractureWorld.SetBackend(backend);run(fractureWorld,broken,10);
+    const auto group=FractureObject(broken,2,8,7);size_t count=0;float highest=-1e9f;for(auto& o:broken.objects)if(o.parent==group){++count;Require(o.body==BodyType::Dynamic&&broken.bodyOptions[o.id].shape==1,"Fracture pieces must be dynamic convex bodies.");}
+    Require(count==pieces.size()&&std::none_of(broken.objects.begin(),broken.objects.end(),[](auto& o){return o.id==2;})&&std::filesystem::is_regular_file(folder/"Assets/Box__fracture_8_7_0.E999"),"FractureObject must replace the node with cached pieces.");
+    run(fractureWorld,broken,240);for(auto& o:broken.objects)if(o.parent==group)highest=std::max(highest,o.position[1]);std::cout<<"fracture: highest piece after falling "<<highest<<" m\n";Require(highest<1.2f,"Fracture pieces must fall.");std::error_code ignored;std::filesystem::remove_all(folder,ignored);}
    // Jiggle: only vertices skinned to the chosen leaf bone lag behind a sudden move and settle back; the rest stay on the skin.
    {int leaf=-1;double best=0;for(size_t b=1;b<asset->bones.size();++b){bool parent=false;for(auto& o:asset->bones)parent=parent||o.parent==int(b);if(parent)continue;double total=0;for(auto& v:mesh.vertices)for(int k=0;k<4;++k)if(v.joints[k]==b)total+=v.weights[k];if(total>best){best=total;leaf=int(b);}}
     Require(leaf>0,"Mannequin has no weighted leaf bone.");ClothRequest jiggle;jiggle.pin=0;jiggle.strength=0;jiggle.ground=false;jiggle.surfaceDepth=0;jiggle.softBones={asset->bones.at(size_t(leaf)).name};jiggle.softStiffness=.15f;jiggle.damping=.01f;

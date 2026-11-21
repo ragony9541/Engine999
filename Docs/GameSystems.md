@@ -565,6 +565,7 @@ end
 - 조각은 원본의 회전(원본이 최상위 물체일 때)과 속도(선속도 + 회전으로 생기는 속도)를 이어받는다. 폭발과 함께 쓰려면 `on_break`에서 `physics.explode`를 부른다.
 - 직접 생성할 때도 `scene.spawn(프리팹, position:, from: id)`로 같은 상속을 쓸 수 있다.
 
+**실행 중 조각내기**: 미리 조각낸 prefab 없이 `physics.breakable(id, pieces: 12, impulse: 30)`이면 부서질 때 그 모델을 Voronoi 칸 12개로 잘라 조각마다 dynamic convex body로 만든다. 바깥면은 원래 texture를 그대로 쓰고, 잘린 면은 모델의 convex hull 안쪽만 막는다(`Inside` 재질, 1 m마다 한 번 반복하는 평면 UV). 오목한 모델은 오목한 곳도 막혀 보인다. 조각은 모델 옆에 `<이름>__fracture_<개수>_<seed>_<번호>.E999`로 저장해 두고 다음부터 다시 쓴다. 스크립트에서 바로 `scene.fracture(id, 8, seed: 3)`도 된다(조각 group이 StudioSpawn으로 돌아오고 원래 물체는 사라진다). `on_break(id, pieces)`는 prefab 방식과 같다.
 ### 관절 (joint)
 
 두 몸체(또는 몸체와 월드)를 잇는다. 만들 때의 앵커점(월드 좌표, 기본은 첫 몸체 위치)과 축을 기준으로 하며, 핸들(정수)을 돌려준다.

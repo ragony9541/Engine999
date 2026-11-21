@@ -396,10 +396,11 @@ class StudioPhysics
   # their own bodies, e.g. from Blender's Cell Fracture) at its position; on_break(id, pieces) follows (pieces is the spawn
   # handle). The pieces start at rest and axis-aligned with the prefab.
   attr_reader :breakables
-  def breakable(id,prefab:,impulse:20)
-    @entities.fetch(id);raise 'Breakable prefab must be an Assets/... .e999prefab path' unless prefab.is_a?(String)&&prefab.end_with?('.e999prefab')
+  def breakable(id,prefab:nil,impulse:20,pieces:nil,seed:0)
+    @entities.fetch(id);raise 'Breakable needs prefab: (an Assets/... .e999prefab path) or pieces: 2..64 (runtime fracture)' unless (prefab.is_a?(String)&&prefab.end_with?('.e999prefab'))||(prefab.nil?&&pieces.is_a?(Integer)&&pieces.between?(2,64))
+    raise 'Fracture seed must be an Integer 0..2^31' unless seed.is_a?(Integer)&&seed.between?(0,2**31)
     raise 'Break impulse must be 0..1e7' unless impulse.is_a?(Numeric)&&impulse.finite?&&impulse.between?(0,1e7)
-    (@breakables||={})[id]={prefab:prefab,impulse:impulse};self
+    (@breakables||={})[id]={prefab:prefab,impulse:impulse,pieces:pieces,seed:seed};self
   end
   def unbreakable(id);@breakables&.delete(id);self;end
   # Joints between body a and body b (b = nil: the world). anchor (world point, default a's position) and axis are taken
@@ -596,6 +597,8 @@ class StudioScene
   def spawn(prefab,position: [0,0,0],from: nil);raise 'Spawn requires finite XYZ' unless position.size==3&&position.all? { |v| v.is_a?(Numeric)&&v.finite?&&v.abs<=1_000_000 };raise 'Spawn from: needs an object id' unless from.nil?||(from.is_a?(Integer)&&from>0);@next+=1;handle=StudioSpawn.new;@pending[@next]=handle;@commands<<['SPAWN',@next,prefab,*position,*(from ? [from] : [])];handle;end
   def resolve(token,id);handle=@pending.delete(token);handle.id=id if handle;end
   def destroy(id);id=id.id if id.is_a?(StudioSpawn);raise 'Spawn is not ready' unless id;@commands<<['DESTROY',id];end
+  # Runtime fracture: splits model node id into pieces (2..64) dynamic convex bodies under a new group (a StudioSpawn; the node is removed).
+  def fracture(id,pieces=8,seed:0);raise 'Fracture pieces must be 2..64' unless pieces.is_a?(Integer)&&pieces.between?(2,64);raise 'Fracture seed must be an Integer 0..2^31' unless seed.is_a?(Integer)&&seed.between?(0,2**31);@next+=1;handle=StudioSpawn.new;@pending[@next]=handle;@commands<<['FRACTURE',@next,id,pieces,seed];handle;end
 end
 class StudioDebug
   attr_reader :values
@@ -870,7 +873,7 @@ while (line=STDIN.gets)
         [a,b].each do |id|
           rule=physics.breakables[id];next unless rule&&contact.impulse>=rule[:impulse]&&entities[id]
           physics.breakables.delete(id);where=(entities[id].world_position||entities[id].position).dup
-          pieces=scene.spawn(rule[:prefab],position:where,from:id);behaviours[id]&.on_break(pieces);config&.on_break(id,pieces);scene.destroy(id)
+          if rule[:pieces];pieces=scene.fracture(id,rule[:pieces],seed:rule[:seed]);else;pieces=scene.spawn(rule[:prefab],position:where,from:id);end;behaviours[id]&.on_break(pieces);config&.on_break(id,pieces);scene.destroy(id) unless rule[:pieces]
         end
       end
     when 'CONTACT_END'
