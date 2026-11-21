@@ -830,6 +830,9 @@ endif()
 add_custom_target(PhysicsDemo ALL
  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Assets/PhysicsDemo" "$<TARGET_FILE_DIR:Editor>/Assets/PhysicsDemo" VERBATIM)
 add_dependencies(Editor PhysicsDemo)
+add_custom_target(PhysicsShowcase ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Assets/PhysicsShowcase" "$<TARGET_FILE_DIR:Editor>/Assets/PhysicsShowcase" VERBATIM)
+add_dependencies(Editor PhysicsShowcase)
 if(BUILD_TESTING AND E999_EDITOR_QT)
  add_executable(ProductionToolsTests Tests/ProductionToolsTests.cpp Editor/qt/tools/ProductionTools.cpp Editor/qt/assets/AssetService.cpp)
  add_executable(ViewportMoveTests Tests/ViewportMoveTests.cpp Editor/qt/scene/ViewportGizmo.cpp)
