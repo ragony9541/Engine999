@@ -10,7 +10,9 @@
 # ShadowTransmittance, fire light): main variants +11%; re-based to current + 5% after timing a cold
 # PSO build (see ProjectStatus).
 # 2026-11-12: light grid (per-cell analytic light lists, 16384 lights) +1.2..1.9% on the path-tracing variants; raised to current + 3%.
-PureRt.cso 899726
+# 2026-11-22: RT toon (noise-free cel shading with one shared shadow-ray call site) +2..5% on the path-tracing variants,
+# raised to current + 3%. The toon outline is its own small pass (PureRtToonOutline, current + 5%).
+PureRt.cso 951758
 PureRtBloom.cso 9937
 PureRtDenoise.cso 6422
 # 2026-10-25: emissive triangle world-vertex cache pass (8288 B + 5%).
@@ -19,9 +21,9 @@ PureRtGiSpatial.cso 91653
 PureRtHistorySurface.cso 45197
 PureRtMotionBlur.cso 13322
 PureRtNrcComposite.cso 9472
-PureRtNrcQuery.cso 905049
-PureRtNrcSer.cso 969507
-PureRtNrcUpdate.cso 577410
+PureRtNrcQuery.cso 956912
+PureRtNrcSer.cso 1023619
+PureRtNrcUpdate.cso 626047
 PureRtNrdComposite.cso 7700
 PureRtNtc.cso 1481007
 PureRtPtFinal.cso 334470
@@ -29,12 +31,12 @@ PureRtPtInitial.cso 133100
 PureRtPtSpatial.cso 1058799
 PureRtPtTemporal.cso 1065028
 PureRtReGir.cso 10488
-PureRtSer.cso 961753
+PureRtSer.cso 1015865
 PureRtSharcClear.cso 6482
-PureRtSharcQuery.cso 902861
+PureRtSharcQuery.cso 954823
 PureRtSharcResolve.cso 8156
-PureRtSharcSer.cso 965897
-PureRtSharcUpdate.cso 563773
+PureRtSharcSer.cso 1020038
+PureRtSharcUpdate.cso 612340
 # 2026-11-13: local exposure (pyramid log-luminance blend in ToneMain) +12% on Tone; current + 5%.
 PureRtTone.cso 13541
 PureRtExposure.cso 10118
@@ -43,11 +45,13 @@ RtHairResolve.cso 4587
 RtHistoryProbe.cso 4154
 RtSkin.cso 9463
 RtParticles.cso 5331
-PureRtLobes.cso 920186
+PureRtLobes.cso 972102
 # 2026-10-18: experimental RTX Neural Shading variant (preview DXC, SM 6.10), current + 5%.
-PureRtNeural.cso 937400
+PureRtNeural.cso 1000909
 # 2026-10-19: post-process firefly removal (8-neighbour clamp in BasePostHdr) grew the small Bloom /
 # MotionBlur / Tone / Exposure shaders by a few KB (PSO cost negligible); re-based to current + 5%.
 # Same day: second-rank bright/dark speck clamp in BasePostHdr; re-based again to current + 5%.
 # Same day: NRD composite clamps undenoised residual specks (3x3 second rank); NrdComposite re-based to current + 5%.
 PureRtLightGrid.cso 9320
+# 2026-11-22: RT toon outline pass (render resolution, before DLSS), current + 5%.
+PureRtToonOutline.cso 7825

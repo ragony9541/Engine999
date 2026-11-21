@@ -44,6 +44,9 @@ namespace { // GPU marker: names the following breadcrumbs in DRED device-remove
 using Microsoft::WRL::ComPtr;
 using namespace DirectX;
 namespace {
+// Toon (characterType 4) needs no index of refraction / transmission: properties.z carries the outline width (m) and
+// properties.w the style bits (1 face, 2 hair) for ToonLighting and the RT outline pass.
+XMFLOAT4 RtProperties(const e999::Material& m){return m.characterType==4?XMFLOAT4{m.roughness,m.metallic,std::max(m.outline,0.f),float((m.toonFace?1:0)|(m.toonHair?2:0))}:XMFLOAT4{m.roughness,m.metallic,m.indexOfRefraction,m.transmission};}
 void Check(HRESULT hr,const char* msg) { if(FAILED(hr)){char code[16];std::snprintf(code,sizeof(code)," (0x%08X)",unsigned(hr));throw std::runtime_error(std::string(msg)+code);} }
 // The driver compiles each large RT variant on the calling thread. Device
 // creation is free-threaded and NVAPI pipeline options are device-global, so
@@ -74,8 +77,8 @@ struct LightGpu { XMFLOAT4 positionRange,colorIntensity,directionInner,options; 
 // strength, fade, texture slots, and the box's world U/V axes for normal mapping. 128 bytes.
 struct DecalGpu { XMFLOAT4 rows[3]; XMFLOAT4 color,material; XMUINT4 textures; XMFLOAT4 axisU,axisV; };
 static_assert(sizeof(DecalGpu)==128);
-struct FrameGpu { XMFLOAT4X4 inverse; XMFLOAT4 eye,parameters; XMFLOAT4 counts;XMFLOAT4X4 current,previous;XMFLOAT4 jitter,previousEye,pathOptions,lightingOptions,diOptions; XMFLOAT4 giOptions,postOptions,fogOptions,cameraForward,nrdOptions,regirOptions,ptOptions,lensOptions,motionOptions,volumeOptions,glassOptions,sharcOptions,skinOptions,exposureOptions,gradeOptions,sunDirection,sunIrradiance,skyOptions,hdrOptions,fluidOptions; };
-static_assert(sizeof(ObjectGpu)==368 && sizeof(LightGpu)==64 && sizeof(FrameGpu)==640);
+struct FrameGpu { XMFLOAT4X4 inverse; XMFLOAT4 eye,parameters; XMFLOAT4 counts;XMFLOAT4X4 current,previous;XMFLOAT4 jitter,previousEye,pathOptions,lightingOptions,diOptions; XMFLOAT4 giOptions,postOptions,fogOptions,cameraForward,nrdOptions,regirOptions,ptOptions,lensOptions,motionOptions,volumeOptions,glassOptions,sharcOptions,skinOptions,exposureOptions,gradeOptions,sunDirection,sunIrradiance,skyOptions,hdrOptions,fluidOptions,toonOptions; };
+static_assert(sizeof(ObjectGpu)==368 && sizeof(LightGpu)==64 && sizeof(FrameGpu)==656);
 }
 D3D12RtRenderer::D3D12RtRenderer(const D3D12Device& device,bool omm,UINT ommLevel):m_Device(device.GetDevice()),m_Dlss(device.Dlss()),m_Omm(omm),m_OmmLevel(ommLevel) {
     if(ommLevel>8)throw std::invalid_argument("OMM subdivision level must be 0..8");
@@ -123,8 +126,8 @@ D3D12RtRenderer::D3D12RtRenderer(const D3D12Device& device,bool omm,UINT ommLeve
     Check(m_Device->CreateRootSignature(0,serialized->GetBufferPointer(),serialized->GetBufferSize(),IID_PPV_ARGS(&m_Root)),"RT root creation failed.");
     m_RootBlob=serialized;
     // The base RT pipelines compile concurrently (the driver compiles each on the calling thread).
-    {const auto states=ComputeStates<11>(m_Device.Get(),m_Root.Get(),{L"PureRt.cso",L"PureRtTone.cso",L"PureRtDenoise.cso",L"PureRtBloom.cso",L"PureRtNrdComposite.cso",L"PureRtReGir.cso",L"PureRtMotionBlur.cso",L"PureRtExposure.cso",L"PureRtGiSpatial.cso",L"PureRtEmissiveCache.cso",L"PureRtLightGrid.cso"},"RT shader missing","RT compute pipeline failed");
-     m_State=states[0];m_ToneState=states[1];m_DenoiseState=states[2];m_BloomState=states[3];m_NrdCompositeState=states[4];m_ReGirState=states[5];m_MotionBlurState=states[6];m_ExposurePso=states[7];m_GiSpatialState=states[8];m_EmissiveCacheState=states[9];m_LightGridState=states[10];}
+    {const auto states=ComputeStates<12>(m_Device.Get(),m_Root.Get(),{L"PureRt.cso",L"PureRtTone.cso",L"PureRtDenoise.cso",L"PureRtBloom.cso",L"PureRtNrdComposite.cso",L"PureRtReGir.cso",L"PureRtMotionBlur.cso",L"PureRtExposure.cso",L"PureRtGiSpatial.cso",L"PureRtEmissiveCache.cso",L"PureRtLightGrid.cso",L"PureRtToonOutline.cso"},"RT shader missing","RT compute pipeline failed");
+     m_State=states[0];m_ToneState=states[1];m_DenoiseState=states[2];m_BloomState=states[3];m_NrdCompositeState=states[4];m_ReGirState=states[5];m_MotionBlurState=states[6];m_ExposurePso=states[7];m_GiSpatialState=states[8];m_EmissiveCacheState=states[9];m_LightGridState=states[10];m_ToonOutlineState=states[11];}
     {D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;desc.Width=UINT64(RT_LIGHT_GRID_CELLS)*RT_LIGHT_GRID_STRIDE*sizeof(UINT);desc.Height=desc.DepthOrArraySize=desc.MipLevels=desc.SampleDesc.Count=1;desc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
      Check(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,nullptr,IID_PPV_ARGS(&m_LightGrid)),"Light grid allocation failed");}
     {D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;desc.Width=16;desc.Height=desc.DepthOrArraySize=desc.MipLevels=desc.SampleDesc.Count=1;desc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -273,9 +276,9 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
         const auto& material=object.material; ObjectGpu gpu{};
         const auto matrix=object.transform.GetMatrix();
         XMStoreFloat4x4(&gpu.normal,XMMatrixTranspose(XMMatrixInverse(nullptr,XMLoadFloat4x4(&matrix))));
-        gpu.previousWorld=gpu.world=matrix;gpu.color=material.baseColor; gpu.properties={material.roughness,material.metallic,material.indexOfRefraction,material.transmission};
+        gpu.previousWorld=gpu.world=matrix;gpu.color=material.baseColor; gpu.properties=RtProperties(material);
         gpu.emissionGlass={material.emissiveColor.x,material.emissiveColor.y,material.emissiveColor.z,material.glass?1.f:0.f};
-        gpu.uvMesh={material.uvScale.x,material.uvScale.y,float(found->second),float((material.albedoTexture?1:0)|(material.normalTexture?2:0)|(material.roughnessTexture?4:0)|(material.metallicTexture?8:0)|((material.characterType<=3||material.characterType==5?material.characterType:0u)<<4)|(m_Acceleration.NativeCurveMesh(UINT(found->second))?512:0)|(material.emissiveTexture?4096:0)|(material.occlusionTexture?8192:0)|(object.particles?16384:0))};
+        gpu.uvMesh={material.uvScale.x,material.uvScale.y,float(found->second),float((material.albedoTexture?1:0)|(material.normalTexture?2:0)|(material.roughnessTexture?4:0)|(material.metallicTexture?8:0)|((material.characterType<=5?material.characterType:0u)<<4)|(m_Acceleration.NativeCurveMesh(UINT(found->second))?512:0)|(material.emissiveTexture?4096:0)|(material.occlusionTexture?8192:0)|(object.particles?16384:0))};
         gpu.optical={std::max(material.thickness,.0001f),material.scatter,material.characterType==5?material.sheerSkin.x:material.wetness,material.characterType==5?material.sheerSkin.y:material.anisotropy}; // sheer fabric: skin red / green under it
         {// Non-terrain objects keep their lobes in layerTiling (terrain sets it below): clear coat,
          // coat roughness, sheen roughness, sheen colour (R8G8B8 unorm in float bits). A separate
@@ -307,7 +310,7 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
             UINT albedo[4],normals[4],roughness=0,info=std::min(material.terrainLayers,4u)|(material.terrainSplat?256u:0u),aspect;std::memcpy(&aspect,&material.terrainAspect,4);
             for(UINT layer=0;layer<4;++layer){albedo[layer]=layer<material.terrainLayers?tableSlot(material.terrainAlbedo[layer]):RT_NO_TEXTURE;normals[layer]=layer<material.terrainLayers?tableSlot(material.terrainNormal[layer]):RT_NO_TEXTURE;if(normals[layer]!=RT_NO_TEXTURE)info|=16u<<layer;roughness|=UINT(std::lround(std::clamp(material.terrainRoughness[layer],0.f,1.f)*255))<<(8*layer);}
             gpu.textures={tableSlot(material.terrainSplat),albedo[0],albedo[1],albedo[2]};gpu.textures2={albedo[3],aspect,roughness,info};gpu.terrainNormals={normals[0],normals[1],normals[2],normals[3]};
-            gpu.layerTiling={material.terrainRepeats[0],material.terrainRepeats[1],material.terrainRepeats[2],material.terrainRepeats[3]};gpu.uvMesh.w=float(32768|((material.characterType<=3||material.characterType==5?material.characterType:0u)<<4));
+            gpu.layerTiling={material.terrainRepeats[0],material.terrainRepeats[1],material.terrainRepeats[2],material.terrainRepeats[3]};gpu.uvMesh.w=float(32768|((material.characterType<=5?material.characterType:0u)<<4));
         }
         for(UINT map=0;map<4;++map)if(maps[map]&&maps[map]->Ntc()){
             const auto& groups=maps[map]->Ntc()->ChannelGroups();if(groups.size()!=1||groups[0].channels<(map<2?3u:1u))throw std::runtime_error("NTC material companion channel group does not match its texture role.");
@@ -462,7 +465,8 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     if(m_FluidPrepass)m_FluidPrepass(list);
     m_LastRecordedSlot=slot;auto mark=[&](UINT index){list->EndQuery(m_Queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,slot*RtTimingMarks+index);};mark(0);
     // Cluster LOD cuts use the render height and the projection's vertical scale.
-    {const float p11=std::sqrt(vp._12*vp._12+vp._22*vp._22+vp._32*vp._32);m_Acceleration.SetView(eye,.5f*float(m_InputHeight?m_InputHeight:m_Height)*p11);}
+    {const float p11=std::sqrt(vp._12*vp._12+vp._22*vp._22+vp._32*vp._32);m_PixelsPerMetre=.5f*float(m_InputHeight?m_InputHeight:m_Height)*p11;m_Acceleration.SetView(eye,m_PixelsPerMetre);}
+    m_ToonOutline=false;for(const auto& candidate:scene.GetObjects())if(candidate.material.characterType==4&&candidate.material.outline>0){m_ToonOutline=true;break;}
     bool objectsChanged=m_Acceleration.Update(list,scene,slot,m_WindTime,m_WindEnabled);if(objectsChanged)m_Samples=0;
     // Incremental object constants: unchanged objects (same matrix, settled previous matrix,
     // same material) are skipped; changed ones are queued for every frame slot's buffer.
@@ -473,8 +477,8 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     for(size_t i=begin;i<end;++i){
         const auto& source=scene.GetObjects()[i];const auto matrix=source.transform.GetMatrix();auto& object=objects[i];
         const auto& material=source.material;const XMFLOAT4 optical{std::max(material.thickness,.0001f),material.scatter,material.characterType==5?material.sheerSkin.x:material.wetness,material.characterType==5?material.sheerSkin.y:material.anisotropy};
-        const float flags=float((UINT(object.uvMesh.w)&(15|4096|8192|16384|32768|65536))|ntcFlags|((material.characterType<=3||material.characterType==5?material.characterType:0u)<<4)|(m_Acceleration.NativeCurveMesh(UINT(object.uvMesh.z))?512:0));
-        const XMFLOAT4 properties{material.roughness,material.metallic,material.indexOfRefraction,material.transmission};
+        const float flags=float((UINT(object.uvMesh.w)&(15|4096|8192|16384|32768|65536))|ntcFlags|((material.characterType<=5?material.characterType:0u)<<4)|(m_Acceleration.NativeCurveMesh(UINT(object.uvMesh.z))?512:0));
+        const XMFLOAT4 properties=RtProperties(material);
         const bool materialChanged=std::memcmp(&object.optical,&optical,sizeof(XMFLOAT4))||object.uvMesh.w!=flags||std::memcmp(&object.color,&material.baseColor,sizeof(XMFLOAT4))||std::memcmp(&object.properties,&properties,sizeof(XMFLOAT4));
         const bool moved=std::memcmp(&matrix,&m_PreviousTransforms[i],sizeof(matrix))!=0;
         const XMFLOAT4X4& previous=m_HasHistory?m_PreviousTransforms[i]:matrix;
@@ -524,7 +528,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     frame.lensOptions={m_FocusDistance,m_Dof?m_LensRadius:0.f,0,0};frame.motionOptions={m_MotionBlur?m_ShutterFraction:0.f,64,0,0};
     frame.fogOptions={m_Fog?m_FogDensity:0.f,m_FogStart,.9f,m_AdvancedVolume?m_VolumeAnisotropy:0.f};frame.glassOptions={m_AdvancedGlass?1.f:0.f,m_AdvancedGlass?m_GlassDispersion:0.f,0,0};frame.volumeOptions={m_AdvancedVolume?float(m_VolumeBounces):0.f,m_VolumeHeightFalloff,m_VolumeNoise,.15f};if(nrd&&m_Samples)frame.nrdOptions.z=float(m_Samples)/float(m_Samples+1);
     frame.postOptions={m_Bloom?m_BloomStrength:0.f,1.f,.5f,m_AutoExposure?1.f:0.f};
-    frame.fluidOptions={m_FluidVolume?1.f:0.f,m_FluidCellSize,m_FluidEmission,.6f};
+    frame.fluidOptions={m_FluidVolume?1.f:0.f,m_FluidCellSize,m_FluidEmission,.6f};frame.toonOptions={m_ToonOutline&&m_Character?1.f:0.f,m_PixelsPerMetre,0,0};
     {const auto now=std::chrono::steady_clock::now();const float dt=m_LastExposureTime.time_since_epoch().count()?std::clamp(std::chrono::duration<float>(now-m_LastExposureTime).count(),0.f,.25f):0.f;m_LastExposureTime=now;
      frame.exposureOptions={m_AutoExposureSpeed,dt,m_ExposureEV,m_ExposureReset?1.f:0.f};if(m_AutoExposure)m_ExposureReset=false;}
     frame.gradeOptions={m_Saturation,m_Contrast,m_Temperature,m_ColorGrading?1.f:0.f};
@@ -612,6 +616,8 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     mark(5);if(filter){barrier.UAV.pResource=nullptr;list->ResourceBarrier(1,&barrier);list->SetPipelineState(m_DenoiseState.Get());list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);}
     if(nrd){m_Nrd->Record(list,slot,{m_Motion.Get(),m_RrGuides[0].Get(),m_NrdTextures[2].Get(),m_NrdTextures[0].Get(),m_NrdTextures[1].Get(),m_NrdTextures[3].Get(),m_NrdTextures[4].Get()},vp,frame.previous,frame.jitter.z>.5f?frame.jitter.x:0.f,frame.jitter.z>.5f?frame.jitter.y:0.f,UINT(frame.parameters.z),reset);list->SetDescriptorHeaps(1,heaps);list->SetComputeRootSignature(m_Root.Get());auto start=m_Heap->GetGPUDescriptorHandleForHeapStart();list->SetComputeRootDescriptorTable(2,start);start.ptr+=RT_SRV_COUNT*UINT64(m_Stride);list->SetComputeRootDescriptorTable(3,start);list->SetComputeRootUnorderedAccessView(26,m_ExposureBuffer->GetGPUVirtualAddress());list->SetComputeRootConstantBufferView(27,m_DecalBuffers[slot]->GetGPUVirtualAddress());list->SetComputeRootConstantBufferView(4,m_Frames[slot]->GetGPUVirtualAddress());list->SetPipelineState(m_NrdCompositeState.Get());list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);}
     const bool hairResolve=m_NativeHair&&m_HairReconstruction;if(hairResolve){barrier.UAV.pResource=nullptr;list->ResourceBarrier(1,&barrier);list->SetPipelineState(m_HairResolveState.Get());list->SetComputeRoot32BitConstant(8,(filter||nrd)?1:0,0);list->Dispatch((m_Width+7)/8,(m_Height+7)/8,1);++m_HairResolveDispatches;}
+    // Toon outline at render resolution, before DLSS, so the upscaler anti-aliases it with the rest of the image.
+    if(m_ToonOutline&&m_Character){barrier.UAV.pResource=nullptr;list->ResourceBarrier(1,&barrier);list->SetPipelineState(m_ToonOutlineState.Get());list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);}
     mark(6);if(m_Dlss&&(m_ActiveQuality||(m_Multiplier>1&&m_Dlss->GenerationSupported()))){for(auto* texture:{m_Radiance.Get(),m_Depth.Get(),m_Motion.Get()})transition(texture,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_GuideRead=true;if(m_ActiveQuality&&(filter||nrd)){transition(m_Filtered.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_FilterRead=true;}if(rr){for(auto& guide:m_RrGuides)transition(guide.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_RrRead=true;}m_Dlss->Evaluate(list,(filter||nrd)?m_Filtered.Get():m_Radiance.Get(),m_Depth.Get(),m_Motion.Get(),m_Upscaled.Get(),vp,frame.previous,eye,frame.jitter.x,frame.jitter.y,reset,m_RrGuides[0].Get(),m_RrGuides[1].Get(),m_RrGuides[2].Get(),m_RrGuides[3].Get());}
     mark(7);const bool bloom=(m_Bloom&&m_BloomStrength>0)||(m_LocalExposure&&m_LocalExposureStrength>0); /* the pyramid also carries local exposure luminance */const bool blur=m_MotionBlur&&m_ShutterFraction>0;
     // Native + FG exposes radiance as an SDK SRV; post-processing reads it as UAV, then restores it.

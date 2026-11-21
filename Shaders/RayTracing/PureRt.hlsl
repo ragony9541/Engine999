@@ -66,6 +66,7 @@ cbuffer Frame : register(b0) {
     float4 skyOptions; // physical sky enabled, LUT width, LUT height, projected decal count
     float4 hdrOptions; // scRGB HDR output, paper white / 80 nits, peak / paper white
     float4 fluidOptions; // NVIDIA Flow volume: enabled, Flow cell size (m), emission scale, smoke albedo
+    float4 toonOptions; // toon outline pass enabled, render pixels per metre at 1 m
 };
 // Projected decals (C-7). rows: world -> unit box; color.a opacity; material: roughness,
 // metallic, normal strength, fade; textures: albedo / normal table slots; axisU/V for normals.
@@ -640,6 +641,15 @@ uint flags=(uint)o.uvMesh.w;
 #endif
             ray.Origin=OffsetRayOrigin(p,dot(ray.Direction,geometricNormal)>0?geometricNormal:-geometricNormal);ray.TMin=.00001;continue;
         }
+        if(character==4){// toon: stylised, noise-free; the path ends on the character
+            float3 lighting=hitEmission+ToonLighting(o,p,n,geometricNormal,characterTangent,-ray.Direction,color,roughness,seed);
+            {float3 added=ClampIndirect(throughput*lighting,bounce);radiance+=added;if(giCandidate)giTail+=added;}
+            if(bounce==0){primaryDiffuse=0;primarySpecularRadiance=0;primaryEmission=lighting;primaryDiffuseFraction=0;}
+#if E999_NRC_SHADER
+            CacheTerminate(neuralState,throughput,NrcDebugPathTerminationReason::BRDFAbsorption);
+#endif
+            break;
+        }
         if(character==3){
             float3 lighting=hitEmission*((!previousDelta&&lightingOptions.x>0)?PowerHeuristic(previousPdf,EmissivePdf(id,(q.CommittedPrimitiveIndex()+q.CommittedGeometryIndex()),previousSurface,p)):1)+CharacterDirect(o,p,n,characterTangent,-ray.Direction,color,roughness,seed,bounce+1<uint(pathOptions.y));
 #if SHARC_UPDATE
@@ -1009,6 +1019,27 @@ float LocalExposure(float2 uv,float3 color){
     local=total>1e-6?local/total:pixelLog;
     const float lift=(local<middle?strength:strength*.5)*(middle-local);
     return exp2(clamp(lift,-2,2));
+}
+// Toon outline (RT, like the Raster inverted hull), at render resolution before DLSS / output: a pixel within properties.z
+// metres of a toon object that lies in front of it (sky, background or a farther part) takes a dark tint of that object's
+// lit colour. Writes the image DLSS or the tone pass reads (filteredImage when filtered / NRD, else radianceImage).
+float LinearRtDepth(float z){return .1*300/max(300-z*(300-.1),.0001);}
+float3 ToonImage(uint2 p){return pathOptions.z>.5?filteredImage[p].rgb:radianceImage[p].rgb;}
+[numthreads(8,8,1)]
+void ToonOutlineMain(uint3 dispatch:SV_DispatchThreadID){
+    const uint2 pixel=dispatch.xy;if(any(pixel>=uint2(parameters.xy))||toonOptions.x<.5)return;const int2 limit=int2(parameters.xy)-1;
+    const uint centerId=uint(normalIdImage[pixel].w+.5);const float centerDepth=centerId?LinearRtDepth(depthImage[pixel]):1e6;
+    float cover=0;int2 source=pixel;
+    [loop]for(uint k=0;k<16;++k){const float angle=k*.3926991;const float2 dir=float2(cos(angle),sin(angle));
+        [loop]for(uint r=1;r<=8;++r){const int2 q=clamp(int2(floor(float2(pixel)+.5+dir*r)),0,limit);const uint id=uint(normalIdImage[q].w+.5);if(id==0||all(q==int2(pixel)))continue;
+            const ObjectData o=objects[id-1];if(CharacterType(o)!=4||o.properties.z<=0)continue;
+            const float depth=LinearRtDepth(depthImage[q]),gap=centerDepth-depth;if(gap<(id==centerId?max(.03,depth*.05):.01))continue;
+            const float reach=min(o.properties.z*toonOptions.y/max(depth,.05),8),c=saturate(reach-length(float2(q-int2(pixel)))+1);if(c>cover){cover=c;source=q;}break;}}
+    [branch]if(cover<=0)return;
+    const float3 lit=ToonImage(source),color=ToonImage(pixel),outline=lerp(color,lit*(lit/max(max(lit.r,max(lit.g,lit.b)),1e-4)*.07+.02)*2,cover);
+    if(pathOptions.z>.5)filteredImage[pixel]=float4(outline,1);else radianceImage[pixel]=float4(outline,1);
+    // DLSS RR: the line is a dark material, not dark lighting it would smooth away as noise.
+    if(pathOptions.w>.5){rrDiffuseAlbedo[pixel]=float4(lerp(rrDiffuseAlbedo[pixel].rgb,.04.xxx,cover),1);rrSpecularAlbedo[pixel]=float4(lerp(rrSpecularAlbedo[pixel].rgb,0,cover),1);}
 }
 [numthreads(8,8,1)]
 void ToneMain(uint3 dispatch:SV_DispatchThreadID){

@@ -36,6 +36,35 @@ float3 CharacterDirect(ObjectData o,float3 p,float3 n,float3 t,float3 v,float3 c
  float3 delta=target-p;if(dot(delta,delta)>1e-8){float lightPdf=EmissivePdf(id,tri,p,target);float3 value=HairEvaluate(o,n,t,v,normalize(delta),color,roughness,pdf);if(lightPdf>0)result+=value*EmissionAtTriangle(emitter,tri,bary.yz)*((continuation?PowerHeuristic(lightPdf,pdf):1)/lightPdf)*ShadowTransmittance(OffsetRayOrigin(p,dot(delta,n)>0?n:-n),target);}}
  }return result;
 }
+// Toon (kind 4, anime) in RT: the Raster cel look without path-traced noise. optical.y shade, .z ramp softness, .w rim;
+// properties.w style bits (1 face: always lit, no cast shadows; 2 hair: angel ring). Exact sun direction and one shadow ray
+// per light give hard, stable cel shadows. Shadow rays start 4 cm toward the light, so nearby strands (bangs over the eyes)
+// and neighbouring low-poly facets cast nothing, as in anime; arms and other parts farther away still do.
+// Ambient is the flat sky light of the Raster toon. The path ends on the character (no bounce lighting off it).
+float ToonRamp(float3 n,float3 l,float soft,bool face){return face?1:smoothstep(-soft,soft,dot(n,l));}
+float3 ToonLobe(float3 color,float roughness,float3 n,float3 v,float3 l){float edge=.992-.06*roughness;return color/3.14159265+smoothstep(edge-.004,edge+.004,dot(n,normalize(l+v)))*(1-roughness)*.8;}
+float3 ToonRing(float3 color,float3 strand,float3 n,float3 v,float3 l){float3 t=normalize(strand+n*.25),h=normalize(l+v);float th=dot(t,h);return smoothstep(.93,.97,sqrt(saturate(1-th*th)))*lerp(color,1,.65)*.35*saturate(dot(n,l)*4);}
+float3 ToonLighting(ObjectData o,float3 p,float3 n,float3 g,float3 strand,float3 v,float3 color,float roughness,inout uint seed){
+ const float soft=max(o.optical.z,.001),shade=o.optical.y,rim=o.optical.w;const uint style=uint(o.properties.w+.5);const bool face=(style&1)!=0,hair=(style&2)!=0;
+ float3 direct=0,key=float3(0,1,0),keyLight=0;
+ const LightList lightList=LightListAt(p);const uint lightLoops=LightLoopCount(lightList);
+ // One shadow-ray call site: k=0 the sun, then the local lights.
+ [loop]for(uint k=0;k<lightLoops+1;++k){
+  float3 l,incident,target;bool shadow=!face;
+  if(k==0){if(sunIrradiance.w<.5)continue;l=sunDirection.xyz;incident=sunIrradiance.rgb;key=l;keyLight=incident;target=p+l*20000;}
+  else{float lightWeight;uint i=LightLoopIndex(k-1,lightList,p,seed,lightWeight);if(lightWeight<=0)continue;LightData light=lights[i];float3 delta=light.positionRange.xyz-p;float d=length(delta);if(d<.001||d>=light.positionRange.w)continue;
+   l=delta/d;const float cone=light.options.x>.5?smoothstep(light.options.y,light.directionInner.w,dot(-l,light.directionInner.xyz)):1,fade=saturate(1-pow(d/light.positionRange.w,4));
+   incident=lightWeight*light.colorIntensity.rgb*light.colorIntensity.w*(fade*fade/max(d*d,.04))*cone;target=light.positionRange.xyz;shadow=shadow&&light.options.z>.5&&d>.06;}
+  const float visible=shadow?dot(ShadowTransmittance(OffsetRayOrigin(p,dot(l,g)>0?g:-g)+l*.04,target),1./3):1;
+  direct+=(ToonLobe(color,roughness,n,v,l)*ToonRamp(n,l,soft,face)+(hair&&k==0?ToonRing(color,strand,n,v,l):0))*incident*smoothstep(.35,.65,visible);
+ }
+ // Flat sky light (Raster: irradiance pulled 70% toward straight up), lifted by the shade setting and kept saturated.
+ const float3 sky=lerp(Sky(n),Sky(float3(0,1,0)),.7);
+ const float3 ambient=sky*(.4+1.2*shade)*lerp(1,saturate(color*1.3+.15),.5);
+ const float ndv=saturate(dot(n,v));
+ const float3 rimLight=rim*pow(1-ndv,4)*saturate(dot(n,key)*.6+.4)*(keyLight/3.14159265+sky)*lerp(color,1,.5);
+ const float3 result=color*ambient+direct+rimLight;return all(isfinite(result))?max(result,0):0;
+}
 // Burley disk sampling is projected back onto the same closed skin mesh.
 // This is a direct-light diffusion estimator; it is not a volumetric random walk.
 float3 SkinDiffusion(ObjectData o,uint id,float3 p,float3 n,float3 t,float3 color,inout uint seed){
