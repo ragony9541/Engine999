@@ -291,6 +291,9 @@ namespace e999
         Check(m_Device->CreateGraphicsPipelineState(&oitPipeline,IID_PPV_ARGS(m_OitState.GetAddressOf())),"OIT pipeline failed.");
         oitPipeline.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;
         Check(m_Device->CreateGraphicsPipelineState(&oitPipeline,IID_PPV_ARGS(m_OitDoubleSidedState.GetAddressOf())),"Two-sided OIT pipeline failed.");
+        // Toon outlines: inverted hull (front faces culled) drawn after the opaque pass.
+        {const auto outlineVs=CompileShader(shaderPath,"OutlineVS","vs_5_1"),outlinePs=CompileShader(shaderPath,"OutlinePS","ps_5_1");auto outline=pipeline;outline.VS={outlineVs->GetBufferPointer(),outlineVs->GetBufferSize()};outline.PS={outlinePs->GetBufferPointer(),outlinePs->GetBufferSize()};outline.RasterizerState.CullMode=D3D12_CULL_MODE_FRONT;
+         Check(device.GetDevice()->CreateGraphicsPipelineState(&outline,IID_PPV_ARGS(m_OutlineState.GetAddressOf())),"Toon outline pipeline creation failed.");}
         auto doubleSidedPipeline = pipeline;
         doubleSidedPipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
         Check(device.GetDevice()->CreateGraphicsPipelineState(&doubleSidedPipeline,
@@ -1310,9 +1313,11 @@ namespace e999
             XMStoreFloat4x4(&constants.shadowTransform, objectWorld * lightViewProjection);
             XMStoreFloat4x4(&constants.world, objectWorld);
             // Pixel shaders always have a valid profile record, including ordinary static draws.
-            constants.characterSettings={float(material.characterType),m_SubsurfaceEnabled?material.scatter:0.f,material.wetness,material.anisotropy};
+            constants.characterSettings={float(material.characterType),material.characterType==4?material.scatter:m_SubsurfaceEnabled?material.scatter:0.f,material.wetness,material.anisotropy};
             constants.mapSettings={std::clamp(material.occlusionStrength,0.f,1.f),std::isfinite(material.heightScale)?std::clamp(material.heightScale,0.f,.2f):0.f,0,0};
             constants.characterPadding[0].x=m_ClothViews[objectIndex].SizeInBytes?1.f:0.f; // cloth: vertex slot 2 holds the simulated vertices
+            constants.characterPadding[0].y=material.characterType==4?std::clamp(material.outline,0.f,.02f):0.f; // toon outline width (m)
+            constants.characterPadding[0].z=material.characterType==4&&material.toonFace?1.f:0.f;
             constants.baseColor = material.baseColor;
             constants.wind = {static_cast<float>(m_WindTime),
                 static_cast<float>(m_MotionHistoryValid ? m_PreviousWindTime : m_WindTime),
@@ -1804,6 +1809,18 @@ namespace e999
                     ? (object.material.doubleSided ? m_FastDoubleSidedState.Get() : m_FastState.Get())
                     : (object.material.doubleSided ? m_DoubleSidedState.Get() : m_State.Get()), albedoHandle);
             albedoHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
+        }
+        // Toon outlines (inverted hull) for opaque toon materials with an outline width.
+        if (m_OutlineState)
+        {
+            auto outlineHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+            outlineHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
+            for (std::size_t i = 0; i < objects.size(); ++i, outlineHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors)
+            {
+                const auto& material = objects[i].material;
+                if (material.characterType == 4 && material.outline > 0 && !material.glass && !material.alphaBlend && !objects[i].particles)
+                    drawObject(objects[i], XMLoadFloat4x4(&viewProjection), m_OutlineState.Get(), outlineHandle);
+            }
         }
         mark(5);
         if (m_SsrEnabled)

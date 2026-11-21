@@ -680,6 +680,8 @@ if(E999_FXC)
     "Cube:NormalDepthMotionPS:ps_5_1"
     "Cube:PSMainDecals:ps_5_1"
     "Cube:FastDecalsPS:ps_5_1"
+    "Cube:OutlineVS:vs_5_1"
+    "Cube:OutlinePS:ps_5_1"
     "PostProcess:PostVS:vs_5_1"
     "PostProcess:PostPS:ps_5_1"
     "PostProcess:BloomExtractPS:ps_5_1"

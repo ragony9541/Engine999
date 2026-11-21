@@ -25,6 +25,8 @@ namespace e999
     struct Material
     {
         std::string name;unsigned characterType=0;float scatter=.5f,wetness=.4f,anisotropy=.8f;
+        // Toon (characterType 4): scatter = shade (ambient lift), wetness = ramp softness, anisotropy = rim; outline width in metres (Raster).
+        float outline=0;bool toonFace=false; // toonFace: no cast shadows on the toon ramp (anime faces)
         DirectX::XMFLOAT4 baseColor{ 1, 1, 1, 1 };
         std::shared_ptr<const Texture> albedoTexture;
         DirectX::XMFLOAT2 uvScale{ 1, 1 };

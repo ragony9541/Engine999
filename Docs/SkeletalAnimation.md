@@ -139,6 +139,19 @@ skeletal.material(entity.id, 'Hair', type: :hair, anisotropy: 0.8)
 
 name='*'이면 전체 material에 적용한다. 파라미터는 0..1. 피부는 두 거칠기 lobe 혼합·wrapped diffuse/기존 transmission 근사, 눈은 젖은 표면의 거칠기·Fresnel, hair는 UV strand 방향의 두 anisotropic highlight를 사용한다. 원거리 specular normal variance filtering을 유지한다. 색상/normal/roughness map과 정상적인 머리카락 UV가 필요하다. 피부는 현재 screen-space diffusion SSS가 아니고, 눈 profile은 실제 홍채/각막 기하와 굴절을 대신하지 않는다. hair cards는 OPAQUE/MASK를 사용하며 GLB BLEND는 지원하지 않는다.
 
+## 애니(툰) 재질
+
+```ruby
+skeletal.material(entity.id, '*', type: :toon, outline: 0.003)                          # 전체를 셀 셰이딩 + 외곽선
+skeletal.material(entity.id, 'N00_000_00_Face_00_SKIN (Instance)', type: :toon, outline: 0.003, face: true)
+```
+
+- `shade` 0..1(기본 0.55): 그늘진 쪽이 얼마나 밝게 남는지. 하늘빛은 거의 위에서 오는 평평한 빛으로 계산해 그늘이 한 톤으로 칠해진다.
+- `softness` 0..1(기본 0.06): 밝은 면과 그늘의 경계 폭. 작을수록 또렷한 셀 경계.
+- `rim` 0..1(기본 0.25): 가장자리 역광(림 라이트) 세기.
+- `outline` 0..0.02 m(기본 0 = 없음): 뒷면을 노멀 방향으로 밀어 그리는 외곽선 두께. 거리에 따라 0.5~2배로 조절해 화면에서 비슷한 굵기를 유지한다.
+- `face: true`: 그 재질은 항상 밝은 면으로 칠하고 드리운 그림자를 받지 않는다(머리카락 그림자·명암 경계가 얼굴을 가로지르지 않게). 재질 이름은 모델의 재질 이름 그대로다(VRoid는 `..._Face_00_SKIN (Instance)` 등).
+- **Raster 전용이다.** RT는 툰 재질을 일반 PBR로 그린다. 외곽선은 모션 벡터에 들어가지 않는다. 얼굴 SDF 그림자 텍스처·머리카락 엔젤링 전용 하이라이트는 없다.
 고급스럽고 자연스러운 최종 화면은 사실적 모델, skin weights, 모션 캡처/손질된 클립, 표정 shape key, 눈/머리카락 mesh·texture와 조명으로 완성한다. 이 엔진 기능과 검증용 마네킹만으로 특정 상용 게임과 같은 품질을 보장하지 않는다.
 
 검증에는 E999 v1/v2 호환, GPU morph 픽셀 변화, material profiles, IK 목표 도달, root-motion loop/multi-loop, 실제 동적 capsule과 secondary physics/발 IK의 Ruby 통합 실행, GPU ragdoll 낙하/해제, animation events/blink/tree/state machine, Qt 실험실 조작·Run/Stop을 포함한다.
