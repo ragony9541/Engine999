@@ -310,7 +310,7 @@ struct VertexInput
     float3 morphPosition[12] : MORPHPOS;
     float3 morphNormal[12] : MORPHNORMAL;
     // Cloth (P5, characterPadding[0].x = 1): simulated part-space vertex; other draws bind their own vertices here.
-    uint4 cloth : CLOTH; // xyz position bits, w octahedral normal 16:16 (no previous: cloth motion vectors follow the object only)
+    uint4 cloth : CLOTH; // xyz position bits, w octahedral normal 16:16 (previous positions: morphPosition[0] on cloth draws)
 };
 
 struct PixelInput
@@ -350,7 +350,7 @@ PixelInput VSMain(VertexInput input)
 
     normal.y -= LeafBend(input.position.y,wind.x).y * (0.35*normal.x + normal.z);
     const bool cloth = characterPadding[0].x > 0;
-    [branch] if(cloth){position=asfloat(input.cloth.xyz);previous=position;float2 o=float2(input.cloth.w&65535u,input.cloth.w>>16)/65535.0*2-1;float3 n=float3(o,1-abs(o.x)-abs(o.y));if(n.z<0)n.xy=(1-abs(n.yx))*(n.xy>=0?1:-1);normal=normalize(n);}
+    [branch] if(cloth){position=asfloat(input.cloth.xyz);previous=input.morphPosition[0]; /* cloth draws bind last step's positions in the morph slot */float2 o=float2(input.cloth.w&65535u,input.cloth.w>>16)/65535.0*2-1;float3 n=float3(o,1-abs(o.x)-abs(o.y));if(n.z<0)n.xy=(1-abs(n.yx))*(n.xy>=0?1:-1);normal=normalize(n);}
     else if(dot(input.weights,float4(1,1,1,1))>0){float3 skinned=0,old=0,n=0;[unroll]for(uint i=0;i<4;++i){if(input.weights[i]<=0)continue;skinned+=mul(float4(position,1),bones[input.joints[i]]).xyz*input.weights[i];old+=mul(float4(previous,1),previousBones[input.joints[i]]).xyz*input.weights[i];n+=mul(float4(normal,0),boneNormals[input.joints[i]]).xyz*input.weights[i];}position=skinned;previous=old;normal=dot(n,n)>1e-10?n*rsqrt(dot(n,n)):input.normal;}
     output.position = mul(float4(position,1), worldViewProjection);
     output.currentPosition = output.position;
@@ -1059,7 +1059,7 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     float ndv = saturate(dot(n, v));
     // Sheer fabric (kind 5, stockings): the skin underneath (characterPadding[1].rgb) shows through where the fabric faces
     // the eye; at grazing angles the yarn overlaps and the fabric colour takes over (opacity at facing = characterSettings.y).
-    if(characterType==5){float opacity=lerp(characterSettings.y,1,pow(1-ndv,2.5));color.rgb=lerp(characterPadding[1].rgb,color.rgb,opacity);}
+    float3 sheerFabric=color.rgb;if(characterType==5){float opacity=lerp(characterSettings.y,1,pow(1-ndv,2.5));color.rgb=lerp(characterPadding[1].rgb*(1-.5*opacity),color.rgb,opacity);} // the skin is seen through, darkened by the fibres
     float dielectric=characterType==2?.025:characterType==1?.028:.04;float3 f0 = lerp(float3(dielectric,dielectric,dielectric), color.rgb, metallic);
     float3 geometricNormal = normalize(input.normal) * (frontFace ? 1 : -1);
     float3 direct = 0;
@@ -1156,6 +1156,8 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     float3 ambient = (indirectDiffuse * diffuseScale + indirectSpecular) * ao;
     float3 result = ambient + direct + emission;
     // Toon rim light: a bright fresnel edge (strength characterSettings.w) tinted by the surface.
+    // Sheer fabric: fibres catch light at grazing angles (a soft sheen along the silhouette of the leg).
+    if(characterType==5)result+=pow(saturate(1-ndv),3)*.1*(sunTint.rgb*cascadeOptions.z*saturate(dot(n,l)*.5+.5)+irradiance)*lerp(sheerFabric,1,.6)*ao;
     if(characterType==4)result+=characterSettings.w*pow(saturate(1-ndv),4)*saturate(dot(n,l)*.6+.4)*(sunTint.rgb*cascadeOptions.z+irradiance)*lerp(color.rgb,1,.5)*ao; // rim mostly on the lit side
     if (cascadeOptions.x > 0)
     {

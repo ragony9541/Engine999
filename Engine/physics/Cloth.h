@@ -53,6 +53,9 @@ public:
  void Reset();
  void Step(float seconds);
  const std::vector<std::array<float,3>>& Positions()const{return m_X;}
+ // Smooth unit normals of the current targets (zero before the first SetTargets).
+ const std::vector<std::array<float,3>>& TargetNormals()const{return m_TargetNormal;}
+ const std::vector<std::array<float,3>>& Targets()const{return m_Target;}
  size_t Particles()const{return m_X.size();}
  size_t Edges()const{return m_Stretch.size();}
  // Largest current edge length / rest length (1 = unstretched).

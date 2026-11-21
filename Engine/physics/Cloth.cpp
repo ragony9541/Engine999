@@ -43,7 +43,7 @@ void ClothSolver::SetTargets(const std::vector<Vec>& targets){
  if(targets.size()!=m_X.size())throw std::invalid_argument("Cloth targets must match the particle count.");
  for(auto& p:targets)if(!Finite(p))throw std::invalid_argument("Cloth targets must be finite.");
  m_Target=targets;
- if(m_Settings.surfaceDepth>0){m_TargetNormal.assign(m_X.size(),{0,0,0});for(size_t t=0;t+2<m_Triangles.size();t+=3){const auto a=m_Triangles[t],b=m_Triangles[t+1],c=m_Triangles[t+2];const Vec e1=Sub(m_Target[b],m_Target[a]),e2=Sub(m_Target[c],m_Target[a]);Vec n{e1[1]*e2[2]-e1[2]*e2[1],e1[2]*e2[0]-e1[0]*e2[2],e1[0]*e2[1]-e1[1]*e2[0]};if(m_Settings.flipSurface)n=Mul(n,-1);for(auto i:{a,b,c})m_TargetNormal[i]=Add(m_TargetNormal[i],n);}
+ {m_TargetNormal.assign(m_X.size(),{0,0,0});for(size_t t=0;t+2<m_Triangles.size();t+=3){const auto a=m_Triangles[t],b=m_Triangles[t+1],c=m_Triangles[t+2];const Vec e1=Sub(m_Target[b],m_Target[a]),e2=Sub(m_Target[c],m_Target[a]);Vec n{e1[1]*e2[2]-e1[2]*e2[1],e1[2]*e2[0]-e1[0]*e2[2],e1[0]*e2[1]-e1[1]*e2[0]};if(m_Settings.flipSurface)n=Mul(n,-1);for(auto i:{a,b,c})m_TargetNormal[i]=Add(m_TargetNormal[i],n);}
   for(auto& n:m_TargetNormal){const float l=Length(n);n=l>1e-12f?Mul(n,1/l):Vec{0,0,0};}}
 }
 bool ClothSolver::Grab(std::uint32_t particle,const Vec& point){if(particle>=m_X.size()||m_InverseMass[particle]==0||!Finite(point))return false;m_Grab=int(particle);m_GrabPoint=point;return true;}
