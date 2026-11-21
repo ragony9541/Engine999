@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <vector>
 namespace e999 {
 // Cloth (P5): position-based (XPBD) cloth on the CPU, in world space, metres and seconds.
@@ -34,6 +35,10 @@ public:
  void SetTargets(const std::vector<std::array<float,3>>& targets);
  // Colliders for the next steps (capsules include spheres: a == b).
  void SetColliders(std::vector<ClothCapsule> capsules){m_Capsules=std::move(capsules);}
+ // Any other shape (boxes, convex hulls, triangle meshes): given a particle and the collision radius, returns true with
+ // the unit push-out direction and depth when it penetrates. Empty = none.
+ using ContactQuery=std::function<bool(const std::array<float,3>& point,float radius,std::array<float,3>& normal,float& depth)>;
+ void SetContactQuery(ContactQuery query){m_Contact=std::move(query);}
  // Pull one particle towards point; Release lets go. Returns false for an invalid particle.
  bool Grab(std::uint32_t particle,const std::array<float,3>& point);void MoveGrab(const std::array<float,3>& point);void Release();
  bool Grabbing()const{return m_Grab>=0;}
@@ -51,7 +56,7 @@ private:
  struct Link {std::uint32_t a,b;float rest;};
  ClothSettings m_Settings;
  std::vector<std::array<float,3>> m_X,m_Previous,m_V,m_Rest,m_Target;std::vector<float> m_Strength,m_InverseMass;
- std::vector<Link> m_Stretch,m_Bend;std::vector<ClothCapsule> m_Capsules;std::vector<std::uint32_t> m_Triangles;std::vector<std::array<float,3>> m_WindAcceleration;
+ std::vector<Link> m_Stretch,m_Bend;std::vector<ClothCapsule> m_Capsules;std::vector<std::uint32_t> m_Triangles;std::vector<std::array<float,3>> m_WindAcceleration;ContactQuery m_Contact;
  int m_Grab=-1;std::array<float,3> m_GrabPoint{};
  void Solve(float dt);
 };

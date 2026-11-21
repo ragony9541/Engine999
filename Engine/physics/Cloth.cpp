@@ -86,6 +86,7 @@ void ClothSolver::Solve(float dt){
  for(size_t i=0;i<m_X.size();++i){if(m_InverseMass[i]==0)continue;Vec& x=m_X[i];
   for(auto& capsule:m_Capsules){const Vec ab=Sub(capsule.b,capsule.a);const float ab2=Dot(ab,ab);float t=ab2>1e-12f?std::clamp(Dot(Sub(x,capsule.a),ab)/ab2,0.f,1.f):0.f;const Vec closest=Add(capsule.a,Mul(ab,t));Vec d=Sub(x,closest);float length=Length(d);const float reach=capsule.radius+thickness;if(length>=reach)continue;
    Vec n=length>1e-7f?Mul(d,1/length):Vec{0,1,0};x=Add(closest,Mul(n,reach));Vec moved=Sub(x,m_Previous[i]);Vec tangential=Sub(moved,Mul(n,Dot(moved,n)));x=Sub(x,Mul(tangential,friction));}
+  if(m_Contact){Vec n;float depth=0;if(m_Contact(x,thickness,n,depth)&&depth>0&&Finite(n)){x=Add(x,Mul(n,depth));Vec moved=Sub(x,m_Previous[i]);Vec tangential=Sub(moved,Mul(n,Dot(moved,n)));x=Sub(x,Mul(tangential,friction));}}
   if(m_Settings.ground&&x[1]<m_Settings.groundHeight+thickness){x[1]=m_Settings.groundHeight+thickness;Vec moved=Sub(x,m_Previous[i]);x[0]-=moved[0]*friction;x[2]-=moved[2]*friction;}}
 }
 }

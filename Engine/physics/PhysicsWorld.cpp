@@ -296,6 +296,14 @@ auto bounds=terrain?AssetBounds{}:object.primitive==2?AssetBounds::Load(root/std
    else if(actor.published.primitive==1){const float r=.5f*std::max({actor.published.scale[0],actor.published.scale[1],actor.published.scale[2]});colliders.push_back({{pose.p.x,pose.p.y,pose.p.z},{pose.p.x,pose.p.y,pose.p.z},r});}}
   for(auto& [id,state]:cloths){const auto world=ClothWorld(state,session,id);std::vector<std::array<float,3>> targets;targets.reserve(state.restLocal.size());for(auto& p:state.restLocal){XMFLOAT3 w;XMStoreFloat3(&w,XMVector3TransformCoord(XMVectorSet(p[0],p[1],p[2],1),world));targets.push_back({w.x,w.y,w.z});}
    if(state.solver.Settings().wind!=session.wind){auto settings=state.solver.Settings();settings.wind=session.wind;state.solver.SetSettings(settings);}
+   // Every other solid shape near the cloth (boxes, convex hulls, static triangle meshes) pushes particles out through
+   // PhysX penetration queries; the cloth's own node, triggers and the capsule / sphere colliders above are skipped.
+   struct Candidate{const PxGeometry* geometry;PxTransform pose;PxBounds3 bounds;};std::vector<Candidate> candidates;{PxBounds3 area=PxBounds3::empty();for(auto& x:state.solver.Positions())area.include(PxVec3(x[0],x[1],x[2]));area.fattenFast(.5f);
+    for(auto& [other,actor]:actors){if(other==id||actor.options.trigger||actor.collider.capsule||actor.published.primitive==1)continue;const PxU32 count=actor.actor->getNbShapes();std::vector<PxShape*> shapes(count);actor.actor->getShapes(shapes.data(),count);const auto pose=actor.actor->getGlobalPose();
+     for(auto* shape:shapes){if(!(shape->getFlags()&PxShapeFlag::eSIMULATION_SHAPE))continue;Candidate c{&shape->getGeometry(),pose*shape->getLocalPose(),{}};PxGeometryQuery::computeGeomBounds(c.bounds,*c.geometry,c.pose);if(c.bounds.intersects(area))candidates.push_back(c);}}}
+   if(candidates.empty())state.solver.SetContactQuery({});else state.solver.SetContactQuery([candidates](const std::array<float,3>& point,float radius,std::array<float,3>& normal,float& depth){const PxVec3 p(point[0],point[1],point[2]);const PxSphereGeometry sphere(std::max(radius,1e-4f));PxVec3 best(0);float deepest=0;
+    for(auto& c:candidates){if(p.x<c.bounds.minimum.x-radius||p.y<c.bounds.minimum.y-radius||p.z<c.bounds.minimum.z-radius||p.x>c.bounds.maximum.x+radius||p.y>c.bounds.maximum.y+radius||p.z>c.bounds.maximum.z+radius)continue;PxVec3 direction;PxReal d=0;if(PxGeometryQuery::computePenetration(direction,d,sphere,PxTransform(p),*c.geometry,c.pose)&&d>deepest){deepest=d;best=direction;}}
+    if(deepest<=0)return false;normal={best.x,best.y,best.z};depth=deepest;return true;});
    state.solver.SetTargets(targets);state.solver.SetColliders(colliders);state.solver.Step(dt);}
  }
  void PublishCloth(AuthoringSession& session){using namespace DirectX;if(cloths.empty())return;
