@@ -208,7 +208,7 @@ float3 EvaluateDirect(float3 color, float roughness, float metallic, float3 n, f
 float3 EvaluateCharacter(float3 color,float roughness,float metallic,float3 n,float3 v,float3 l,float dielectric,uint kind,float scatter)
 {
  // Toon (kind 4, anime): a two-tone ramp whose edge softness is scatter (the feather); no physically based lobe.
- if(kind==4){float ramp=scatter<0?1:smoothstep(-scatter,scatter,dot(n,l));return color*ramp/3.14159265;} // scatter < 0: toon face, always on the lit side
+ if(kind==4){float ramp=scatter<0?1:smoothstep(-scatter,scatter,dot(n,l));float3 h=normalize(l+v);float edge=.992-.06*roughness;float spec=smoothstep(edge-.004,edge+.004,dot(n,h))*(1-roughness)*.8;return (color/3.14159265+spec)*ramp;} // toon: cel ramp + hard highlight on glossy parts // scatter < 0: toon face, always on the lit side
  float3 lighting=EvaluateDirect(color,roughness,metallic,n,v,l,dielectric);
  if(kind==1){float3 broad=EvaluateDirect(color,max(roughness,.5),0,n,v,l,dielectric);lighting=lerp(lighting,broad,.35);float ndl=dot(n,l);float wrapped=saturate((ndl+.3)/1.3)/1.3;lighting+=color*float3(1,.45,.3)*scatter*max(0,wrapped-saturate(ndl))/3.14159265;}
  return lighting;
@@ -1068,7 +1068,7 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     [branch] if (!fastPass && cascadeOptions.z > 0)
     {
     direct = EvaluateCharacter(color.rgb, roughness, metallic, n, v, l,dielectric,characterType,characterType==1?characterSettings.y:characterType==4?(characterPadding[0].z>0?-1:max(characterSettings.z,.001)):0)
-        * 3.0 * cascadeOptions.z * sunTint.rgb * (characterType==4&&characterPadding[0].z>0 ? ToonFaceLight(input.worldPosition,l) : ShadowVisibility(input.worldPosition));
+        * 3.0 * cascadeOptions.z * sunTint.rgb * (characterType==4&&characterPadding[0].z>0 ? ToonFaceLight(input.worldPosition,l) : characterType==4 ? smoothstep(.35,.65,ShadowVisibility(input.worldPosition)) : ShadowVisibility(input.worldPosition)); // toon: cel shadow edge
     if(characterType==4&&characterPadding[0].w>0)direct+=ToonAngelRing(color.rgb,strand,n,v,l)*3.0*cascadeOptions.z*sunTint.rgb*ShadowVisibility(input.worldPosition);
     if(characterType==3)direct+=HairHighlight(color.rgb,roughness,strand,n,v,l,characterSettings.w)*3.0*cascadeOptions.z*sunTint.rgb*ShadowVisibility(input.worldPosition);
     if (subsurface.a > 0)
@@ -1129,7 +1129,7 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     // replace this occluded reflection, not the full panorama, or misses turn black.
     if (baked) { const float3 lum = float3(0.2126, 0.7152, 0.0722); radiance *= saturate(dot(bakedLight, lum) / max(dot(irradiance, lum) * cascadeOptions.y, 1e-4)); irradiance = bakedLight; diffuseScale = 1; }
     // Toon: flat sky light (mostly from above, so shadowed sides stay one shade) scaled by the shade setting.
-    if(characterType==4){if(!baked)irradiance=lerp(irradiance,irradianceMap.SampleLevel(environmentSampler,float3(0,1,0),0).rgb,.7);irradiance*=.4+1.2*characterSettings.y;radiance*=.3;}
+    if(characterType==4){if(!baked)irradiance=lerp(irradiance,irradianceMap.SampleLevel(environmentSampler,float3(0,1,0),0).rgb,.7);irradiance*=(.4+1.2*characterSettings.y)*lerp(1,saturate(color.rgb*1.3+.15),.5);radiance*=.3;} // saturated anime shadow colour
     float3 baseRadiance = radiance;
     if (reflectionPass)
     {
@@ -1156,7 +1156,7 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     float3 ambient = (indirectDiffuse * diffuseScale + indirectSpecular) * ao;
     float3 result = ambient + direct + emission;
     // Toon rim light: a bright fresnel edge (strength characterSettings.w) tinted by the surface.
-    if(characterType==4)result+=characterSettings.w*pow(saturate(1-ndv),4)*(sunTint.rgb*cascadeOptions.z+irradiance)*lerp(color.rgb,1,.5)*ao;
+    if(characterType==4)result+=characterSettings.w*pow(saturate(1-ndv),4)*saturate(dot(n,l)*.6+.4)*(sunTint.rgb*cascadeOptions.z+irradiance)*lerp(color.rgb,1,.5)*ao; // rim mostly on the lit side
     if (cascadeOptions.x > 0)
     {
         float depth = mul(float4(input.worldPosition,1),sceneViewProjection).w;
@@ -1530,5 +1530,5 @@ float4 OutlinePS(OutlineInput input) : SV_TARGET
     float4 color = baseColor;
     if ((flags & 1u) != 0) color *= albedoTexture.Sample(albedoSampler, input.uv);
     if ((flags & 16u) != 0) clip(color.a - materialSettings.w);
-    return float4(StoreHDR(color.rgb*.08),1);
+    return float4(StoreHDR(color.rgb*(color.rgb*.07+.02)),1); // dark line tinted by the surface (warm on skin, grey on white)
 }
