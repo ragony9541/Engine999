@@ -9,7 +9,8 @@ namespace e999 {
 // 1 = follows the target exactly, 0 = free, in between = an elastic tether that pulls back (a stocking hem that can be
 // pulled away from the leg and snaps back). Edges resist stretching up to maxStretch (strain limit), opposite vertices of
 // neighbouring triangles resist bending. Capsules, spheres and a ground plane push particles out (thickness apart).
-// A grab pulls one particle towards a point (mouse / script). Self-collision is not handled.
+// A grab pulls one particle towards a point (mouse / script). With selfDistance > 0, particles that are not neighbours
+// in the rest mesh push apart (spatial hash, particle-particle; thin edges can still pass between particles).
 struct ClothSettings {
  float stretchCompliance=1e-7f; // m/N, 0 = rigid edges; larger = rubbery
  float maxStretch=1.6f;          // strain limit: an edge never exceeds rest length x this (1..10)
@@ -23,6 +24,7 @@ struct ClothSettings {
  std::array<float,3> gravity{0,-9.81f,0};
  std::array<float,3> wind{0,0,0}; // m/s; pushes each triangle along its normal by the wind speed relative to the cloth
  bool ground=false;float groundHeight=0;
+ float selfDistance=0;           // self-collision: non-neighbouring particles stay this far apart (m), 0 = off
 };
 struct ClothCapsule {std::array<float,3> a{},b{};float radius=.05f;};
 class ClothSolver {
@@ -56,7 +58,8 @@ private:
  struct Link {std::uint32_t a,b;float rest;};
  ClothSettings m_Settings;
  std::vector<std::array<float,3>> m_X,m_Previous,m_V,m_Rest,m_Target;std::vector<float> m_Strength,m_InverseMass;
- std::vector<Link> m_Stretch,m_Bend;std::vector<ClothCapsule> m_Capsules;std::vector<std::uint32_t> m_Triangles;std::vector<std::array<float,3>> m_WindAcceleration;ContactQuery m_Contact;
+ std::vector<Link> m_Stretch,m_Bend;std::vector<ClothCapsule> m_Capsules;std::vector<std::uint32_t> m_Triangles;std::vector<std::array<float,3>> m_WindAcceleration;ContactQuery m_Contact;std::vector<std::vector<std::uint32_t>> m_Neighbours;
+ void SelfCollide();
  int m_Grab=-1;std::array<float,3> m_GrabPoint{};
  void Solve(float dt);
 };

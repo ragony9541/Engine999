@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <unordered_map>
 #include <stdexcept>
 #include <utility>
 namespace e999 {
@@ -15,7 +16,7 @@ float Length(const Vec& a){return std::sqrt(Dot(a,a));}
 bool Finite(const Vec& a){return std::isfinite(a[0])&&std::isfinite(a[1])&&std::isfinite(a[2])&&std::abs(a[0])<1e6f&&std::abs(a[1])<1e6f&&std::abs(a[2])<1e6f;}
 void Validate(const ClothSettings& s){
  auto in=[](float v,float lo,float hi){return std::isfinite(v)&&v>=lo&&v<=hi;};
- if(!in(s.stretchCompliance,0,1)||!in(s.maxStretch,1,10)||!in(s.bendCompliance,0,10)||!in(s.attachCompliance,0,10)||!in(s.damping,0,1)||!in(s.thickness,0,1)||!in(s.friction,0,1)||!in(s.grabCompliance,0,10)||s.substeps<1||s.substeps>64||!Finite(s.gravity)||!Finite(s.wind)||!in(s.groundHeight,-1e6f,1e6f))
+ if(!in(s.stretchCompliance,0,1)||!in(s.maxStretch,1,10)||!in(s.bendCompliance,0,10)||!in(s.attachCompliance,0,10)||!in(s.damping,0,1)||!in(s.thickness,0,1)||!in(s.friction,0,1)||!in(s.grabCompliance,0,10)||s.substeps<1||s.substeps>64||!Finite(s.gravity)||!Finite(s.wind)||!in(s.groundHeight,-1e6f,1e6f)||!in(s.selfDistance,0,1))
   throw std::invalid_argument("Invalid cloth settings.");
 }
 }
@@ -33,6 +34,8 @@ void ClothSolver::Build(const std::vector<Vec>& positions,const std::vector<std:
  for(auto& [edge,opposite]:edges){const float rest=Length(Sub(positions[edge.first],positions[edge.second]));if(rest<=1e-7f)continue;m_Stretch.push_back({edge.first,edge.second,rest});
   if(opposite.size()==2&&opposite[0]!=opposite[1]){const float span=Length(Sub(positions[opposite[0]],positions[opposite[1]]));if(span>1e-7f)m_Bend.push_back({opposite[0],opposite[1],span});}}
  if(m_Stretch.empty())throw std::invalid_argument("Cloth has no edges.");
+ // Rest neighbours (one and two edges away) never self-collide.
+ {std::vector<std::vector<std::uint32_t>> direct(count);for(auto& l:m_Stretch){direct[l.a].push_back(l.b);direct[l.b].push_back(l.a);}m_Neighbours.assign(count,{});for(size_t i=0;i<count;++i){auto& n=m_Neighbours[i];for(auto a:direct[i]){n.push_back(a);for(auto b:direct[a])n.push_back(b);}std::sort(n.begin(),n.end());n.erase(std::unique(n.begin(),n.end()),n.end());}}
  m_Grab=-1;
 }
 void ClothSolver::SetSettings(const ClothSettings& settings){Validate(settings);m_Settings=settings;}
@@ -63,7 +66,7 @@ void ClothSolver::Step(float seconds){
   if(windy){m_WindAcceleration.assign(m_X.size(),{0,0,0});for(size_t t=0;t+2<m_Triangles.size();t+=3){const auto a=m_Triangles[t],b=m_Triangles[t+1],c=m_Triangles[t+2];const Vec e1=Sub(m_X[b],m_X[a]),e2=Sub(m_X[c],m_X[a]);Vec n{e1[1]*e2[2]-e1[2]*e2[1],e1[2]*e2[0]-e1[0]*e2[2],e1[0]*e2[1]-e1[1]*e2[0]};const float length=Length(n);if(length<1e-12f)continue;n=Mul(n,1/length);
    const Vec velocity=Mul(Add(Add(m_V[a],m_V[b]),m_V[c]),1.f/3);const Vec push=Mul(n,Dot(Sub(m_Settings.wind,velocity),n)/3);for(auto i:{a,b,c})m_WindAcceleration[i]=Add(m_WindAcceleration[i],push);}}
   for(size_t i=0;i<m_X.size();++i){m_Previous[i]=m_X[i];if(m_InverseMass[i]==0){m_X[i]=m_Target[i];continue;}m_V[i]=Add(m_V[i],Mul(m_Settings.gravity,dt));if(windy)m_V[i]=Add(m_V[i],Mul(m_WindAcceleration[i],dt));m_X[i]=Add(m_X[i],Mul(m_V[i],dt));}
-  Solve(dt);
+  Solve(dt);if(m_Settings.selfDistance>0)SelfCollide();
   const float keep=std::pow(1-m_Settings.damping,dt*60); // damping = velocity lost per 1/60 s, whatever the substep
   for(size_t i=0;i<m_X.size();++i){if(m_InverseMass[i]==0){m_V[i]={0,0,0};continue;}m_V[i]=Mul(Sub(m_X[i],m_Previous[i]),keep/dt);if(!Finite(m_X[i])||!Finite(m_V[i])){m_X[i]=m_Target[i];m_Previous[i]=m_X[i];m_V[i]={0,0,0};}}
  }
@@ -89,4 +92,12 @@ void ClothSolver::Solve(float dt){
   if(m_Contact){Vec n;float depth=0;if(m_Contact(x,thickness,n,depth)&&depth>0&&Finite(n)){x=Add(x,Mul(n,depth));Vec moved=Sub(x,m_Previous[i]);Vec tangential=Sub(moved,Mul(n,Dot(moved,n)));x=Sub(x,Mul(tangential,friction));}}
   if(m_Settings.ground&&x[1]<m_Settings.groundHeight+thickness){x[1]=m_Settings.groundHeight+thickness;Vec moved=Sub(x,m_Previous[i]);x[0]-=moved[0]*friction;x[2]-=moved[2]*friction;}}
 }
-}
+void ClothSolver::SelfCollide(){
+ const float d=m_Settings.selfDistance,d2=d*d;const float inverse=1/d;std::unordered_map<std::uint64_t,std::vector<std::uint32_t>> cells;cells.reserve(m_X.size());
+ auto key=[](long long x,long long y,long long z){return (std::uint64_t(x&0x1fffff)<<42)|(std::uint64_t(y&0x1fffff)<<21)|std::uint64_t(z&0x1fffff);};
+ for(std::uint32_t i=0;i<m_X.size();++i)cells[key((long long)std::floor(m_X[i][0]*inverse),(long long)std::floor(m_X[i][1]*inverse),(long long)std::floor(m_X[i][2]*inverse))].push_back(i);
+ for(std::uint32_t i=0;i<m_X.size();++i){const long long cx=(long long)std::floor(m_X[i][0]*inverse),cy=(long long)std::floor(m_X[i][1]*inverse),cz=(long long)std::floor(m_X[i][2]*inverse);
+  for(long long x=cx-1;x<=cx+1;++x)for(long long y=cy-1;y<=cy+1;++y)for(long long z=cz-1;z<=cz+1;++z){auto found=cells.find(key(x,y,z));if(found==cells.end())continue;
+   for(auto j:found->second){if(j<=i)continue;const float wi=m_InverseMass[i],wj=m_InverseMass[j],w=wi+wj;if(w==0)continue;Vec delta=Sub(m_X[i],m_X[j]);const float length2=Dot(delta,delta);if(length2>=d2||length2<1e-14f)continue;
+    if(std::binary_search(m_Neighbours[i].begin(),m_Neighbours[i].end(),j))continue;const float length=std::sqrt(length2);const Vec n=Mul(delta,1/length);const float c=d-length;m_X[i]=Add(m_X[i],Mul(n,c*wi/w));m_X[j]=Sub(m_X[j],Mul(n,c*wj/w));}}}
+}}

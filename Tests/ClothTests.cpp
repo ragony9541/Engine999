@@ -4,6 +4,7 @@
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 using namespace e999;
 using Vec=std::array<float,3>;
 static void Require(bool condition,const char* message){if(!condition)throw std::runtime_error(message);}
@@ -18,6 +19,10 @@ static void Run(ClothSolver& cloth,float seconds){for(float t=0;t<seconds;t+=1.f
 static bool AllFinite(const ClothSolver& cloth){for(auto& p:cloth.Positions())for(float v:p)if(!std::isfinite(v))return false;return true;}
 int main(){try{
  const unsigned n=21;std::vector<Vec> positions;std::vector<std::uint32_t> triangles;
+ // Self-collision: a free sheet dropped onto a pinned sheet of the same cloth rests on it (off: it falls through).
+ {auto drop=[&](float self){std::vector<Vec> top,bottom;std::vector<std::uint32_t> tt,bt;Grid(n,.5f,false,1,top,tt);Grid(n,.5f,false,.5f,bottom,bt);std::vector<Vec> all=top;all.insert(all.end(),bottom.begin(),bottom.end());std::vector<std::uint32_t> tri=tt;for(auto i:bt)tri.push_back(i+std::uint32_t(top.size()));
+   std::vector<float> strength(all.size(),0.f);for(size_t i=top.size();i<all.size();++i)strength[i]=1;ClothSettings settings;settings.selfDistance=self;ClothSolver cloth;cloth.Build(all,tri,strength,settings);Run(cloth,1.5f);float lowest=1e9f;for(size_t i=0;i<top.size();++i)lowest=std::min(lowest,cloth.Positions()[i][1]);Require(AllFinite(cloth),"Self-collision produced non-finite positions.");return lowest;};
+  const float on=drop(.03f),through=drop(0);Require(on>.5f+.015f&&through<.4f,("Self-collision must stop the sheet on the sheet below (lowest "+std::to_string(on)+" with, "+std::to_string(through)+" without).").c_str());}
  // A flag hanging from its top row: it falls, stays finite and never exceeds the strain limit.
  {Grid(n,1,false,2,positions,triangles);std::vector<float> strength(positions.size(),0.f);for(unsigned c=0;c<n;++c)strength[c]=1;ClothSettings settings;settings.maxStretch=1.1f;ClothSolver cloth;cloth.Build(positions,triangles,strength,settings);
   Require(cloth.Particles()==n*n&&cloth.Edges()>2*n*(n-1),"Cloth edges were not built.");Run(cloth,2);Require(AllFinite(cloth),"Cloth produced non-finite positions.");

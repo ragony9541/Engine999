@@ -248,19 +248,21 @@ class StudioFluid
 end
 # Cloth (P5): XPBD cloth on one part of a model node (static, moving or skinned; Raster and RT draw the simulated part).
 #   cloth.attach(id, part: 0, pin: 0.05, pin_strength: 1, strength: 0, max_stretch: 1.2, stiffness: 1e-6, bend: 1e-3,
-#                damping: 0.02, thickness: 0.01, friction: 0.3, ground: true, bones: {})
+#                damping: 0.02, thickness: 0.01, friction: 0.3, ground: true, bones: {}, self_collision: 0)
+#   self_collision: distance (m) non-neighbouring particles keep apart, e.g. 0.01; 0 = off.
 #   bones: {'LeftUpperLeg' => 0.06} = capsules (bone to its first child, radius m) on skinned models that push the cloth out.
 #   cloth.grab_mouse(id, radius: 0.05) / cloth.drag_mouse(id): pick and pull the particle under the game cursor.
 #   cloth.grab_ray(id, origin, direction, radius: 0.05) / cloth.drag_ray(id, origin, direction): the same along any ray.
 #   cloth.grab(id, [x,y,z], radius: 0.2)  cloth.drag(id, [x,y,z])  cloth.release(id)  cloth.remove(id)
 class StudioCloth
   def initialize(entities,commands);@entities=entities;@commands=commands;end
-  def attach(id,part:0,pin:0.05,pin_strength:1,strength:0,max_stretch:1.2,stiffness:1e-6,bend:1e-3,damping:0.02,thickness:0.01,friction:0.3,ground:true,bones:{})
+  def attach(id,part:0,pin:0.05,pin_strength:1,strength:0,max_stretch:1.2,stiffness:1e-6,bend:1e-3,damping:0.02,thickness:0.01,friction:0.3,ground:true,bones:{},self_collision:0)
     @entities.fetch(id);raise 'Cloth part must be an Integer 0..65535' unless part.is_a?(Integer)&&part.between?(0,65535)
     raise 'Cloth pin / pin_strength / strength / damping / thickness / friction must be 0..1, max_stretch 1..10, stiffness 0..1, bend 0..10' unless [[pin,0,1],[pin_strength,0,1],[strength,0,1],[max_stretch,1,10],[stiffness,0,1],[bend,0,10],[damping,0,1],[thickness,0,1],[friction,0,1]].all? { |v,lo,hi| v.is_a?(Numeric)&&v.finite?&&v.between?(lo,hi) }
     raise 'ground must be true or false' unless ground==true||ground==false
     raise 'bones must be a Hash of bone name => radius (0..2 m), at most 64' unless bones.is_a?(Hash)&&bones.size<=64&&bones.all? { |name,radius| (name.is_a?(String)||name.is_a?(Symbol))&&!name.to_s.empty?&&!name.to_s.include?("\t")&&!name.to_s.include?("\n")&&radius.is_a?(Numeric)&&radius.finite?&&radius>0&&radius<=2 }
-    @commands<<['CLOTH',id,part,pin,pin_strength,strength,max_stretch,stiffness,bend,damping,thickness,friction,ground ? 1 : 0,*(bones.empty? ? [] : [bones.size,*bones.flat_map { |name,radius| [name.to_s,radius] }])];self
+    raise 'self_collision must be 0..1 m (0 = off)' unless self_collision.is_a?(Numeric)&&self_collision.finite?&&self_collision.between?(0,1)
+    @commands<<['CLOTH',id,part,pin,pin_strength,strength,max_stretch,stiffness,bend,damping,thickness,friction,ground ? 1 : 0,self_collision,*(bones.empty? ? [] : [bones.size,*bones.flat_map { |name,radius| [name.to_s,radius] }])];self
   end
   def grab(id,point,radius:0.2);point(point);raise 'Grab radius must be 0..100' unless radius.is_a?(Numeric)&&radius.finite?&&radius>0&&radius<=100;@commands<<['CLOTH_GRAB',id,0,*point,radius];self;end
   def drag(id,point);point(point);@commands<<['CLOTH_GRAB',id,1,*point,1];self;end
