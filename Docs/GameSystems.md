@@ -545,6 +545,19 @@ end
 - `physics.drive`의 throttle −1..1(음수 후진), steer −1..1(+1 오른쪽), brake 0..1. 값은 다음 `drive`까지 유지된다.
 - 바퀴는 따로 그리지 않는다. 바퀴 모델은 차체의 자식으로 두고 스크립트로 돌린다. `physics.remove_vehicle(id)`로 해제한다.
 
+**엔진·변속기·타이어 (사실적인 주행)**
+
+```ruby
+physics.vehicle(car, wheels: wheels, torque: 400, gears: [3.5, 2.1, 1.4, 1.0, 0.8], final_drive: 3.6, max_rpm: 6500, anti_roll: 8000)
+s = physics.vehicle_state(car)   # {rpm:, gear:, speed:, grounded:} (gear -1 = 후진, speed m/s)
+```
+
+- `torque` > 0 (N·m): 평평한 `engine` 힘 대신 엔진 + 자동 변속기를 쓴다. 토크 곡선은 `max_rpm`의 60%에서 최대이고 `max_rpm`에서 끊긴다(rev limiter). rpm이 90%를 넘으면 한 단 올리고 45% 아래면 내리며, 바꾸는 0.3초 동안 힘이 줄어든다. 서 있을 때(1 m/s 미만) `throttle`을 음수로 하면 후진(1단 비율)이고, 앞으로 달리는 중에 음수면 브레이크다.
+- 타이어 옆 힘은 미끄러지는 각도에 따라 Pacejka 모양 곡선을 따르고(빠를수록 미끄러지며 돌 수 있음), 걷는 속도에서는 옆 미끄러짐을 그냥 없앤다. 앞뒤 힘과 합친 크기는 `grip x 하중`을 넘지 않는다(구동력이 넘치면 휠스핀처럼 덜 밀림).
+- `anti_roll` (N/m): 같은 축(같은 z, 반대편)의 두 바퀴 서스펜션을 묶어 코너에서 덜 기운다.
+- `type: :tank`: 바퀴 각도 없이 좌우를 다르게 굴려 돈다(`steer`만 주면 제자리 회전). 옆 마찰은 궤도가 미끄러지도록 0.35배.
+- `type: :bike`: 바퀴 두 개(앞 z>0이 조향)로 서 있도록 균형 토크를 주고, 속도에 따라 회전 방향으로 기운다(`lean` 0..1).
+- PhysX Vehicle2 SDK를 쓰지 않는 엔진 자체 raycast 차량이다.
 ### 부서지는 물체 (breakable)
 
 미리 조각낸 모델(블렌더 Cell Fracture 등)을 조각마다 Dynamic 몸체로 둔 프리팹으로 저장해 두고, 원본에 연결한다.

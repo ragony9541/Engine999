@@ -379,19 +379,27 @@ class StudioPhysics
   end
   def wind=(value);vector(value);raise 'Wind components must be within 1000 m/s' unless value.all? { |v| v.abs<=1000 };@wind=value.dup;@commands<<['PHYSICS_WIND',*value];end
   def wind;@wind||[0,0,0];end
+  # type: :tank steers by driving its sides apart, :bike balances and leans into turns (lean 0..1). torque > 0 (N m) uses an
+  # engine + automatic gearbox (gears ratios, final_drive, max_rpm, idle_rpm) instead of the flat engine force; anti_roll N/m.
+  # physics.vehicle_state(id) => {rpm:, gear:, speed:, grounded:}.
   # Vehicles: a raycast car on a dynamic body. wheels are mount points in the body's local space (forward = +Z; wheels
   # with z > 0 steer). physics.drive each frame: throttle -1..1 (reverse), steer -1..1 (+1 = right), brake 0..1.
-  def vehicle(id,wheels:,radius:0.35,suspension:0.3,stiffness:30000,damping:3000,engine:4000,brake:8000,steer:0.6,grip:1.2,drive: :all)
+  def vehicle(id,wheels:,radius:0.35,suspension:0.3,stiffness:30000,damping:3000,engine:4000,brake:8000,steer:0.6,grip:1.2,drive: :all,type: :car,torque:0,gears:[],final_drive:3.6,max_rpm:6500,idle_rpm:900,anti_roll:0,lean:0.5)
     @entities.fetch(id);raise 'Vehicle wheels must be 1..16 [x, y, z] points' unless wheels.is_a?(Array)&&wheels.size.between?(1,16);wheels.each { |w| vector(w) }
     kind={rear:0,front:1,all:2}.fetch(drive) { raise 'drive must be :rear, :front or :all' }
     raise 'Invalid vehicle settings' unless [radius,suspension,stiffness,damping,engine,brake,steer,grip].all? { |v| v.is_a?(Numeric)&&v.finite?&&v>=0 }&&radius>=0.01&&steer<=1.5
-    @commands<<['VEHICLE',id,wheels.size,*wheels.flatten,radius,suspension,stiffness,damping,engine,brake,steer,grip,kind];self
+    body={car:0,tank:1,bike:2}.fetch(type) { raise 'type must be :car, :tank or :bike' }
+    raise 'torque 0..1e6 N m, gears up to 8 ratios 0..20, final_drive 0.1..50, max_rpm 500..30000, idle_rpm below it, anti_roll >= 0, lean 0..1' unless [torque,final_drive,max_rpm,idle_rpm,anti_roll,lean].all? { |v| v.is_a?(Numeric)&&v.finite?&&v>=0 }&&torque<=1e6&&gears.is_a?(Array)&&gears.size<=8&&gears.all? { |g| g.is_a?(Numeric)&&g>0&&g<=20 }&&final_drive.between?(0.1,50)&&max_rpm.between?(500,30000)&&idle_rpm<max_rpm&&lean<=1
+    @commands<<['VEHICLE',id,wheels.size,*wheels.flatten,radius,suspension,stiffness,damping,engine,brake,steer,grip,kind,body,torque,final_drive,max_rpm,idle_rpm,anti_roll,lean,gears.size,*gears];self
   end
   def drive(id,throttle:0,steer:0,brake:0)
     raise 'throttle / steer must be -1..1 and brake 0..1' unless [throttle,steer,brake].all? { |v| v.is_a?(Numeric)&&v.finite? }&&throttle.abs<=1&&steer.abs<=1&&brake.between?(0,1)
     @commands<<['VEHICLE_INPUT',id,throttle,steer,brake];self
   end
   def remove_vehicle(id);@commands<<['VEHICLE_REMOVE',id];self;end
+  # Engine rpm, gear (-1 reverse), speed (m/s forward) and grounded wheel count of the last physics step (nil before it).
+  def vehicle_state(id);(@vehicle_states||={})[id];end
+  def vehicle_states_update(fields);id=Integer(fields[0]);(@vehicle_states||={})[id]={rpm:Float(fields[1]),gear:Integer(fields[2]),speed:Float(fields[3]),grounded:Integer(fields[4])};end
   # Destruction: a contact on id of at least `impulse` (N s) destroys it and spawns `prefab` (pre-fractured pieces with
   # their own bodies, e.g. from Blender's Cell Fracture) at its position; on_break(id, pieces) follows (pieces is the spawn
   # handle). The pieces start at rest and axis-aligned with the prefab.
@@ -884,6 +892,8 @@ while (line=STDIN.gets)
       config&.public_send(name,t,o); behaviours[t]&.public_send(name,o); behaviours[o]&.public_send(name,t)
     when 'OVERLAP_RESULT'
       physics.overlap_result(fields)
+    when 'VEHICLE_STATE'
+      physics.vehicle_states_update(fields)
     when 'JOINT_BREAK'
       h=Integer(fields[0]); a=Integer(fields[1]); b=Integer(fields[2]); physics.joint_broke(h)
       config&.on_joint_break(h); behaviours[a]&.on_joint_break(h); behaviours[b]&.on_joint_break(h) if b!=0&&b!=a

@@ -68,9 +68,15 @@ struct WaterSettings {bool enabled=false;float height=0,density=1000,drag=1;bool
 // wheels with z > 0 steer); each casts down suspension + radius. drive 0 rear, 1 front, 2 all wheels.
 struct VehicleRequest {
  std::vector<std::array<float,3>> wheels;float radius=.35f,suspension=.3f,stiffness=30000,damping=3000,engine=4000,brake=8000,steer=.6f,grip=1.2f;unsigned drive=2;
- bool operator==(const VehicleRequest& o)const{return wheels==o.wheels&&radius==o.radius&&suspension==o.suspension&&stiffness==o.stiffness&&damping==o.damping&&engine==o.engine&&brake==o.brake&&steer==o.steer&&grip==o.grip&&drive==o.drive;}
+ // type 0 car, 1 tank (skid steering: steer drives the left / right wheels apart, no steering angle), 2 motorcycle (balance
+ // assist that leans into turns by lean 0..1). torque > 0 (N m at the crank) switches engine force to an engine + automatic
+ // gearbox: torque curve peaking at 60% of maxRpm, gears (ratios; empty = 3.5 2.1 1.4 1 .8) x finalDrive, reverse below 1 m/s.
+ // antiRoll (N/m) couples the suspension of wheels on one axle (same z, opposite sides).
+ unsigned type=0;std::vector<float> gears;float torque=0,finalDrive=3.6f,maxRpm=6500,idleRpm=900,antiRoll=0,lean=.5f;
+ bool operator==(const VehicleRequest& o)const{return wheels==o.wheels&&radius==o.radius&&suspension==o.suspension&&stiffness==o.stiffness&&damping==o.damping&&engine==o.engine&&brake==o.brake&&steer==o.steer&&grip==o.grip&&drive==o.drive&&type==o.type&&gears==o.gears&&torque==o.torque&&finalDrive==o.finalDrive&&maxRpm==o.maxRpm&&idleRpm==o.idleRpm&&antiRoll==o.antiRoll&&lean==o.lean;}
 };
 struct VehicleInput {float throttle=0,steer=0,brake=0;};
+struct VehicleTelemetry {float rpm=0,speed=0;int gear=0;unsigned grounded=0;}; // speed m/s along the body forward; gear -1 reverse
 // Grab (kind 0: the particle nearest point within radius), drag (1: move the grab to point), release (2).
 // kind 0 grab the particle nearest point, 1 drag to point, 2 release, 3 grab the particle nearest the ray point + t direction,
 // 4 drag along that ray at the grabbed depth (mouse grabs: the engine fills the cursor ray).
@@ -115,7 +121,7 @@ struct AuthoringSession {
  std::vector<NavBuild> navBuilds;std::vector<NavBuildResult> navBuildResults;std::vector<NavQuery> navQueries;std::vector<NavPathResult> navResults;std::vector<PhysicsCommand> physicsCommands;std::vector<PhysicsCollision> collisions;
  std::map<std::uint64_t,JointRequest> joints;std::set<std::uint64_t> brokenJoints;
  std::vector<PhysicsExplosion> explosions;WaterSettings water;std::array<float,3> wind{};
- std::map<std::uint64_t,VehicleRequest> vehicles;std::map<std::uint64_t,VehicleInput> vehicleInputs;std::map<std::uint64_t,unsigned> vehicleGrounded;
+ std::map<std::uint64_t,VehicleRequest> vehicles;std::map<std::uint64_t,VehicleInput> vehicleInputs;std::map<std::uint64_t,unsigned> vehicleGrounded;std::map<std::uint64_t,VehicleTelemetry> vehicleTelemetry;
  // Spawned prefab root -> body it replaces (breakables): the next physics sync gives the new dynamic bodies that body's motion.
  std::map<std::uint64_t,std::uint64_t> inheritMotion;
  std::map<std::uint64_t,ClothRequest> clothRequests;std::vector<ClothGrab> clothGrabs;std::map<std::uint64_t,std::map<unsigned,std::shared_ptr<ClothDeformation>>> cloths;

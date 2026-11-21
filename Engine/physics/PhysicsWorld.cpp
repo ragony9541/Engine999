@@ -361,22 +361,48 @@ auto bounds=terrain?AssetBounds{}:object.primitive==2?AssetBounds::Load(root/std
   for(auto& [id,actor]:actors){auto* body=actor.actor->is<PxRigidDynamic>();if(!body||(body->getRigidBodyFlags()&PxRigidBodyFlag::eKINEMATIC)||body->getActorFlags().isSet(PxActorFlag::eDISABLE_SIMULATION)||actor.options.trigger)continue;const auto bounds=body->getWorldBounds();const PxVec3 size=bounds.getDimensions();if(size.y<=1e-6f)continue;
    const float submerged=std::clamp((water.height-bounds.minimum.y)/size.y,0.f,1.f);if(submerged<=0)continue;const float mass=body->getMass();body->addForce(PxVec3(0,water.density*g*size.x*size.y*size.z*submerged,0));body->addForce(-body->getLinearVelocity()*(water.drag*mass*submerged));body->addTorque(-body->getAngularVelocity()*(water.drag*mass*submerged*.1f));}}
  // Vehicles (P8): per wheel a ray from the mount point down the body's -Y. A hit compresses a spring-damper that pushes the
- // body up at the mount; the tyre cancels sideways slip (grip, limited by the load) and applies engine / brake force
- // along the wheel's forward direction. Steering turns the forward of wheels in front of the centre.
+ // body up at the mount (anti-roll bars move load between the two wheels of an axle). The tyre's side force follows a
+ // Pacejka-shaped curve of its slip angle (at walking pace it simply cancels the slip), drive and brake act along the wheel,
+ // and the combined force stays inside the grip x load circle. Engine: a flat force, or with torque > 0 an engine + automatic
+ // gearbox (torque curve, shifts with a short torque cut, reverse). Tanks steer by driving their sides apart (flat engine force,
+ // up to twice it per side); motorcycles get
+ // a balance torque that leans into the turn.
+ struct VehicleDrive {int gear=1;float shift=0,rpm=0;};std::map<std::uint64_t,VehicleDrive> drives;
  void Vehicles(AuthoringSession& session,float dt){if(session.vehicles.empty())return;
+  for(auto it=drives.begin();it!=drives.end();)if(!session.vehicles.count(it->first))it=drives.erase(it);else ++it;
   for(auto& [id,v]:session.vehicles){auto found=actors.find(id);if(found==actors.end())continue;auto* body=found->second.actor->is<PxRigidDynamic>();if(!body||(body->getRigidBodyFlags()&PxRigidBodyFlag::eKINEMATIC)||body->getActorFlags().isSet(PxActorFlag::eDISABLE_SIMULATION))continue;
-   const auto input=session.vehicleInputs[id];const PxTransform pose=body->getGlobalPose();const PxVec3 up=pose.q.rotate(PxVec3(0,1,0)),forward=pose.q.rotate(PxVec3(0,0,1));const float reach=v.suspension+v.radius,perWheel=body->getMass()/float(std::max<size_t>(1,v.wheels.size()));
-   unsigned driven=0;for(auto& w:v.wheels)driven+=v.drive==2||(v.drive==1)==(w[2]>0);GroundFilter filter(body,id);PxQueryFilterData query(PxQueryFlag::eSTATIC|PxQueryFlag::eDYNAMIC|PxQueryFlag::ePREFILTER);unsigned grounded=0;bool awake=false;
-   for(auto& w:v.wheels){const PxVec3 mount=pose.transform(Vector(w));PxRaycastBuffer hit;if(!scene->raycast(mount,-up,reach,hit,PxHitFlag::eDEFAULT,query,&filter)||!hit.hasBlock)continue;++grounded;
-    const float compression=reach-hit.block.distance;const PxVec3 pointVelocity=PxRigidBodyExt::getVelocityAtPos(*body,mount);float load=v.stiffness*compression-v.damping*pointVelocity.dot(up);load=std::max(0.f,load);PxRigidBodyExt::addForceAtPos(*body,up*load,mount);
-    // Tyre frame on the ground plane: forward turned by steering for front wheels.
-    PxVec3 wheelForward=w[2]>0?PxQuat(input.steer*v.steer,up).rotate(forward):forward;const PxVec3 normal=hit.block.normal;wheelForward=(wheelForward-normal*wheelForward.dot(normal)).getNormalized();const PxVec3 side=normal.cross(wheelForward).getNormalized();
-    const float slip=pointVelocity.dot(side),rolling=pointVelocity.dot(wheelForward);const float limit=v.grip*load;
-    PxVec3 tyre=side*std::clamp(-slip*perWheel/dt,-limit,limit);
-    if(v.drive==2||(v.drive==1)==(w[2]>0))tyre+=wheelForward*(input.throttle*v.engine/float(std::max(1u,driven)));
-    if(input.brake>0)tyre+=wheelForward*std::clamp(-rolling*perWheel/dt,-input.brake*v.brake/float(v.wheels.size()),input.brake*v.brake/float(v.wheels.size()));
-    PxRigidBodyExt::addForceAtPos(*body,tyre,hit.block.position+normal*.05f);awake=true;}
-   session.vehicleGrounded[id]=grounded;if(awake||input.throttle!=0)body->wakeUp();}
+   const auto input=session.vehicleInputs[id];const PxTransform pose=body->getGlobalPose();const PxVec3 up=pose.q.rotate(PxVec3(0,1,0)),forward=pose.q.rotate(PxVec3(0,0,1)),right=pose.q.rotate(PxVec3(1,0,0));const float reach=v.suspension+v.radius,perWheel=body->getMass()/float(std::max<size_t>(1,v.wheels.size()));
+   const float speed=body->getLinearVelocity().dot(forward);auto& telemetry=session.vehicleTelemetry[id];telemetry.speed=speed;
+   auto drivenWheel=[&](const std::array<float,3>& w){return v.type==1||v.drive==2||(v.drive==1)==(w[2]>0);};unsigned driven=0;for(auto& w:v.wheels)driven+=drivenWheel(w);
+   // Total drive force along the wheels and the brake (pulling back while rolling forward brakes; below 1 m/s it reverses).
+   float brake=input.brake,driveForce=input.throttle*v.engine;
+   if(v.torque>0){auto& d=drives[id];static const std::vector<float> standard{3.5f,2.1f,1.4f,1.f,.8f};const auto& gears=v.gears.empty()?standard:v.gears;
+    if(input.throttle<-.05f&&speed<1.f)d.gear=-1;else if(d.gear<0&&input.throttle>.05f&&speed>-1.f)d.gear=1;d.gear=std::min(d.gear,int(gears.size()));
+    const float ratio=(d.gear<0?gears.front():gears[size_t(d.gear-1)])*v.finalDrive;d.rpm=std::max(v.idleRpm,std::abs(speed)/v.radius*9.5492966f*ratio);d.shift=std::max(0.f,d.shift-dt);
+    if(d.gear>0&&d.shift<=0){if(d.rpm>.9f*v.maxRpm&&d.gear<int(gears.size())){++d.gear;d.shift=.3f;}else if(d.rpm<.45f*v.maxRpm&&d.gear>1){--d.gear;d.shift=.3f;}}
+    const float peak=.6f*v.maxRpm,curve=d.rpm>=v.maxRpm?0.f:std::clamp(1-1.5f*((d.rpm-peak)/v.maxRpm)*((d.rpm-peak)/v.maxRpm),.35f,1.f);
+    const bool reversing=d.gear<0;const float wanted=reversing?std::max(0.f,-input.throttle):std::max(0.f,input.throttle);if(!reversing&&input.throttle<0)brake=std::max(brake,-input.throttle);
+    driveForce=(reversing?-1.f:1.f)*v.torque*curve*wanted*ratio*.9f*(d.shift>0?.3f:1.f)/v.radius;telemetry.rpm=d.rpm;telemetry.gear=d.gear;}
+   else{telemetry.rpm=0;telemetry.gear=input.throttle<0?-1:1;}
+   GroundFilter filter(body,id);PxQueryFilterData query(PxQueryFlag::eSTATIC|PxQueryFlag::eDYNAMIC|PxQueryFlag::ePREFILTER);unsigned grounded=0;bool awake=false;
+   struct Contact{bool hit=false;PxRaycastHit block;float compression=0,load=0;PxVec3 mount;};std::vector<Contact> contacts(v.wheels.size());
+   for(size_t k=0;k<v.wheels.size();++k){auto& c=contacts[k];c.mount=pose.transform(Vector(v.wheels[k]));PxRaycastBuffer hit;if(!scene->raycast(c.mount,-up,reach,hit,PxHitFlag::eDEFAULT,query,&filter)||!hit.hasBlock)continue;c.hit=true;c.block=hit.block;c.compression=reach-hit.block.distance;
+    c.load=std::max(0.f,v.stiffness*c.compression-v.damping*PxRigidBodyExt::getVelocityAtPos(*body,c.mount).dot(up));++grounded;}
+   if(v.antiRoll>0)for(size_t a=0;a<contacts.size();++a)for(size_t b=a+1;b<contacts.size();++b){if(std::abs(v.wheels[a][2]-v.wheels[b][2])>.05f||v.wheels[a][0]*v.wheels[b][0]>=0)continue;const float shift=v.antiRoll*(contacts[a].compression-contacts[b].compression);if(contacts[a].hit)contacts[a].load=std::max(0.f,contacts[a].load+shift);if(contacts[b].hit)contacts[b].load=std::max(0.f,contacts[b].load-shift);}
+   for(size_t k=0;k<v.wheels.size();++k){const auto& w=v.wheels[k];auto& c=contacts[k];if(!c.hit)continue;PxRigidBodyExt::addForceAtPos(*body,up*c.load,c.mount);
+    const PxVec3 pointVelocity=PxRigidBodyExt::getVelocityAtPos(*body,c.mount);
+    PxVec3 wheelForward=(v.type!=1&&w[2]>0)?PxQuat(input.steer*v.steer,up).rotate(forward):forward;const PxVec3 normal=c.block.normal;wheelForward=(wheelForward-normal*wheelForward.dot(normal)).getNormalized();const PxVec3 side=normal.cross(wheelForward).getNormalized();
+    const float slip=pointVelocity.dot(side),rolling=pointVelocity.dot(wheelForward),limit=v.grip*c.load,sideLimit=limit*(v.type==1?.35f:1.f); /* tracks slide sideways when they slew */
+    const float stop=std::clamp(-slip*perWheel/dt,-sideLimit,sideLimit),angle=std::atan2(slip,std::max(std::abs(rolling),1.f)),curve=-sideLimit*std::sin(1.9f*std::atan(8*angle)),blend=std::clamp((std::abs(rolling)-1.f)/3.f,0.f,1.f);
+    float lateral=stop+(curve-stop)*blend,longitudinal=0;
+    if(drivenWheel(w)){float share=driveForce/float(std::max(1u,driven));if(v.type==1){const float side=w[0]<0?1.f:-1.f;share=std::clamp(input.throttle+side*input.steer,-1.f,1.f)*v.engine/float(std::max(1u,driven))*2;}longitudinal+=std::clamp(share,-limit,limit);}
+    if(brake>0)longitudinal+=std::clamp(-rolling*perWheel/dt,-brake*v.brake/float(v.wheels.size()),brake*v.brake/float(v.wheels.size()));
+    const float total=std::sqrt(lateral*lateral+longitudinal*longitudinal);if(total>limit*1.05f&&total>0){const float scale=limit*1.05f/total;lateral*=scale;longitudinal*=scale;}
+    PxRigidBodyExt::addForceAtPos(*body,side*lateral+wheelForward*longitudinal,c.block.position+normal*.05f);awake=true;}
+   // Motorcycle: a balance torque toward a lean into the turn (more lean with speed), damped by the roll rate.
+   if(v.type==2){const float roll=std::asin(std::clamp(right.y,-1.f,1.f)),target=-input.steer*v.lean*std::clamp(std::abs(speed)/10.f,0.f,1.f),rate=body->getAngularVelocity().dot(forward);
+    body->addTorque(forward*((-40*(roll-target)-8*rate)*body->getMass()),PxForceMode::eFORCE);awake=true;}
+   telemetry.grounded=grounded;session.vehicleGrounded[id]=grounded;if(awake||input.throttle!=0)body->wakeUp();}
  }
  // Joints (P2): PhysX extension joints between two bodies or a body and the world. They are recreated when a body is
  // rebuilt (a released actor would leave the joint dangling); a broken joint is reported once and stays broken.
