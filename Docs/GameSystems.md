@@ -485,6 +485,7 @@ end
 - `contact.point`: 첫 접촉점(월드 좌표). `contact.normal`: 상대에서 이 물체 쪽을 향하는 법선. `contact.impulse`: 부딪힌 세기(N·s). 소리 크기나 낙하 피해에 쓴다.
 - 캐릭터 래그돌의 뼈 몸체는 캐릭터 id를 공유하므로 트리거에는 캐릭터당 한 번만 들어오고 나간다.
 - `physics.overlap(center, radius, layers:, ignore:)`은 다음 프레임에 `ready?`가 되고 `ids`(각 id 한 번, 트리거 제외)를 돌려준다. 대기 중 최대 128개.
+- 모양 지정: `physics.overlap(center, shape: :box, size: [2, 1, 4], rotation: [0, 45, 0])`, `physics.overlap(center, 0.3, shape: :capsule, height: 1.8)`. `physics.cast(origin, direction, shape: :box, size: [...])` / `shape: :capsule, radius:, height:`는 그 모양을 쓸고 지나가며(sweep) 처음 닿는 곳을 돌려준다. `size`는 상자 전체 크기(m), capsule `height`는 끝에서 끝까지, `rotation`은 도(degree). 모양을 주지 않으면 지금처럼 구(`radius`)나 ray다.
 - 트리거에 들어온 물체가 삭제되면 나감 알림 없이 사라진다.
 
 카메라는 target에서 원하는 eye까지 sphere sweep으로 벽 앞에 멈추며 추적 대상은 제외한다. collision:false로 끌 수 있다. 벽은 물리 body가 있어야 감지된다. radius는 0.05..2다. 일반 `camera.look_at`도 follow에서 켠 collision 설정을 적용받는다.

@@ -317,15 +317,26 @@ class StudioPhysics
     list=Array(layers);raise 'Layers must be numbers 0..31' unless list.all? { |l| l.is_a?(Integer)&&l.between?(0,31) }
     list.sum(0) { |l| 1<<l }
   end
-  def cast(origin,direction,distance:100,radius:0,ignore:0,layers:nil)
+  def cast(origin,direction,distance:100,radius:0,ignore:0,layers:nil,shape:nil,size:nil,height:nil,rotation:[0,0,0])
     vector(origin);vector(direction);raise 'Invalid cast range / radius' unless [distance,radius].all? { |v| v.is_a?(Numeric)&&v.finite? }&&distance.between?(0.001,10000)&&radius.between?(0,2);raise 'Physics cast limit is 128 pending queries' if @casts.size>=128
     hit=StudioPhysicsHit.new;length=Math.sqrt(direction.sum { |v| v*v });if length<1e-6;hit.resolve(0,distance,origin,[0,0,0]);return hit;end
-    @next_cast+=1;@casts[@next_cast]=hit;@commands<<['PHYSICS_RAY',@next_cast,*origin,*direction.map { |v| v/length },distance,radius,ignore,layer_mask(layers)];hit
+    @next_cast+=1;@casts[@next_cast]=hit;@commands<<['PHYSICS_RAY',@next_cast,*origin,*direction.map { |v| v/length },distance,radius,ignore,layer_mask(layers),*query_shape(shape,radius,size,height,rotation)];hit
   end
   # Every body touching a sphere (triggers excluded). Result arrives next frame: ready? / ids.
-  def overlap(center,radius,layers:nil,ignore:0)
+  # Query shape tokens: [] for a sphere / ray, else kind (1 box, 2 capsule), half extents x y z, rotation (degrees -> radians).
+  def query_shape(shape,radius,size,height,rotation)
+    return [] if shape.nil?||shape==:sphere
+    raise 'Query rotation must be [x, y, z] degrees' unless rotation.is_a?(Array)&&rotation.size==3&&rotation.all? { |v| v.is_a?(Numeric)&&v.finite? }
+    rad=rotation.map { |v| v*Math::PI/180 }
+    case shape
+    when :box then raise 'Box query needs size: [x, y, z] (0..200 m)' unless size.is_a?(Array)&&size.size==3&&size.all? { |v| v.is_a?(Numeric)&&v.finite?&&v>0&&v<=200 };[1,*size.map { |v| v*0.5 },*rad]
+    when :capsule then raise 'Capsule query needs radius > 0 and height (0..200 m, end to end)' unless radius.is_a?(Numeric)&&radius>0&&height.is_a?(Numeric)&&height.finite?&&height>2*radius&&height<=200;[2,radius,height*0.5-radius,radius,*rad]
+    else raise 'Query shape must be :sphere, :box or :capsule'
+    end
+  end
+  def overlap(center,radius=0.5,layers:nil,ignore:0,shape:nil,size:nil,height:nil,rotation:[0,0,0])
     vector(center);raise 'Overlap radius must be 0..1000' unless radius.is_a?(Numeric)&&radius.finite?&&radius>0&&radius<=1000;raise 'Physics overlap limit is 128 pending queries' if @overlaps.size>=128
-    @next_cast+=1;result=StudioPhysicsOverlap.new;@overlaps[@next_cast]=result;@commands<<['PHYSICS_OVERLAP',@next_cast,*center,radius,layer_mask(layers),ignore];result
+    @next_cast+=1;result=StudioPhysicsOverlap.new;@overlaps[@next_cast]=result;@commands<<['PHYSICS_OVERLAP',@next_cast,*center,radius,layer_mask(layers),ignore,*query_shape(shape,radius,size,height,rotation)];result
   end
   def overlap_result(fields);token=Integer(fields.shift);@overlaps.delete(token)&.resolve(fields.map { |v| Integer(v) });end
   # Body options (the collider is rebuilt when they change). Unity-style helpers below set one at a time.

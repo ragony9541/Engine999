@@ -12,7 +12,9 @@
 namespace e999 {
 enum class BodyType : unsigned { None, Static, Dynamic, Kinematic };
 struct PhysicsCommand {enum class Kind { Force, Impulse, Velocity, Teleport, Gravity, Move, Jump };Kind kind;std::uint64_t id=0;std::array<float,3> value{};};
-struct PhysicsQuery {std::uint64_t token=0,ignore=0;std::array<float,3> origin{},direction{};float distance=1,radius=0;std::uint32_t layers=~0u;};
+// Query shape: 0 sphere (radius; a ray when 0), 1 box (half extents), 2 capsule (radius, half height along its Y); rotation = Euler radians.
+struct QueryShape {std::uint32_t shape=0;std::array<float,3> half{.5f,.5f,.5f},rotation{};};
+struct PhysicsQuery {std::uint64_t token=0,ignore=0;std::array<float,3> origin{},direction{};float distance=1,radius=0;std::uint32_t layers=~0u;QueryShape shape;};
 struct PhysicsHit {std::uint64_t token=0,id=0;float distance=0;std::array<float,3> position{},normal{};};
 struct ColliderSettings {bool capsule=false,mesh=false;float radius=.35f,height=1.8f,step=.3f,slope=50;};
 // Contact begin (CONTACT) with the first contact point, its normal (from first towards second) and the summed impulse (N s).
@@ -27,7 +29,7 @@ struct BodyOptions {
 // Contact end / trigger enter / trigger exit (first = the trigger for trigger events).
 // JointBreak: first = the joint handle.
 struct PhysicsEvent {enum class Kind {ContactEnd,TriggerEnter,TriggerExit,JointBreak};Kind kind=Kind::ContactEnd;std::uint64_t first=0,second=0;};
-struct PhysicsOverlap {std::uint64_t token=0,ignore=0;std::array<float,3> center{};float radius=1;std::uint32_t layers=~0u;};
+struct PhysicsOverlap {std::uint64_t token=0,ignore=0;std::array<float,3> center{};float radius=1;std::uint32_t layers=~0u;QueryShape shape;};
 struct PhysicsOverlapResult {std::uint64_t token=0;std::vector<std::uint64_t> ids;};
 // Cloth (P5) on one part of a model node (cloth.attach). Particles in the top `pin` fraction of the part's height follow
 // the node with pinStrength; the rest are tethered to their rest pose with strength (0 = free cloth, 0.05 = a stocking that

@@ -61,6 +61,13 @@ static void Features(PhysicsWorld::Backend backend){
   s.physicsTimeScale=0;auto frozen=s.objects[1].position;s.physicsCommands.push_back({PhysicsCommand::Kind::Teleport,2,{0,3,0}});run(world,s,1);frozen=s.objects[1].position;run(world,s,60);Require(std::abs(s.objects[1].position[1]-frozen[1])<1e-4f,"Time scale 0 must freeze physics.");
   s.physicsTimeScale=.25f;run(world,s,60);const float slow=3-s.objects[1].position[1];Require(slow>.02f&&slow<.2f,"Time scale 0.25 must slow the fall (expected ~0.08 m in 0.5 s).");s.physicsTimeScale=1;
   s.overlaps.push_back({4,0,{0,0,0},1.5f});run(world,s,1);Require(s.overlapResults.size()==1&&s.overlapResults[0].ids==std::vector<std::uint64_t>{1},"Overlap must find the floor only.");
+  // Box / capsule queries: a flat box 4 cm above the floor touches it where a 3 cm sphere at its centre does not; a capsule lying flat
+  // (rotated 90 degrees) sweeps down 0.2 m before it lands, standing up it starts on the floor.
+  {PhysicsOverlap box;box.token=5;box.center={8,.04f,0};box.radius=.03f;box.shape.shape=1;box.shape.half={.5f,.05f,.5f};PhysicsOverlap ball=box;ball.token=6;ball.shape=QueryShape{};s.overlapResults.clear();s.overlaps.push_back(box);s.overlaps.push_back(ball);run(world,s,1);
+   Require(s.overlapResults.size()==2&&s.overlapResults[0].ids==std::vector<std::uint64_t>{1}&&s.overlapResults[1].ids.empty(),"A box overlap must use its box shape.");
+   PhysicsQuery lying;lying.token=7;lying.origin={8,.3f,0};lying.direction={0,-1,0};lying.distance=1;lying.radius=.1f;lying.shape.shape=2;lying.shape.half={.1f,.2f,.1f};lying.shape.rotation={0,0,1.5707963f};PhysicsQuery standing=lying;standing.token=8;standing.shape.rotation={0,0,0};
+   s.queryResults.clear();s.queries.push_back(lying);s.queries.push_back(standing);run(world,s,1);Require(s.queryResults.size()==2,"Capsule sweeps returned no result.");std::cout<<"capsule sweep: lying "<<s.queryResults[0].distance<<" m, standing "<<s.queryResults[1].distance<<" m\n";
+   Require(std::abs(s.queryResults[0].distance-.2f)<.02f&&s.queryResults[1].distance<.02f,"A capsule sweep must use its rotated capsule shape.");}
   auto damped=make();BodyOptions heavy;heavy.linearDamping=50;damped.bodyOptions[2]=heavy;PhysicsWorld dampedWorld;dampedWorld.SetBackend(backend);run(dampedWorld,damped,60);Require(damped.objects[1].position[1]>3.5f,"Strong linear damping must slow the fall.");}
  std::cout<<"  locks/time/overlap/damping ok\n"<<std::flush;
  // Convex hull of a model: a tilted cube model lands on a face (bounding-box colliders of rotated models would not).
