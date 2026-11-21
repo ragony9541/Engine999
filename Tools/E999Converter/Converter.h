@@ -14,5 +14,7 @@ namespace e999
         std::vector<std::string> warnings;
     };
 
-    ConversionResult ConvertGlb(const std::filesystem::path& input, const std::filesystem::path& output);
+    // displace: metres of real relief from each opaque material's height map (0 = off); subdivide: 0..4 levels before it.
+    struct ConversionOptions { float displace = 0; unsigned subdivide = 2; };
+    ConversionResult ConvertGlb(const std::filesystem::path& input, const std::filesystem::path& output, const ConversionOptions& options = {});
 }

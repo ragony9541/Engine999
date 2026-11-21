@@ -243,6 +243,7 @@ namespace e999
             }
             // Parallax height map derived from the material's normal map (HeightFromNormal), shared per source image.
             std::map<std::pair<const cgltf_image*, int>, std::pair<std::string, float>> heights;
+            std::map<std::string, ConverterImage> heightImages; // generated height maps kept for displacement
             std::string HeightTexture(const cgltf_texture_view& view, float strength, float& scale)
             {
                 scale = 0;
@@ -255,7 +256,7 @@ namespace e999
                 if (scale > 0)
                 {
                     const auto name = "texture_" + std::to_string(images.size()) + ".png"; relative = textureFolder + "/" + name;
-                    imageBytes += height.pixels.size(); SavePng(spill / name, height); images.push_back({name, {}});
+                    imageBytes += height.pixels.size(); SavePng(spill / name, height); images.push_back({name, {}}); heightImages.emplace(relative, height);
                 }
                 heights.emplace(key, std::make_pair(relative, scale));
                 return relative;
@@ -588,8 +589,82 @@ namespace e999
             }
         }
     }
-    ConversionResult ConvertGlb(const std::filesystem::path& input, const std::filesystem::path& outputPath)
+        // Displacement (--displace): meshes whose material has a height map are subdivided (each level splits every triangle
+        // into four, attributes, skin weights and morph deltas interpolated) and every vertex moves along its normal by
+        // (height - 0.5) x amount metres. Vertices at one position (UV seams) move together, so seams never crack. Normals and
+        // the normal map still carry the fine detail; parallax is switched off for those materials (the relief is real now).
+        void Subdivide(AssetMesh& mesh)
+        {
+            std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> middles;
+            auto middle = [&](std::uint32_t a, std::uint32_t b)
+            {
+                const auto key = std::make_pair(std::min(a, b), std::max(a, b));
+                if (const auto found = middles.find(key); found != middles.end()) return found->second;
+                const AssetVertex& va = mesh.vertices[a]; const AssetVertex& vb = mesh.vertices[b]; AssetVertex m;
+                for (int k = 0; k < 3; ++k) m.position[k] = (va.position[k] + vb.position[k]) * .5f;
+                float n = 0; for (int k = 0; k < 3; ++k) { m.normal[k] = va.normal[k] + vb.normal[k]; n += m.normal[k] * m.normal[k]; }
+                n = std::sqrt(n); for (int k = 0; k < 3; ++k) m.normal[k] = n > 1e-12f ? m.normal[k] / n : va.normal[k];
+                float tl = 0; for (int k = 0; k < 3; ++k) { m.tangent[k] = va.tangent[k] + vb.tangent[k]; tl += m.tangent[k] * m.tangent[k]; }
+                tl = std::sqrt(tl); for (int k = 0; k < 3; ++k) m.tangent[k] = tl > 1e-12f ? m.tangent[k] / tl : va.tangent[k]; m.tangent[3] = va.tangent[3];
+                for (int k = 0; k < 2; ++k) m.uv[k] = (va.uv[k] + vb.uv[k]) * .5f;
+                for (int k = 0; k < 4; ++k) m.color[k] = (va.color[k] + vb.color[k]) * .5f;
+                // Skin: the union of both vertices' joints at half weight, strongest four kept, renormalised.
+                std::map<std::uint32_t, float> weights; for (const auto* v : {&va, &vb}) for (int k = 0; k < 4; ++k) if (v->weights[k] > 0) weights[v->joints[k]] += v->weights[k] * .5f;
+                std::vector<std::pair<float, std::uint32_t>> sorted; for (auto& [joint, weight] : weights) sorted.push_back({weight, joint}); std::sort(sorted.rbegin(), sorted.rend());
+                float total = 0; for (size_t k = 0; k < sorted.size() && k < 4; ++k) total += sorted[k].first;
+                for (size_t k = 0; k < 4; ++k) { m.joints[k] = k < sorted.size() ? sorted[k].second : 0; m.weights[k] = k < sorted.size() && total > 0 ? sorted[k].first / total : 0; }
+                const auto index = std::uint32_t(mesh.vertices.size()); mesh.vertices.push_back(m);
+                for (auto& morph : mesh.morphs)
+                {
+                    std::array<float, 3> p{}, q{}; for (int k = 0; k < 3; ++k) { p[k] = (morph.positions[a][k] + morph.positions[b][k]) * .5f; q[k] = (morph.normals[a][k] + morph.normals[b][k]) * .5f; }
+                    morph.positions.push_back(p); morph.normals.push_back(q);
+                }
+                middles.emplace(key, index); return index;
+            };
+            std::vector<std::uint32_t> indices; indices.reserve(mesh.indices.size() * 4);
+            for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3)
+            {
+                const auto a = mesh.indices[t], b = mesh.indices[t + 1], c = mesh.indices[t + 2];
+                const auto ab = middle(a, b), bc = middle(b, c), ca = middle(c, a);
+                for (auto i : {a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca}) indices.push_back(i);
+            }
+            mesh.indices = std::move(indices);
+        }
+        float SampleHeight(const ConverterImage& image, float u, float v)
+        {
+            const float fx = u * image.width - .5f, fy = v * image.height - .5f; const int x0 = int(std::floor(fx)), y0 = int(std::floor(fy)); const float ax = fx - x0, ay = fy - y0;
+            auto at = [&](int x, int y) { x = (x % int(image.width) + int(image.width)) % int(image.width); y = (y % int(image.height) + int(image.height)) % int(image.height); return image.pixels[(size_t(y) * image.width + x) * 4] / 255.f; };
+            return (at(x0, y0) * (1 - ax) + at(x0 + 1, y0) * ax) * (1 - ay) + (at(x0, y0 + 1) * (1 - ax) + at(x0 + 1, y0 + 1) * ax) * ay;
+        }
+        void Displace(ModelAsset& asset, const std::map<std::string, ConverterImage>& heights, float amount, unsigned levels, std::vector<std::string>& warnings)
+        {
+            std::set<std::uint32_t> done, displacedMaterials;
+            for (const auto& object : asset.objects)
+            {
+                auto& material = asset.materials[object.material];
+                const auto height = heights.find(material.heightTexture);
+                if (material.heightTexture.empty() || height == heights.end() || !done.insert(object.mesh).second) continue;
+                auto& mesh = asset.meshes[object.mesh];
+                unsigned level = levels; while (level > 0 && (mesh.vertices.size() << (2 * level)) > 3000000) --level;
+                if (level < levels) warnings.push_back("Mesh '" + mesh.name + "' was subdivided " + std::to_string(level) + " times for displacement (vertex limit).");
+                for (unsigned l = 0; l < level; ++l) Subdivide(mesh);
+                // One offset per position: the mean of each copy's (height - 0.5) x amount along its normal.
+                std::map<std::array<long long, 3>, std::pair<std::array<float, 3>, int>> offsets;
+                auto key = [](const AssetVertex& v) { return std::array<long long, 3>{std::llround(double(v.position[0]) * 1e5), std::llround(double(v.position[1]) * 1e5), std::llround(double(v.position[2]) * 1e5)}; };
+                for (const auto& v : mesh.vertices)
+                {
+                    const float d = (SampleHeight(height->second, v.uv[0] * material.uvScale[0], v.uv[1] * material.uvScale[1]) - .5f) * amount;
+                    auto& entry = offsets[key(v)]; for (int k = 0; k < 3; ++k) entry.first[k] += v.normal[k] * d; ++entry.second;
+                }
+                for (auto& v : mesh.vertices) { const auto& entry = offsets.at(key(v)); for (int k = 0; k < 3; ++k) v.position[k] += entry.first[k] / float(entry.second); }
+                displacedMaterials.insert(object.material);
+            }
+            for (auto m : displacedMaterials) asset.materials[m].heightScale = 0;
+            if (displacedMaterials.empty()) warnings.push_back("--displace: no material has a height map (height maps come from opaque materials' normal maps).");
+        }
+    ConversionResult ConvertGlb(const std::filesystem::path& input, const std::filesystem::path& outputPath, const ConversionOptions& conversion)
     {
+        Require(std::isfinite(conversion.displace) && conversion.displace >= 0 && conversion.displace <= 1 && conversion.subdivide <= 4, "Displacement must be 0..1 m and subdivision 0..4 levels.");
         repairedVectors = 0;auto bytes = Read(input);
         Require(U32(bytes.data()) == 0x46546c67 && U32(bytes.data()+4) == 2 && U32(bytes.data()+8) == bytes.size(), "Invalid GLB 2.0 header/length.");
         const auto output = fs::absolute(outputPath).lexically_normal();
@@ -665,6 +740,7 @@ namespace e999
             for (cgltf_size i = 0; i < data->nodes_count; ++i)
                 if (!data->nodes[i].parent) visit(&data->nodes[i], XMMatrixIdentity(), 0);
         Require(!importer.asset.objects.empty(), "Selected scene contains no mesh objects.");
+        if (conversion.displace > 0) Displace(importer.asset, importer.heightImages, conversion.displace, conversion.subdivide, importer.result.warnings);
         E999File::Validate(importer.asset);
         WriteOutput(output, importer);
         importer.result.meshes = importer.asset.meshes.size();

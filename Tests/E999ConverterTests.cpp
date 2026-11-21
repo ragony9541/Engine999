@@ -153,6 +153,23 @@ int main(int argc, char** argv)
          Check(pixel(layered.coatTexture)==Bytes{64,128,0,255},"Clear coat map not packed (R coat, G roughness)");
          const auto sheen=pixel(layered.sheenTexture);Check(std::abs(int(sheen[0])-13)<=1&&std::abs(int(sheen[1])-55)<=1&&std::abs(int(sheen[2])-134)<=1&&sheen[3]==255,"Sheen map not packed (linear RGB, A roughness)");
          Check(pixel(layered.anisotropyTexture)==Bytes{64,128,192,255},"Anisotropy map not imported");}
+        // Displacement: an opaque material with a bumpy normal map gets a height map; --displace subdivides the mesh and moves
+        // its vertices along the normal by (height - 0.5) x amount, and turns parallax off for that material.
+        {e999::ConverterImage bumps;bumps.width=bumps.height=64;bumps.pixels.resize(64*64*4);
+         for(unsigned y=0;y<64;++y)for(unsigned x=0;x<64;++x){const float k=6.2831853f*4/64,dx=std::cos(k*x)*std::sin(k*y)*k*2,dy=std::sin(k*x)*std::cos(k*y)*k*2,l=std::sqrt(dx*dx+dy*dy+1);
+          const float n[3]={-dx/l,dy/l,1/l}; /* glTF: green points up (+v down the image) */for(int c=0;c<3;++c)bumps.pixels[(y*64+x)*4+c]=std::uint8_t((n[c]*.5f+.5f)*255+.5f);bumps.pixels[(y*64+x)*4+3]=255;}
+         const auto bumpPath=directory/"bumps.png";e999::SavePng(bumpPath,bumps);const auto bumpPng=Read(bumpPath);
+         Bytes bumpBin(bin.begin(),bin.end()-png.size());bumpBin.insert(bumpBin.end(),bumpPng.begin(),bumpPng.end());
+         const auto opaque=Replace(Replace(Json(3,3,bumpPng.size()),"\"alphaMode\":\"MASK\",\"alphaCutoff\":0.3,",""),"\"scale\":0.4","\"scale\":1");
+         Glb(input,opaque,bumpBin);const auto flatPath=directory/"relief_off.E999",reliefPath=directory/"relief_on.E999";
+         e999::ConvertGlb(input,flatPath);e999::ConversionOptions relief;relief.displace=.1f;relief.subdivide=3;const auto displaced=e999::ConvertGlb(input,reliefPath,relief);
+         const auto flat=e999::E999File::Load(flatPath),raised=e999::E999File::Load(reliefPath);
+         Check(flat.materials[0].heightScale>0&&!flat.materials[0].heightTexture.empty(),"Bumpy opaque normal map produced no height map");
+         Check(raised.materials[0].heightScale==0,"Displaced material kept its parallax");
+         Check(raised.meshes[0].vertices.size()>flat.meshes[0].vertices.size()*8&&raised.meshes[0].indices.size()==flat.meshes[0].indices.size()*64,"Displacement did not subdivide the mesh");
+         float lowest=1e9f,highest=-1e9f;for(const auto& v:raised.meshes[0].vertices){lowest=std::min(lowest,v.position[2]);highest=std::max(highest,v.position[2]);}
+         Check(highest-lowest>.01f&&highest-lowest<=.1f+1e-4f,("Displacement relief "+std::to_string(highest-lowest)+" m outside 0.01..0.1").c_str());
+         e999::ConversionOptions invalid;invalid.displace=-1;Reject([&]{e999::ConvertGlb(input,directory/"relief_bad.E999",invalid);});(void)displaced;}
         // KHR_texture_transform (Blender mapping nodes, Zero-Day): baked into the UVs, uv' = offset + R * (scale * uv).
         {auto transformed=[&](const std::string& baseColour,const std::string& others,bool required){std::string text=json;
              for(std::size_t at=0;(at=text.find("{\"index\":0",at))!=std::string::npos;at+=10){const bool base=text.compare(at-19,18,"\"baseColorTexture\"")==0;
