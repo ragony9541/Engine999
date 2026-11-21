@@ -152,7 +152,11 @@ int main(int argc, char** argv)
          auto pixel=[&](const std::string& relative){Check(!relative.empty(),"Layer map missing");const auto bytes=Read(directory/fs::u8path(relative));return e999::DecodeImage(bytes.data(),bytes.size()).pixels;};
          Check(pixel(layered.coatTexture)==Bytes{64,128,0,255},"Clear coat map not packed (R coat, G roughness)");
          const auto sheen=pixel(layered.sheenTexture);Check(std::abs(int(sheen[0])-13)<=1&&std::abs(int(sheen[1])-55)<=1&&std::abs(int(sheen[2])-134)<=1&&sheen[3]==255,"Sheen map not packed (linear RGB, A roughness)");
-         Check(pixel(layered.anisotropyTexture)==Bytes{64,128,192,255},"Anisotropy map not imported");}
+         Check(pixel(layered.anisotropyTexture)==Bytes{64,128,192,255},"Anisotropy map not imported");Check(!layered.coatNormal,"Coat normal flag set without a coat normal map");
+         // v10: the clear coat normal map XY (scale 0.5 baked around 0.5) goes into the coat map BA.
+         Glb(input,Replace(json,"\"doubleSided\":true}","\"doubleSided\":true,\"extensions\":{\"KHR_materials_clearcoat\":{\"clearcoatFactor\":1,\"clearcoatNormalTexture\":{\"index\":0,\"scale\":0.5}}}}"),bin);
+         const auto coatedPath=directory/"coated.E999";e999::ConvertGlb(input,coatedPath);const auto coated=e999::E999File::Load(coatedPath).materials[0];Check(coated.coatNormal,"Coat normal flag missing");
+         const auto coat=pixel(coated.coatTexture);Check(coat[0]==255&&coat[1]==255&&std::abs(int(coat[2])-96)<=1&&std::abs(int(coat[3])-128)<=1,"Clear coat normal not packed into BA");}
         // Displacement: an opaque material with a bumpy normal map gets a height map; --displace subdivides the mesh and moves
         // its vertices along the normal by (height - 0.5) x amount, and turns parallax off for that material.
         {e999::ConverterImage bumps;bumps.width=bumps.height=64;bumps.pixels.resize(64*64*4);
@@ -245,11 +249,11 @@ int main(int argc, char** argv)
            Check(std::abs(g[0]*v->normal[0]+g[1]*v->normal[1]+g[2]*v->normal[2])<1e-3f,"Tangent not perpendicular to the normal");Check((g[0]*t[0]+g[1]*t[1]+g[2]*t[2])/tl>.999f,"Tangent does not follow dP/du");}}}
         // Version 6 files carry fallback axes, which load as "no tangent" (w = 0).
         {auto bytes=Read(directory/"Cube.E999");Check(bytes.size()>8,"Converted file too small");std::uint32_t version=6;std::memcpy(bytes.data()+4,&version,4);
-         // Drop each material's v8 / v9 fields (height map, height scale, three layer maps, anisotropy) so the bytes are a real v6 file.
+         // Drop each material's v8 / v9 / v10 fields (height map, height scale, three layer maps, anisotropy, coat normal flag) so the bytes are a real v6 file.
          auto u32=[&](std::size_t at){std::uint32_t v;std::memcpy(&v,bytes.data()+at,4);return v;};auto text=[&](std::size_t& at){at+=4+u32(at);};
          const std::uint32_t meshCount=u32(16),materialCount=u32(20);std::size_t at=32;
          for(std::uint32_t m=0;m<meshCount;++m){text(at);const auto vertices=u32(at),indices=u32(at+4);at+=8+std::size_t(vertices)*96+std::size_t(indices)*4;Check(u32(at+4)==0,"Test cube has morphs");at+=8;}
-         for(std::uint32_t m=0;m<materialCount;++m){text(at);at+=56;for(int k=0;k<4;++k)text(at);at+=16+16;text(at);text(at);at+=4+24;const auto begin=at;text(at);at+=4;for(int k=0;k<3;++k)text(at);at+=8;bytes.erase(bytes.begin()+begin,bytes.begin()+at);at=begin;}
+         for(std::uint32_t m=0;m<materialCount;++m){text(at);at+=56;for(int k=0;k<4;++k)text(at);at+=16+16;text(at);text(at);at+=4+24;const auto begin=at;text(at);at+=4;for(int k=0;k<3;++k)text(at);at+=8+4;bytes.erase(bytes.begin()+begin,bytes.begin()+at);at=begin;}
          const auto size=static_cast<std::uint32_t>(bytes.size());std::memcpy(bytes.data()+8,&size,4);Write(directory/"CubeV6.E999",bytes);
          for(const auto& v:e999::E999File::Load(directory/"CubeV6.E999").meshes[0].vertices)Check(v.tangent[3]==0,"Version 6 tangent treated as valid");}
         // VRoid / VRM split one rig into several skins over the same bones: they import as one skeleton; skins that give a

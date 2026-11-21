@@ -199,7 +199,7 @@ namespace e999
             material.clearcoat = source.clearcoat; material.clearcoatRoughness = source.clearcoatRoughness;
             material.sheenColor = { source.sheenColor[0], source.sheenColor[1], source.sheenColor[2] }; material.sheenRoughness = source.sheenRoughness;
             material.coatTexture = loadTexture(source.coatTexture, TextureColorSpace::Linear); material.sheenTexture = loadTexture(source.sheenTexture, TextureColorSpace::Linear); material.anisotropyTexture = loadTexture(source.anisotropyTexture, TextureColorSpace::Linear);
-            material.anisotropyStrength = source.anisotropyStrength; material.anisotropyRotation = source.anisotropyRotation;
+            material.anisotropyStrength = source.anisotropyStrength; material.anisotropyRotation = source.anisotropyRotation; material.coatNormal = source.coatNormal && !source.coatTexture.empty();
             material.textureRequests = { sourceRequest(source.albedoTexture, TextureColorSpace::SRGB, source.alphaMasked ? source.alphaCutoff : 0.0f),
                 sourceRequest(source.normalTexture, TextureColorSpace::Linear), sourceRequest(source.roughnessTexture, TextureColorSpace::Linear),
                 sourceRequest(source.metallicTexture, TextureColorSpace::Linear), sourceRequest(source.emissiveTexture, TextureColorSpace::SRGB),

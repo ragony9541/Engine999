@@ -50,7 +50,7 @@ for (const auto& object : loaded.GetObjects())
 - PBR base color, roughness, metallic, normal strength, OPAQUE/MASK/BLEND, 양면 재질.
   BLEND는 Raster에서 정렬된 알파 블렌딩으로 그리고, 그림자와 RT에서는 0.5 기준 알파 테스트(잘라내기)로 처리한다.
 - 발광(emissiveFactor × KHR_materials_emissive_strength 0..1000, sRGB 발광 텍스처). RT에서는 광원으로도 샘플링한다.
-- AO 텍스처(occlusionTexture, R 채널), 클리어코트·시인·이방성(KHR_materials_clearcoat / sheen / anisotropy)의 계수와 텍스처. 텍스처는 재질마다 한 장씩으로 묶는다(E999.md v9). 클리어코트 노멀 맵은 경고 후 무시하고 기본 노멀을 쓴다.
+- AO 텍스처(occlusionTexture, R 채널), 클리어코트·시인·이방성(KHR_materials_clearcoat / sheen / anisotropy)의 계수와 텍스처. 텍스처는 재질마다 한 장씩으로 묶는다(E999.md v9). 클리어코트 노멀 맵(clearcoatNormalTexture)은 scale을 적용해 coat 맵의 BA 채널에 넣는다(E999.md v10).
 - 스킨·뼈 애니메이션·모프(스켈레탈 모델은 GLB 하나에 스켈레톤 하나, 뼈를 포함한 노드 256개까지, 정점당 뼈 4개, 파트당 모프 12개). 같은 뼈를 같은 바인드 포즈로 쓰는 스킨 여러 개(VRoid의 몸·얼굴·머리)는 한 스켈레톤으로 합친다. 정적 모델의 노드 애니메이션은 무시하고 정적 지오메트리로 가져온다.
 - VRoid / VRM 1.0 캐릭터: `.vrm`을 `.glb`로 복사한 뒤 `blender --background --factory-startup --python Tools/VrmToGlb.py -- 모델.glb 모델_engine.glb`로 얼굴 모프를 12개(Blink, MouthOpen, MouthI/U/E/O, Joy, Angry, Sorrow, Fun, Surprised, BlinkLeft)로 줄여 내보낸 뒤 변환한다. MToon 셰이딩과 흔들림 뼈 설정은 넘어오지 않는다.
 - 내장 PNG/JPEG. 알베도·노멀은 PNG로 변환하고, packed metallic/roughness는 G/B 채널을 각각 회색조 PNG로 분리한다.
@@ -82,7 +82,7 @@ E999Converter.exe Wall.glb Wall.E999 --displace 0.02 --subdivide 2
 PNG/JPEG가 아닌 이미지(KTX2/WebP), UV1 텍스처, 바인드 포즈가 서로 다른 스켈레톤 여러 개.
 
 다음은 경고를 출력하고 무시한다: 투과(transmission)·volume·specular·iridescence·dispersion·unlit 확장
-(금속/거칠기 기본 재질로 가져옴, 유리 재질은 Inspector에서 지정), 1.5가 아닌 IOR, 클리어코트 노멀 맵,
+(금속/거칠기 기본 재질로 가져옴, 유리 재질은 Inspector에서 지정), 1.5가 아닌 IOR,
 Blender 카메라·조명(에디터에서 다시 배치), 필터 설정(엔진의 anisotropic sampler 사용).
 임의의 Blender 노드 그래프를 그대로 변환하지는 않는다. GLB에 표현된 지원 PBR 데이터만 변환한다.
 

@@ -44,7 +44,11 @@ float3 CharacterDirect(ObjectData o,float3 p,float3 n,float3 t,float3 v,float3 c
 float ToonRamp(float3 n,float3 l,float soft,bool face){return face?1:smoothstep(-soft,soft,dot(n,l));}
 float3 ToonLobe(float3 color,float roughness,float3 n,float3 v,float3 l){float edge=.992-.06*roughness;return color/3.14159265+smoothstep(edge-.004,edge+.004,dot(n,normalize(l+v)))*(1-roughness)*.8;}
 float3 ToonRing(float3 color,float3 strand,float3 n,float3 v,float3 l){float3 t=normalize(strand+n*.25),h=normalize(l+v);float th=dot(t,h);return smoothstep(.93,.97,sqrt(saturate(1-th*th)))*lerp(color,1,.65)*.35*saturate(dot(n,l)*4);}
-float3 ToonLighting(ObjectData o,float3 p,float3 n,float3 g,float3 strand,float3 v,float3 color,float roughness,inout uint seed){
+// Hand-painted face shadow map (style bit 4, height table slot, face frame in layerTiling): like the Raster ToonFaceLight.
+float ToonFaceMap(ObjectData o,float2 uv,float3 l){const float3 forward=normalize(o.layerTiling.xyz);const uint packed=uint(o.layerTiling.w);float2 e=float2(packed>>12,packed&4095)/4095*2-1;float3 up=float3(e,1-abs(e.x)-abs(e.y));if(up.z<0)up.xy=(1-abs(up.yx))*float2(up.x>=0?1:-1,up.y>=0?1:-1);up=normalize(up);
+ const float3 right=normalize(cross(up,forward));float3 flat=l-up*dot(l,up);const float len=length(flat);if(len<1e-4)return 1;flat/=len;const float facing=dot(flat,forward),side=dot(flat,right);
+ const float threshold=materialTextures[NonUniformResourceIndex(o.textures2.w)].SampleLevel(wrapSampler,side>0?float2(1-uv.x,uv.y):uv,0).r,angle=acos(clamp(facing,-1,1))/3.14159265;return smoothstep(angle-.015,angle+.015,threshold);}
+float3 ToonLighting(ObjectData o,float3 p,float3 n,float3 g,float3 strand,float3 v,float3 color,float roughness,float2 uv,inout uint seed){
  const float soft=max(o.optical.z,.001),shade=o.optical.y,rim=o.optical.w;const uint style=uint(o.properties.w+.5);const bool face=(style&1)!=0,hair=(style&2)!=0;
  float3 direct=0,key=float3(0,1,0),keyLight=0;
  const LightList lightList=LightListAt(p);const uint lightLoops=LightLoopCount(lightList);
@@ -56,7 +60,8 @@ float3 ToonLighting(ObjectData o,float3 p,float3 n,float3 g,float3 strand,float3
    l=delta/d;const float cone=light.options.x>.5?smoothstep(light.options.y,light.directionInner.w,dot(-l,light.directionInner.xyz)):1,fade=saturate(1-pow(d/light.positionRange.w,4));
    incident=lightWeight*light.colorIntensity.rgb*light.colorIntensity.w*(fade*fade/max(d*d,.04))*cone;target=light.positionRange.xyz;shadow=shadow&&light.options.z>.5&&d>.06;}
   const float visible=shadow?dot(ShadowTransmittance(OffsetRayOrigin(p,dot(l,g)>0?g:-g)+l*.04,target),1./3):1;
-  direct+=(ToonLobe(color,roughness,n,v,l)*ToonRamp(n,l,soft,face)+(hair&&k==0?ToonRing(color,strand,n,v,l):0))*incident*smoothstep(.35,.65,visible);
+  const float faceMap=((style&4)!=0&&o.textures2.w!=RT_NO_TEXTURE)?ToonFaceMap(o,uv,l):1;
+  direct+=(ToonLobe(color,roughness,n,v,l)*ToonRamp(n,l,soft,face)+(hair&&k==0?ToonRing(color,strand,n,v,l):0))*incident*smoothstep(.35,.65,visible)*faceMap;
  }
  // Flat sky light (Raster: irradiance pulled 70% toward straight up), lifted by the shade setting and kept saturated.
  const float3 sky=lerp(Sky(n),Sky(float3(0,1,0)),.7);

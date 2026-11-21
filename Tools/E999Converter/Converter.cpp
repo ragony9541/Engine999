@@ -263,7 +263,7 @@ namespace e999
             }
             // Layer maps (v9): channels taken from up to four glTF texture views into one linear RGBA PNG at the largest
             // source size (bilinear, wrapping). A channel without a texture is `constant` (0..1). sRGB sources are linearised.
-            struct PackChannel { const cgltf_texture_view* view = nullptr; int channel = 0; bool srgb = false; float constant = 1; };
+            struct PackChannel { const cgltf_texture_view* view = nullptr; int channel = 0; bool srgb = false; float constant = 1; float scale = 1; }; // scale: around 0.5 (tangent-space normal XY)
             std::map<const cgltf_image*, ConverterImage> packSources;
             const ConverterImage& PackSource(const cgltf_texture_view& view)
             {
@@ -294,7 +294,7 @@ namespace e999
                             const int x0 = int(std::floor(fx)), y0 = int(std::floor(fy)); const float ax = fx - x0, ay = fy - y0;
                             auto at = [&](int px, int py) { px = (px % int(image->width) + int(image->width)) % int(image->width); py = (py % int(image->height) + int(image->height)) % int(image->height);
                                 float s = image->pixels[(size_t(py) * image->width + px) * 4 + c.channel] / 255.f; return c.srgb ? (s <= .04045f ? s / 12.92f : std::pow((s + .055f) / 1.055f, 2.4f)) : s; };
-                            v = (at(x0, y0) * (1 - ax) + at(x0 + 1, y0) * ax) * (1 - ay) + (at(x0, y0 + 1) * (1 - ax) + at(x0 + 1, y0 + 1) * ax) * ay;
+                            v = (at(x0, y0) * (1 - ax) + at(x0 + 1, y0) * ax) * (1 - ay) + (at(x0, y0 + 1) * (1 - ax) + at(x0 + 1, y0 + 1) * ax) * ay; if (c.scale != 1) v = .5f + (v - .5f) * c.scale;
                         }
                         out.pixels[(size_t(y) * w + x) * 4 + k] = std::uint8_t(std::clamp(v, 0.f, 1.f) * 255 + .5f);
                     }
@@ -323,8 +323,9 @@ namespace e999
                     if (s.has_clearcoat)
                     {
                         m.clearcoat = std::clamp(s.clearcoat.clearcoat_factor, 0.0f, 1.0f); m.clearcoatRoughness = std::clamp(s.clearcoat.clearcoat_roughness_factor, 0.0f, 1.0f);
-                        m.coatTexture = Pack({PackChannel{&s.clearcoat.clearcoat_texture, 0}, PackChannel{&s.clearcoat.clearcoat_roughness_texture, 1}, PackChannel{nullptr, 0, false, 0}, PackChannel{nullptr, 0, false, 1}});
-                        if (s.clearcoat.clearcoat_normal_texture.texture) result.warnings.push_back("Clear coat normal maps are not imported; the coat uses the base normal.");
+                        // v10: the clear coat normal map XY (its scale baked in) goes into the coat map BA.
+                        const auto& coatNormal = s.clearcoat.clearcoat_normal_texture; m.coatNormal = coatNormal.texture != nullptr;
+                        m.coatTexture = Pack({PackChannel{&s.clearcoat.clearcoat_texture, 0}, PackChannel{&s.clearcoat.clearcoat_roughness_texture, 1}, m.coatNormal ? PackChannel{&coatNormal, 0, false, .5f, coatNormal.scale} : PackChannel{nullptr, 0, false, 0}, m.coatNormal ? PackChannel{&coatNormal, 1, false, .5f, coatNormal.scale} : PackChannel{nullptr, 0, false, 1}});
                     }
                     if (s.has_sheen)
                     {

@@ -78,6 +78,7 @@ namespace e999
         // tangent-space direction (0..1 -> -1..1) / B strength. anisotropyStrength 0..1, rotation (radians) of the direction.
         std::shared_ptr<const Texture> coatTexture, sheenTexture, anisotropyTexture;
         float anisotropyStrength = 0, anisotropyRotation = 0;
+        bool coatNormal = false; // coatTexture BA = clear coat normal XY (tangent space, E999 v10)
         // Authored detail normal map tiled detailMapScale times per UV unit, blended by detailMapStrength 0..1 (script).
         // Wrinkle normal map (base UVs) blended in by wrinkleWeight 0..1, e.g. a facial expression weight (script).
         std::shared_ptr<const Texture> detailTexture, wrinkleTexture;

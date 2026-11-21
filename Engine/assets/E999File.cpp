@@ -169,7 +169,7 @@ namespace e999
             w.Floats(m.emissive); w.F32(m.emissiveStrength); w.String(m.emissiveTexture); w.String(m.occlusionTexture); w.F32(m.occlusionStrength);
             w.F32(m.clearcoat); w.F32(m.clearcoatRoughness); w.Floats(m.sheenColor); w.F32(m.sheenRoughness);
             w.String(m.heightTexture); w.F32(m.heightScale);
-            w.String(m.coatTexture); w.String(m.sheenTexture); w.String(m.anisotropyTexture); w.F32(m.anisotropyStrength); w.F32(m.anisotropyRotation);
+            w.String(m.coatTexture); w.String(m.sheenTexture); w.String(m.anisotropyTexture); w.F32(m.anisotropyStrength); w.F32(m.anisotropyRotation); w.U32(m.coatNormal ? 1u : 0u);
         }
         for (const auto& o : asset.objects)
         {
@@ -230,7 +230,7 @@ namespace e999
             if(version>=5){r.Floats(m.emissive);m.emissiveStrength=r.F32();m.emissiveTexture=r.String();m.occlusionTexture=r.String();m.occlusionStrength=r.F32();}
             if(version>=6){m.clearcoat=r.F32();m.clearcoatRoughness=r.F32();r.Floats(m.sheenColor);m.sheenRoughness=r.F32();}
             if(version>=8){m.heightTexture=r.String();m.heightScale=r.F32();}
-            if(version>=9){m.coatTexture=r.String();m.sheenTexture=r.String();m.anisotropyTexture=r.String();m.anisotropyStrength=r.F32();m.anisotropyRotation=r.F32();}
+            if(version>=9){m.coatTexture=r.String();m.sheenTexture=r.String();m.anisotropyTexture=r.String();m.anisotropyStrength=r.F32();m.anisotropyRotation=r.F32();}if(version>=10){const auto coatNormal=r.U32();Require(coatNormal<=1,"coat normal flag not 0/1");m.coatNormal=coatNormal==1;}
             asset.materials.push_back(std::move(m));
         }
         for (std::uint32_t i = 0; i < objects; ++i)

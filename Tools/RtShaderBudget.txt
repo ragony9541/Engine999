@@ -18,8 +18,8 @@ PureRtBloom.cso 9937
 PureRtDenoise.cso 6422
 # 2026-10-25: emissive triangle world-vertex cache pass (8288 B + 5%).
 PureRtEmissiveCache.cso 8702
-PureRtGiSpatial.cso 91653
-PureRtHistorySurface.cso 47298
+PureRtGiSpatial.cso 97900
+PureRtHistorySurface.cso 50900
 PureRtMotionBlur.cso 13322
 PureRtNrcComposite.cso 9472
 PureRtNrcQuery.cso 989888
@@ -48,7 +48,7 @@ RtSkin.cso 9463
 RtParticles.cso 5331
 PureRtLobes.cso 1028818
 # 2026-10-18: experimental RTX Neural Shading variant (preview DXC, SM 6.10), current + 5%.
-PureRtNeural.cso 1039188
+PureRtNeural.cso 1091400
 # 2026-10-19: post-process firefly removal (8-neighbour clamp in BasePostHdr) grew the small Bloom /
 # MotionBlur / Tone / Exposure shaders by a few KB (PSO cost negligible); re-based to current + 5%.
 # Same day: second-rank bright/dark speck clamp in BasePostHdr; re-based again to current + 5%.
@@ -58,3 +58,5 @@ PureRtLightGrid.cso 9320
 PureRtToonOutline.cso 7825
 # 2026-11-22: GPU cloth solver (built with the DXR shaders, not ray tracing), current + 5%.
 ClothCompute.cso 20186
+# 2026-11-22: RT face shadow map, procedural weave / pore detail ([loop] cells) and clear coat normal map:
+# GiSpatial, HistorySurface and Neural raised to current + 5%.

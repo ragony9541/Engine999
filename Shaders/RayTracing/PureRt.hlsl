@@ -283,12 +283,23 @@ float3 SampleVisibleGgx(float3 n,float3 v,float alpha,inout uint seed) {
 // Layer maps of non-terrain objects (16-bit table slots, 0xffff = none): terrainNormals.y coat | sheen << 16,
 // .z anisotropy | detail << 16, .w wrinkle. Detail / wrinkle normal maps apply in every variant (LayerNormals).
 uint CharacterType(ObjectData o);
-uint LayerSlot(ObjectData o,uint which){if((uint(o.uvMesh.w)&32768)!=0)return RT_NO_TEXTURE;const uint packed=which<2?o.terrainNormals.y:which<4?o.terrainNormals.z:o.terrainNormals.w;const uint slot=(which&1)!=0?packed>>16:packed&65535;return slot==65535?RT_NO_TEXTURE:slot;}
+uint LayerSlot(ObjectData o,uint which){if((uint(o.uvMesh.w)&32768)!=0)return RT_NO_TEXTURE;const uint packed=which<2?o.terrainNormals.y:which<4?o.terrainNormals.z:o.terrainNormals.w;const uint slot=(which&1)!=0?packed>>16:packed&65535;return slot==65535?RT_NO_TEXTURE:slot&16383;} // bit 15 of the coat slot: its BA hold the coat normal
 float4 LayerSample(uint slot,float2 uv,float footprint){return materialTextures[NonUniformResourceIndex(slot)].SampleLevel(wrapSampler,uv,TableLod(slot,footprint));}
 // Authored detail normal map (tiled optical.x times, strength properties.z) and wrinkle map (weight properties.w); t: unit tangent.
+// Procedural micro detail (uvMesh.w bits 17-18 kind 1 weave / 2 pores, 19-23 strength; repeats half in terrainNormals.w >> 16),
+// the Raster DetailHeight pattern bump-mapped by finite differences along the UV tangent frame and faded where it would alias.
+float DetailHash(float2 p){return frac(sin(dot(p,float2(127.1,311.7)))*43758.5453);}
+float DetailHeight(float2 uv,uint kind){
+    if(kind==1){const float2 cell=floor(uv);const float over=fmod(abs(cell.x+cell.y),2)<1?1:0;const float warp=sqrt(abs(sin(3.14159265*uv.y))),weft=sqrt(abs(sin(3.14159265*uv.x)));return lerp(weft*.6,warp,over)*(.75+.25*sin(3.14159265*(over>.5?uv.x:uv.y)));}
+    const float2 cell=floor(uv),f=frac(uv);float nearest=1;[loop]for(int k=0;k<9;++k){const float2 offset=float2(k%3,k/3)-1,c=offset+float2(DetailHash(cell+offset),DetailHash(cell+offset+17.3))*.8+.1;nearest=min(nearest,length(f-c));}
+    return -smoothstep(.32,0,nearest);
+}
 float3 LayerNormals(ObjectData o,float2 uv,float footprint,float3 n,float3 t){
-    [branch]if(o.emissionGlass.w>.5||CharacterType(o)==4||(o.terrainNormals.z>>16)==65535&&(o.terrainNormals.w&65535)==65535)return n;
+    const uint detailKind=(uint(o.uvMesh.w)>>17)&3;
+    [branch]if(o.emissionGlass.w>.5||CharacterType(o)==4||detailKind==0&&(o.terrainNormals.z>>16)==65535&&(o.terrainNormals.w&65535)==65535)return n;
     const float3 b=cross(n,t);
+    [branch]if(detailKind!=0){const float scale=f16tof32(o.terrainNormals.w>>16),fade=saturate(1.5-footprint*scale*2);[branch]if(fade>0){const float2 p=uv*scale;const float e=.04;float3 h;[loop]for(uint k=0;k<3;++k)h[k]=DetailHeight(p+float2(k==1?e:0,k==2?e:0),detailKind);
+        const float2 slope=(h.yz-h.x)/e*(float((uint(o.uvMesh.w)>>19)&31)/31*.35*fade);n=normalize(n-t*slope.x-b*slope.y);}}
     uint slot=LayerSlot(o,3);[branch]if(slot!=RT_NO_TEXTURE&&o.properties.z>0){const float s=o.optical.x;float3 m=LayerSample(slot,uv*s,footprint*s).xyz*2-1;m.xy*=o.properties.z;n=normalize(t*m.x+b*m.y+n*max(m.z,.05));}
     slot=LayerSlot(o,4);[branch]if(slot!=RT_NO_TEXTURE&&o.properties.w>0){float3 m=LayerSample(slot,uv,footprint).xyz*2-1;m.xy*=o.properties.w;n=normalize(t*m.x+b*m.y+n*max(m.z,.05));}
     return n;
@@ -302,12 +313,15 @@ float3 LayerNormals(ObjectData o,float2 uv,float footprint,float3 n,float3 t){
 // base by (1-coat F(v))(1-coat F(l)). Sheen: Charlie distribution with Neubelt visibility; the
 // base is scaled by an approximate sheen albedo. Anisotropy (KHR_materials_anisotropy: alpha along the direction
 // = mix(alpha, 1, strength^2), across = alpha) replaces the base GGX: BaseGgx evaluates it and SampleBaseGgx samples it.
-struct ShadingLobes{float coat,coatAlpha,sheenAlpha;float3 sheen;float aniso;float3 anisoT;};
+// coatN: the clear coat normal map at a hit (0: the shading normal; reconstructed surfaces keep the shading normal).
+struct ShadingLobes{float coat,coatAlpha,sheenAlpha;float3 sheen;float aniso;float3 anisoT;float3 coatN;};
 static ShadingLobes rtLobes=(ShadingLobes)0;
-void SetLobes(ObjectData o){const float4 lobes=(uint(o.uvMesh.w)&32768)!=0?0:o.layerTiling;rtLobes.coat=lobes.x;rtLobes.coatAlpha=max(lobes.y*lobes.y,.0009);rtLobes.sheenAlpha=max(lobes.z*lobes.z,.0049);const uint s=asuint(lobes.w);rtLobes.sheen=float3(s&255,(s>>8)&255,(s>>16)&255)/255;rtLobes.aniso=0;rtLobes.anisoT=0;}
+float3 CoatNormal(float3 n){return any(rtLobes.coatN!=0)?rtLobes.coatN:n;}
+void SetLobes(ObjectData o){const float4 lobes=(uint(o.uvMesh.w)&32768)!=0?0:o.layerTiling;rtLobes.coat=lobes.x;rtLobes.coatAlpha=max(lobes.y*lobes.y,.0009);rtLobes.sheenAlpha=max(lobes.z*lobes.z,.0049);const uint s=asuint(lobes.w);rtLobes.sheen=float3(s&255,(s>>8)&255,(s>>16)&255)/255;rtLobes.aniso=0;rtLobes.anisoT=0;rtLobes.coatN=0;}
 void SetLobesAt(ObjectData o,float2 uv,float footprint,float3 n,float3 t){
     SetLobes(o);[branch]if((uint(o.uvMesh.w)&32768)!=0||o.emissionGlass.w>.5||CharacterType(o)!=0)return;
-    uint slot=LayerSlot(o,0);[branch]if(slot!=RT_NO_TEXTURE){const float2 c=LayerSample(slot,uv,footprint).rg;rtLobes.coat*=c.r;rtLobes.coatAlpha=max(rtLobes.coatAlpha*c.g*c.g,.0009);}
+    uint slot=LayerSlot(o,0);[branch]if(slot!=RT_NO_TEXTURE){const float4 c=LayerSample(slot,uv,footprint);rtLobes.coat*=c.r;rtLobes.coatAlpha=max(rtLobes.coatAlpha*c.g*c.g,.0009);
+        [branch]if((o.terrainNormals.y&32768)!=0&&rtLobes.coat>0){const float2 m=c.ba*2-1;rtLobes.coatN=normalize(t*m.x+cross(n,t)*m.y+n*sqrt(saturate(1-dot(m,m))));}}
     slot=LayerSlot(o,1);[branch]if(slot!=RT_NO_TEXTURE){const float4 s=LayerSample(slot,uv,footprint);rtLobes.sheen*=s.rgb;rtLobes.sheenAlpha=max(rtLobes.sheenAlpha*s.a*s.a,.0049);}
     float strength=saturate(o.optical.z);float2 direction=float2(1,0);
     slot=LayerSlot(o,2);[branch]if(slot!=RT_NO_TEXTURE){const float3 a=LayerSample(slot,uv,footprint).rgb;direction=a.rg*2-1;strength*=a.b;}
@@ -338,14 +352,16 @@ void LayerLobes(float3 n,float3 v,float3 l,float roughness,inout float3 specular
     const float ndl=max(dot(n,l),1e-6),ndv=max(dot(n,v),1e-6);const float3 h=normalize(v+l);const float ndh=saturate(dot(n,h)),vdh=saturate(dot(v,h));
     [branch]if(any(rtLobes.sheen>0)){const float inverse=1/rtLobes.sheenAlpha,distribution=(2+inverse)*pow(max(1-ndh*ndh,1e-6),.5*inverse)/6.2831853,visibility=1/(4*(ndl+ndv-ndl*ndv));
         const float scale=1-max(rtLobes.sheen.r,max(rtLobes.sheen.g,rtLobes.sheen.b))*.157;specular*=scale;diffuse=diffuse*scale+rtLobes.sheen*distribution*visibility;}
-    [branch]if(rtLobes.coat>0){const float a2=rtLobes.coatAlpha*rtLobes.coatAlpha,denominator=ndh*ndh*(a2-1)+1,distribution=a2/(3.14159265*denominator*denominator);
-        const float fresnel=.04+.96*pow(1-vdh,5),attenuation=(1-rtLobes.coat*(.04+.96*pow(1-ndv,5)))*(1-rtLobes.coat*(.04+.96*pow(1-ndl,5)));
-        specular=specular*attenuation+rtLobes.coat*distribution*SmithG1(ndl,a2)*SmithG1(ndv,a2)*fresnel/(4*ndl*ndv);diffuse*=attenuation;
-        const float coatProbability=CoatProbability();pdf=(1-coatProbability)*pdf+coatProbability*distribution*SmithG1(ndv,a2)/(4*ndv);}
+    [branch]if(rtLobes.coat>0){const float3 cn=CoatNormal(n);const float cdl=max(dot(cn,l),1e-6),cdv=max(dot(cn,v),1e-6),cdh=saturate(dot(cn,h));
+        const float a2=rtLobes.coatAlpha*rtLobes.coatAlpha,denominator=cdh*cdh*(a2-1)+1,distribution=a2/(3.14159265*denominator*denominator);
+        const float fresnel=.04+.96*pow(1-vdh,5),attenuation=(1-rtLobes.coat*(.04+.96*pow(1-cdv,5)))*(1-rtLobes.coat*(.04+.96*pow(1-cdl,5)));
+        specular=specular*attenuation+rtLobes.coat*distribution*SmithG1(cdl,a2)*SmithG1(cdv,a2)*fresnel/(4*cdl*cdv);diffuse*=attenuation;
+        const float coatProbability=CoatProbability();pdf=(1-coatProbability)*pdf+coatProbability*distribution*SmithG1(cdv,a2)/(4*cdv);}
 }
 #else
-struct ShadingLobes{float coat,coatAlpha,sheenAlpha;float3 sheen;float aniso;float3 anisoT;};
-static const ShadingLobes rtLobes={0,1,1,float3(0,0,0),0,float3(0,0,0)};
+struct ShadingLobes{float coat,coatAlpha,sheenAlpha;float3 sheen;float aniso;float3 anisoT;float3 coatN;};
+static const ShadingLobes rtLobes={0,1,1,float3(0,0,0),0,float3(0,0,0),float3(0,0,0)};
+float3 CoatNormal(float3 n){return n;}
 void SetLobes(ObjectData o){}
 void SetLobesAt(ObjectData o,float2 uv,float footprint,float3 n,float3 t){}
 float3 PackLobes(){return 0;}
@@ -706,7 +722,7 @@ uint flags=(uint)o.uvMesh.w;
             ray.Origin=OffsetRayOrigin(p,dot(ray.Direction,geometricNormal)>0?geometricNormal:-geometricNormal);ray.TMin=.00001;continue;
         }
         if(character==4){// toon: stylised, noise-free; the path ends on the character
-            float3 lighting=hitEmission+ToonLighting(o,p,n,geometricNormal,characterTangent,-ray.Direction,color,roughness,seed);
+            float3 lighting=hitEmission+ToonLighting(o,p,n,geometricNormal,characterTangent,-ray.Direction,color,roughness,uv,seed);
             {float3 added=ClampIndirect(throughput*lighting,bounce);radiance+=added;if(giCandidate)giTail+=added;}
             if(bounce==0){primaryDiffuse=0;primarySpecularRadiance=0;primaryEmission=lighting;primaryDiffuseFraction=0;}
 #if E999_NRC_SHADER
@@ -796,7 +812,7 @@ uint flags=(uint)o.uvMesh.w;
         }
         // One VNDF sample serves the base specular and the clear coat (coat chosen with CoatProbability).
         SetLobesAt(o,uv,footprint,n,characterTangent);const bool coatLobe=rtLobes.coat>0&&Random(seed)<CoatProbability();bool sampledSpecular=coatLobe||lobeChoice<specularProbability;if(bounce==0)primarySpecular=sampledSpecular;
-        if(sampledSpecular){float3 sampledH=coatLobe?SampleVisibleGgx(n,v,rtLobes.coatAlpha,seed):SampleBaseGgx(n,v,roughness,seed);next=reflect(ray.Direction,sampledH);}
+        if(sampledSpecular){float3 sampledH=coatLobe?SampleVisibleGgx(CoatNormal(n),v,rtLobes.coatAlpha,seed):SampleBaseGgx(n,v,roughness,seed);next=reflect(ray.Direction,sampledH);}
         else {float3 x=normalize(cross(abs(n.z)<.999?float3(0,0,1):float3(0,1,0),n));float3 y=cross(n,x);float radius=sqrt(Random(seed)),angle=6.2831853*Random(seed);next=x*(radius*cos(angle))+y*(radius*sin(angle))+n*sqrt(max(0,1-radius*radius));}
         float ndl=dot(n,next),ndv=max(dot(n,v),1e-6);
         if(ndl<=0) {

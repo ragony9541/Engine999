@@ -75,6 +75,7 @@ int main(){try{
       auto mean=[&](UINT x0,UINT x1){double s=0;unsigned n=0;for(UINT y=48;y<80;++y)for(UINT x=x0;x<x1;++x){s+=pixels[(size_t(y)*size+x)*4+1];++n;}return s/n;};return std::make_pair(mean(30,58),mean(70,98));};
      const auto on=Halves(device,context,{255,255,255},{0,0,0},TextureColorSpace::Linear);
      auto [plainLeft,plainRight]=rtHalves([&](Material&){});
+     const auto coatMap=[&]{std::vector<std::uint8_t> rgba;for(unsigned y=0;y<16;++y)for(unsigned x=0;x<16;++x)rgba.insert(rgba.end(),{255,255,std::uint8_t(x<8?200:128),128});return std::make_shared<Texture>(device,context,16,16,rgba,TextureColorSpace::Linear);}();
      auto [coatLeft,coatRight]=rtHalves([&](Material& m){m.clearcoat=1;m.clearcoatRoughness=.05f;m.coatTexture=on;});
      auto [sheenLeft,sheenRight]=rtHalves([&](Material& m){m.sheenColor={1,1,1};m.sheenRoughness=.4f;m.sheenTexture=on;});
      auto [isoLeft,isoRight]=rtHalves([&](Material& m){m.metallic=1;m.baseColor={.9f,.9f,.9f,1};m.roughness=.3f;});
@@ -82,7 +83,18 @@ int main(){try{
      auto [detailLeft,detailRight]=rtHalves([&](Material& m){m.metallic=1;m.baseColor={.9f,.9f,.9f,1};m.roughness=.3f;m.detailTexture=Halves(device,context,{200,128,220},{128,128,255},TextureColorSpace::Linear);m.detailMapScale=1;m.detailMapStrength=1;});
      std::cout<<"RT plain "<<plainLeft<<" / "<<plainRight<<", coat map "<<coatLeft<<" / "<<coatRight<<", sheen map "<<sheenLeft<<" / "<<sheenRight<<", anisotropy "<<anisoLeft<<" / "<<anisoRight<<" (isotropic "<<isoLeft<<" / "<<isoRight<<"), detail map "<<detailLeft<<" / "<<detailRight<<'\n';
      Need(std::abs(plainLeft-plainRight)<25,"RT plain halves differ");Need(std::abs(coatLeft-plainLeft)>3&&std::abs(coatRight-plainRight)<2,"RT clear coat map did not mask the coat");Need(std::abs(sheenLeft-plainLeft)>3&&std::abs(sheenRight-plainRight)<2,"RT sheen map did not mask the sheen");
-     Need(std::abs(anisoLeft-isoLeft)>2&&std::abs(anisoRight-isoRight)<2,"RT anisotropy map did not change only its half");Need(std::abs(detailLeft-detailRight)>4,"RT detail normal map not applied");}
+     Need(std::abs(anisoLeft-isoLeft)>2&&std::abs(anisoRight-isoRight)<2,"RT anisotropy map did not change only its half");Need(std::abs(detailLeft-detailRight)>4,"RT detail normal map not applied");
+     // E999 v10 clear coat normal (coat map BA): tilted on the left half, flat on the right.
+     auto [coatFlatLeft,coatFlatRight]=rtHalves([&](Material& m){m.clearcoat=1;m.clearcoatRoughness=.05f;m.coatTexture=coatMap;});
+     auto [coatBumpLeft,coatBumpRight]=rtHalves([&](Material& m){m.clearcoat=1;m.clearcoatRoughness=.05f;m.coatTexture=coatMap;m.coatNormal=true;});
+     std::cout<<"RT coat normal off "<<coatFlatLeft<<" / "<<coatFlatRight<<", on "<<coatBumpLeft<<" / "<<coatBumpRight<<'\n';
+     Need(std::abs(coatBumpLeft-coatFlatLeft)>1.5&&std::abs(coatBumpRight-coatFlatRight)<1.5,"RT clear coat normal map not applied to its half");
+     // Procedural micro detail (weave / pores): the image changes pixel by pixel against no detail.
+     auto rtImage=[&](unsigned kind){Scene scene;SceneObject o;o.mesh=cube;o.material.baseColor={.9f,.9f,.9f,1};o.material.metallic=1;o.material.roughness=.3f;o.material.detail=kind;o.material.detailScale=12;o.material.detailStrength=1;scene.Add(o);Light light;light.position={.3f,.4f,-1.2f};light.range=10;light.intensity=4;light.castsShadow=false;scene.AddLight(light);
+      renderer.Prepare(device,context,scene);renderer.SetAccumulationEnabled(false);renderer.SetAccumulationEnabled(true);for(int frame=0;frame<24;++frame)context.RenderRt(target.Get(),renderer,scene,camera.GetViewProjection(1),camera.GetPosition(),false);return Pixels(device,context,target.Get());};
+     auto change=[&](const std::vector<unsigned char>& a,const std::vector<unsigned char>& b){double s=0;unsigned n=0;for(UINT y=40;y<88;++y)for(UINT x=40;x<88;++x){s+=std::abs(int(a[(size_t(y)*size+x)*4+1])-int(b[(size_t(y)*size+x)*4+1]));++n;}return s/n;};
+     const auto none=rtImage(0),noneAgain=rtImage(0),weave=rtImage(1),pores=rtImage(2);const double noise=change(none,noneAgain),weaveChange=change(none,weave),poreChange=change(none,pores);
+     std::cout<<"RT procedural detail change: noise "<<noise<<", weave "<<weaveChange<<", pores "<<poreChange<<'\n';Need(weaveChange>noise+3&&poreChange>noise+3,"RT procedural detail not applied");}
     // 4) Layer maps (E999 v9 / script): a white-left / black-right map turns the layer on only on the left half of the front face.
     {auto halves=[&](auto setup){Scene scene;SceneObject o;o.mesh=cube;o.material.baseColor={.15f,.15f,.15f,1};o.material.roughness=.85f;setup(o.material);scene.Add(o);return std::make_pair(render(scene,30,58),render(scene,70,98));};
      const auto on=Halves(device,context,{255,255,255},{0,0,0},TextureColorSpace::Linear);
@@ -96,7 +108,13 @@ int main(){try{
      auto [anisoLeft,anisoRight]=halves([&](Material& m){m.metallic=1;m.baseColor={.9f,.9f,.9f,1};m.roughness=.35f;m.anisotropyStrength=1;m.anisotropyTexture=Halves(device,context,{255,128,255},{255,128,0},TextureColorSpace::Linear);});
      auto [detailLeft,detailRight]=halves([&](Material& m){m.baseColor={.9f,.9f,.9f,1};m.roughness=.9f;m.detailTexture=Halves(device,context,{128,250,140},{128,128,255},TextureColorSpace::Linear);m.detailMapScale=1;m.detailMapStrength=1;});
      std::cout<<"raster anisotropy left "<<anisoLeft[1]<<" (isotropic "<<isoLeft[1]<<") right "<<anisoRight[1]<<", detail map left "<<detailLeft[1]<<" right "<<detailRight[1]<<'\n';
-     Need(std::abs(anisoLeft[1]-isoLeft[1])>2&&std::abs(anisoRight[1]-isoRight[1])<2,"Raster anisotropy map did not change only its half");Need(std::abs(detailLeft[1]-detailRight[1])>4,"Raster detail normal map not applied");}
+     Need(std::abs(anisoLeft[1]-isoLeft[1])>2&&std::abs(anisoRight[1]-isoRight[1])<2,"Raster anisotropy map did not change only its half");Need(std::abs(detailLeft[1]-detailRight[1])>4,"Raster detail normal map not applied");
+     // E999 v10 clear coat normal (coat map BA): tilted on the left half, flat on the right.
+     const auto coatMap=[&]{std::vector<std::uint8_t> rgba;for(unsigned y=0;y<16;++y)for(unsigned x=0;x<16;++x)rgba.insert(rgba.end(),{255,255,std::uint8_t(x<8?250:128),128});return std::make_shared<Texture>(device,context,16,16,rgba,TextureColorSpace::Linear);}();
+     auto [coatFlatLeft,coatFlatRight]=halves([&](Material& m){m.clearcoat=1;m.clearcoatRoughness=.05f;m.coatTexture=coatMap;});
+     auto [coatBumpLeft,coatBumpRight]=halves([&](Material& m){m.clearcoat=1;m.clearcoatRoughness=.05f;m.coatTexture=coatMap;m.coatNormal=true;});
+     std::cout<<"raster coat normal off "<<coatFlatLeft[1]<<" / "<<coatFlatRight[1]<<", on "<<coatBumpLeft[1]<<" / "<<coatBumpRight[1]<<'\n';
+     Need(std::abs(coatBumpLeft[1]-coatFlatLeft[1])>.8&&std::abs(coatBumpRight[1]-coatFlatRight[1])<.3,"Raster clear coat normal map not applied to its half");}
     context.WaitForGpu();for(UINT64 i=0;i<messages->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T bytes=0;messages->GetMessage(i,nullptr,&bytes);std::vector<unsigned char> storage(bytes);auto* message=reinterpret_cast<D3D12_MESSAGE*>(storage.data());Check(messages->GetMessage(i,message,&bytes));if(message->Severity<=D3D12_MESSAGE_SEVERITY_ERROR)throw std::runtime_error(message->pDescription);}
     std::cout<<"Raster emission / occlusion / height maps and RT height maps passed.\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -70,6 +70,8 @@ namespace e999
         // anisotropyStrength 0..1 and anisotropyRotation (radians, around the normal from the tangent).
         std::string coatTexture, sheenTexture, anisotropyTexture;
         float anisotropyStrength = 0, anisotropyRotation = 0;
+        // Version 10: coatNormal = the coat map's BA hold the clear coat normal XY in tangent space (0..1 -> -1..1, scale baked in).
+        bool coatNormal = false;
         // Terrain (B-4): generated from a .e999terrain descriptor, never written to E999 files.
         // The RGBA splat map weights layers 0..3 (tiled every layerMeters, own roughness).
         bool terrain = false;
@@ -110,7 +112,7 @@ namespace e999
     public:
         // Version 7 (C-10): tangents are UV tangents (glTF or MikkTSpace) when w is +-1 and absent when
         // w is 0. Earlier files load with w = 0, so their old fallback axes are never used.
-        static constexpr std::uint32_t Version = 9;
+        static constexpr std::uint32_t Version = 10;
         static void Save(const std::filesystem::path& path, const ModelAsset& asset);
         static ModelAsset Load(const std::filesystem::path& path);
         static void Validate(const ModelAsset& asset);

@@ -212,7 +212,7 @@ float3 EvaluateDirect(float3 color, float roughness, float metallic, float3 n, f
 }
 
 // Layer lobes of generic materials (glTF clear coat / sheen / anisotropy), set per pixel by ShadeSurface.
-static float gCoat=0,gCoatAlpha=.002,gSheenAlpha=.09,gAniso=0;static float3 gSheen=0,gAnisoT=float3(1,0,0),gAnisoB=float3(0,0,1);
+static float gCoat=0,gCoatAlpha=.002,gSheenAlpha=.09,gAniso=0;static float3 gSheen=0,gAnisoT=float3(1,0,0),gAnisoB=float3(0,0,1),gCoatN=0; // gCoatN: clear coat normal map (0 = the shading normal)
 // Anisotropic GGX base (KHR_materials_anisotropy: alpha along the direction = mix(alpha, 1, strength^2), across = alpha), a Charlie sheen with the
 // Neubelt visibility (the base loses a little energy under it) and a clear coat (IOR 1.5, Kelemen visibility) on top.
 float3 EvaluateLayered(float3 color,float roughness,float metallic,float3 n,float3 v,float3 l,float dielectric)
@@ -223,7 +223,7 @@ float3 EvaluateLayered(float3 color,float roughness,float metallic,float3 n,floa
   const float3 f0=lerp(dielectric.xxx,color,metallic),F=f0+(1-f0)*pow(1-vdh,5);base=((1-F)*(1-metallic)*color/3.14159265+D*vis*F)*ndl;}
  else base=EvaluateDirect(color,roughness,metallic,n,v,l,dielectric);
  [branch]if(any(gSheen>0)){const float r=gSheenAlpha,sinH=sqrt(saturate(1-ndh*ndh)),D=(2+1/r)*pow(max(sinH,1e-4),1/r)/(2*3.14159265),vis=1/max(4*(ndl+ndv-ndl*ndv),1e-4);base=base*(1-max(gSheen.r,max(gSheen.g,gSheen.b))*.15)+gSheen*D*vis*ndl;}
- [branch]if(gCoat>0){const float a2=gCoatAlpha*gCoatAlpha,d=ndh*ndh*(a2-1)+1,D=a2/(3.14159265*d*d),vis=.25/max(vdh*vdh,1e-4),Fc=(.04+.96*pow(1-vdh,5))*gCoat;base=base*(1-Fc)+D*vis*Fc*ndl;}
+ [branch]if(gCoat>0){const float3 cn=any(gCoatN!=0)?gCoatN:n;const float cdl=saturate(dot(cn,l)),cdh=saturate(dot(cn,h));const float a2=gCoatAlpha*gCoatAlpha,d=cdh*cdh*(a2-1)+1,D=a2/(3.14159265*d*d),vis=.25/max(vdh*vdh,1e-4),Fc=(.04+.96*pow(1-vdh,5))*gCoat;base=base*(1-Fc)+D*vis*Fc*cdl;}
  return base;
 }
 float3 EvaluateCharacter(float3 color,float roughness,float metallic,float3 n,float3 v,float3 l,float dielectric,uint kind,float scatter)
@@ -1102,7 +1102,8 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     [branch] if (characterType == 0 && (characterPadding[6].x > 0 || characterPadding[6].w != 0 || characterPadding[7].x > 0))
     {
         float coatRoughness = characterPadding[6].y, sheenRoughness = characterPadding[6].z;gCoat = characterPadding[6].x;
-        if ((layerMaps & 1u) != 0) { const float2 c = coatTexture.Sample(albedoSampler, input.uv).rg; gCoat *= c.r; coatRoughness *= c.g; }
+        if ((layerMaps & 1u) != 0) { const float4 c = coatTexture.Sample(albedoSampler, input.uv); gCoat *= c.r; coatRoughness *= c.g;
+            float3 ct, cb; if ((layerMaps & 32u) != 0 && gCoat > 0 && TangentFrame(input, n, ct, cb)) { const float2 m = c.ba * 2 - 1; gCoatN = normalize(ct * m.x + cb * m.y + n * sqrt(saturate(1 - dot(m, m)))); } }
         gCoatAlpha = max(coatRoughness * coatRoughness, .002);
         const uint sheenBits = asuint(characterPadding[6].w); gSheen = float3(sheenBits & 255u, (sheenBits >> 8) & 255u, (sheenBits >> 16) & 255u) / 255;
         if ((layerMaps & 2u) != 0) { const float4 s = sheenTexture.Sample(albedoSampler, input.uv); gSheen *= s.rgb; sheenRoughness *= s.a; }
@@ -1211,7 +1212,7 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     float3 indirectDiffuse = irradiance
         * color.rgb * (1 - metallic) * (1 - environmentFresnel);
     // Clear coat reflects the environment at its own roughness and dims what lies under it; sheen adds a soft fabric glow.
-    [branch] if (gCoat > 0) { const float Fc = (.04 + .96 * pow(1 - ndv, 5)) * gCoat; const float3 coatRadiance = environmentMap.SampleLevel(environmentSampler, reflect(-v, n), sqrt(gCoatAlpha) * (mipCount - 1)).rgb * (cascadeOptions.w > 0.5 ? 1 : cascadeOptions.y); indirectSpecular = indirectSpecular * (1 - Fc) + coatRadiance * Fc; indirectDiffuse *= 1 - Fc; }
+    [branch] if (gCoat > 0) { const float3 cn = any(gCoatN != 0) ? gCoatN : n; const float Fc = (.04 + .96 * pow(1 - saturate(dot(cn, v)), 5)) * gCoat; const float3 coatRadiance = environmentMap.SampleLevel(environmentSampler, reflect(-v, cn), sqrt(gCoatAlpha) * (mipCount - 1)).rgb * (cascadeOptions.w > 0.5 ? 1 : cascadeOptions.y); indirectSpecular = indirectSpecular * (1 - Fc) + coatRadiance * Fc; indirectDiffuse *= 1 - Fc; }
     [branch] if (any(gSheen > 0)) indirectDiffuse = indirectDiffuse * (1 - max(gSheen.r, max(gSheen.g, gSheen.b)) * .15) + irradiance * gSheen * lerp(.35, .15, sqrt(gSheenAlpha));
     if (subsurface.a > 0)
         indirectDiffuse += irradianceMap.SampleLevel(environmentSampler,-geometricNormal,0).rgb
