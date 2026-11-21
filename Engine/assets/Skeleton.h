@@ -5,7 +5,7 @@
 #include <array>
 #include <map>
 namespace e999 {
-struct CharacterMaterial {unsigned type=0;float scatter=.5f,wetness=.4f,anisotropy=.8f,outline=0;bool face=false;std::array<float,3> skin{.85f,.62f,.52f};};
+struct CharacterMaterial {unsigned type=0;float scatter=.5f,wetness=.4f,anisotropy=.8f,outline=0;bool face=false,hair=false;std::array<float,3> skin{.85f,.62f,.52f};};
 struct LimbIK {std::string root,middle,tip;std::array<float,3> target{},pole{0,0,1},normal{0,1,0};float weight=1,sole=.04f,reach=.6f;bool ground=false,plant=true;};
 struct SecondaryChain {std::vector<std::string> bones;float stiffness=15,damping=5,radius=.035f;};
 struct JointLimit {float twistLow=-.6f,twistHigh=.6f,swing1=.8f,swing2=.8f;};

@@ -214,6 +214,23 @@ float3 EvaluateCharacter(float3 color,float roughness,float metallic,float3 n,fl
  return lighting;
 }
 
+// Toon face (characterPadding[2] = head centre + half width, [3] forward, [4] up): the lit part of the face follows the
+// sun around the head like a face shadow map: lit from the front = all lit, from the side = that half, from behind = none.
+float ToonFaceLight(float3 position,float3 l)
+{
+ if(characterPadding[2].w<=0) return 1;
+ float3 forward=characterPadding[3].xyz,up=characterPadding[4].xyz,right=normalize(cross(up,forward));
+ float3 flat=l-up*dot(l,up);float len=length(flat);if(len<1e-4) return 1;flat/=len;
+ float facing=dot(flat,forward),side=dot(flat,right);
+ float across=dot(position-characterPadding[2].xyz,right)/characterPadding[2].w*(side>=0?1:-1);
+ return smoothstep(-facing-.12,-facing+.12,across);
+}
+// Toon hair angel ring: a sharp band where the strand-shifted half vector grazes the strands.
+float3 ToonAngelRing(float3 color,float3 strand,float3 n,float3 v,float3 l)
+{
+ float3 t=normalize(strand+n*.25),h=normalize(l+v);float th=dot(t,h);float band=smoothstep(.93,.97,sqrt(saturate(1-th*th)));
+ return band*lerp(color,1,.65)*.35*saturate(dot(n,l)*4);
+}
 float3 StoreHDR(float3 color)
 {
     return clamp(color, 0, 65504);
@@ -1018,7 +1035,7 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
         if (screen.a <= 0) discard;
     }
     uint characterType=(flags&1024u)!=0?(uint)characterSettings.x:0;
-    float3 strand=0;[branch]if(characterType==3){float3 dpdx=ddx(input.worldPosition),dpdy=ddy(input.worldPosition);float2 duvdx=ddx(input.uv),duvdy=ddy(input.uv);strand=dpdy*duvdx.x-dpdx*duvdy.x;strand-=n*dot(strand,n);if(dot(strand,strand)<1e-8)strand=cross(n,abs(n.y)<.95?float3(0,1,0):float3(1,0,0));strand=normalize(strand);}
+    float3 strand=0;[branch]if(characterType==3||(characterType==4&&characterPadding[0].w>0)){float3 dpdx=ddx(input.worldPosition),dpdy=ddy(input.worldPosition);float2 duvdx=ddx(input.uv),duvdy=ddy(input.uv);strand=dpdy*duvdx.x-dpdx*duvdy.x;strand-=n*dot(strand,n);if(dot(strand,strand)<1e-8)strand=cross(n,abs(n.y)<.95?float3(0,1,0):float3(1,0,0));strand=normalize(strand);}
     if(characterType==2){roughness=pow(saturate(lerp(pow(roughness,4),pow(.06,4),characterSettings.z)+filteredAlpha2),.25);metallic=0;}
     if(characterType==1)metallic=0;
     float3 l = sunLight.xyz;
@@ -1034,7 +1051,8 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     [branch] if (!fastPass && cascadeOptions.z > 0)
     {
     direct = EvaluateCharacter(color.rgb, roughness, metallic, n, v, l,dielectric,characterType,characterType==1?characterSettings.y:characterType==4?(characterPadding[0].z>0?-1:max(characterSettings.z,.001)):0)
-        * 3.0 * cascadeOptions.z * sunTint.rgb * (characterType==4&&characterPadding[0].z>0 ? 1 : ShadowVisibility(input.worldPosition));
+        * 3.0 * cascadeOptions.z * sunTint.rgb * (characterType==4&&characterPadding[0].z>0 ? ToonFaceLight(input.worldPosition,l) : ShadowVisibility(input.worldPosition));
+    if(characterType==4&&characterPadding[0].w>0)direct+=ToonAngelRing(color.rgb,strand,n,v,l)*3.0*cascadeOptions.z*sunTint.rgb*ShadowVisibility(input.worldPosition);
     if(characterType==3)direct+=HairHighlight(color.rgb,roughness,strand,n,v,l,characterSettings.w)*3.0*cascadeOptions.z*sunTint.rgb*ShadowVisibility(input.worldPosition);
     if (subsurface.a > 0)
         direct += ThinTransmission(color.rgb, metallic, geometricNormal, v, l) * 3.0 * cascadeOptions.z * sunTint.rgb

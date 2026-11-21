@@ -29,6 +29,8 @@ namespace e999
         float outline=0;bool toonFace=false; // toonFace: no cast shadows on the toon ramp (anime faces)
         // Sheer fabric (characterType 5): scatter = opacity where the fabric faces the eye, sheerSkin = colour showing through.
         DirectX::XMFLOAT3 sheerSkin{.85f,.62f,.52f};
+        // Toon hair angel ring; toon face shading from the head bone (centre xyz + half width w, w = 0 none, forward, up; world).
+        bool toonHair=false;DirectX::XMFLOAT4 faceCenter{0,0,0,0};DirectX::XMFLOAT3 faceForward{0,0,-1},faceUp{0,1,0};
         DirectX::XMFLOAT4 baseColor{ 1, 1, 1, 1 };
         std::shared_ptr<const Texture> albedoTexture;
         DirectX::XMFLOAT2 uvScale{ 1, 1 };
