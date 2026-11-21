@@ -8,6 +8,7 @@
 #include "Engine/authoring/Hierarchy.h"
 #include <QApplication>
 #include <QMouseEvent>
+#include <QWheelEvent>
 #include <QKeyEvent>
 #include <QPainter>
 #include <QImage>
@@ -151,6 +152,8 @@ int ViewportGizmo::Pick(QPointF point)const{if(!m_HandleValid)return -1;
  if(!m_ViewRing.empty())consider(10,ring(m_ViewRing,nullptr));
  return best;}
 void ViewportGizmo::Hover(QPointF point){if(m_Drag>=0)return;const int hovered=Pick(point);if(hovered==m_Hover)return;m_Hover=hovered;++m_BuildVersion;if(!nativeComposite)update();}
+// Wheel: dolly the editor camera (navigation type 3, button = wheel delta in 1/120 steps).
+void ViewportGizmo::wheelEvent(QWheelEvent* event){if(navigation)navigation(3,event->position(),event->angleDelta().y());event->accept();}
 void ViewportGizmo::mouseReleaseEvent(QMouseEvent* event){if(event->button()==Qt::LeftButton)Finish();else if(navigation)navigation(2,event->position(),int(event->button()));}
 void ViewportGizmo::keyPressEvent(QKeyEvent* event){if(event->key()==Qt::Key_Escape)Cancel();else QWidget::keyPressEvent(event);}
 bool ViewportGizmo::eventFilter(QObject* watched,QEvent* event){if(event->type()==QEvent::Show){auto* widget=qobject_cast<QWidget*>(watched);if(widget&&widget->isWindow()&&widget->windowModality()!=Qt::NonModal){Cancel();hide();}}return QWidget::eventFilter(watched,event);}

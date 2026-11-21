@@ -35,7 +35,7 @@ public:
  QPointF ViewRingSample(int sample)const{return m_ViewRing.value(sample,m_Pivot);}
  bool RingSampleFront(int axis,int sample)const{return sample>=0&&size_t(sample)<m_RingFront[axis].size()&&m_RingFront[axis][sample];}
 protected:
- void paintEvent(QPaintEvent*)override;void mousePressEvent(QMouseEvent*)override;void mouseMoveEvent(QMouseEvent*)override;void mouseReleaseEvent(QMouseEvent*)override;void keyPressEvent(QKeyEvent*)override;bool event(QEvent*)override;bool eventFilter(QObject*,QEvent*)override;
+ void paintEvent(QPaintEvent*)override;void mousePressEvent(QMouseEvent*)override;void mouseMoveEvent(QMouseEvent*)override;void mouseReleaseEvent(QMouseEvent*)override;void wheelEvent(QWheelEvent*)override;void keyPressEvent(QKeyEvent*)override;bool event(QEvent*)override;bool eventFilter(QObject*,QEvent*)override;
  void dragEnterEvent(QDragEnterEvent*)override;void dropEvent(QDropEvent*)override;
 private:
  QRect m_OverlayBounds;void HitRegion(const QRegion& region){m_OverlayBounds=region.boundingRect();if(!nativeComposite)setMask(region);}
