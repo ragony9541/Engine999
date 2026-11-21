@@ -489,6 +489,18 @@ end
 
 카메라는 target에서 원하는 eye까지 sphere sweep으로 벽 앞에 멈추며 추적 대상은 제외한다. collision:false로 끌 수 있다. 벽은 물리 body가 있어야 감지된다. radius는 0.05..2다. 일반 `camera.look_at`도 follow에서 켠 collision 설정을 적용받는다.
 
+### 웅크리기 (crouch)
+
+```ruby
+@player = character(speed: 4, jump: 5)
+def update(dt)
+  @player.crouch(input.down?(:c))   # 누르는 동안 1.0 m capsule, 속도 절반
+  @player.update(dt)
+end
+```
+
+- `crouch(true, height: 1.0, speed: 0.5)`: capsule을 그 높이로 줄인다. 발은 그 자리에 있고 속도는 유지한다.
+- `crouch(false)`: 머리 위에 물체가 없을 때만 일어선다(겹침 검사가 끝날 때까지 웅크린 채). `crouched?`로 상태를 본다.
 ### 폭발·물·바람·움직이는 발판
 
 ```ruby

@@ -548,16 +548,22 @@ end
 # Basic rigid-body controller, world axes; GPU solver retains gravity and contacts.
 class StudioCharacter
   def speed=(value);raise "Character speed must be 0.01..100" unless value.is_a?(Numeric)&&value.finite?&&value>0&&value<=100;@speed=value;end
-  def initialize(id,physics,input,speed:,jump:);raise 'Invalid character speed / jump' unless [speed,jump].all? { |v| v.is_a?(Numeric)&&v.finite?&&v>0&&v<=100 };@id=id;@physics=physics;@input=input;@speed=speed;@jump=jump;@velocity=[0,0];@coyote=0;@buffer=0;@dodge=0;@camera=nil;end
+  def initialize(id,physics,input,speed:,jump:,radius:0.35,height:1.8,step:0.3,slope:50);raise 'Invalid character speed / jump' unless [speed,jump].all? { |v| v.is_a?(Numeric)&&v.finite?&&v>0&&v<=100 };@id=id;@physics=physics;@input=input;@speed=speed;@jump=jump;@radius=radius;@height=height;@step=step;@slope=slope;@velocity=[0,0];@coyote=0;@buffer=0;@dodge=0;@camera=nil;end
   attr_reader :heading, :moving
   def camera_relative(camera);@camera=camera;self;end
+  # Crouch: the capsule shrinks to height (feet stay put) and speed drops; standing up waits until nothing is overhead.
+  def crouch(on=true,height:1.0,speed:0.5);raise 'Crouch height must be 0.3..3 m and speed 0..1' unless height.is_a?(Numeric)&&height.finite?&&height.between?(0.3,3)&&speed.is_a?(Numeric)&&speed.between?(0,1);@crouch_height=height;@crouch_speed=speed;on ? (@crouched||(@physics.capsule(@id,radius:@radius,height:height,step:@step,slope:@slope);@crouched=true)) : (@stand_wanted=true if @crouched);self;end
+  def crouched?;@crouched==true;end
   def dodge(direction:nil,speed:10,duration:0.18)
     raise 'Invalid dodge tuning' unless [speed,duration].all? { |v| v.is_a?(Numeric)&&v.finite? }&&speed.between?(1,30)&&duration.between?(0.05,0.6)
     return false if @dodge>0;@dodge=duration;@dodge_direction=direction||[Math.sin(@heading||0),Math.cos(@heading||0)];raise 'Dodge needs a nonzero XZ direction' unless @dodge_direction.size==2&&@dodge_direction.all? { |v| v.is_a?(Numeric)&&v.finite? }&&(length=Math.sqrt(@dodge_direction.sum { |v| v*v }))>0;@dodge_direction=@dodge_direction.map { |v| v/length*speed };true
   end
   def update(dt=nil)
     dt=1.0/60 unless dt;raise 'Invalid controller delta time' unless dt.is_a?(Numeric)&&dt.finite?&&dt.between?(0,0.25)
+    if @stand_wanted&&@crouched&&!@stand_query;e=@physics.entities[@id];p=e&&e.world_position;if p;head=[p[0],p[1]+@height-@crouch_height*0.5,p[2]];@stand_query=@physics.overlap(head,@radius*0.9,ignore:@id);else;@stand_wanted=false;end;end
+    if @stand_query&&@stand_query.ready?;if @stand_query.ids.empty?;@physics.capsule(@id,radius:@radius,height:@height,step:@step,slope:@slope);@crouched=false;@stand_wanted=false;end;@stand_query=nil;end
     x=@input.axis(:a,:d);z=@input.axis(:s,:w);length=Math.sqrt(x*x+z*z);if length>1;x/=length;z/=length;end
+    if @crouched;x*=@crouch_speed;z*=@crouch_speed;end
     if @camera;yaw=@camera.yaw;x,z=x*Math.cos(yaw)+z*Math.sin(yaw),z*Math.cos(yaw)-x*Math.sin(yaw);end
     @moving=length>0;@heading=Math.atan2(x,z) if @moving
     @coyote=@physics.grounded?(@id) ? 0.1 : [0,@coyote-dt].max;@buffer=@input.pressed?(:space) ? 0.12 : [0,@buffer-dt].max
@@ -602,7 +608,13 @@ class StudioSkeletal
   def removed(id);@tracks.delete(id);@trees.delete(id);@blink.delete(id);@lip_audio.delete(id);@visemes.delete(id);@recoveries.delete(id);@ragdolls.delete(id);end
   def name!(name);raise 'Expected nonempty bone / chain name' unless name.is_a?(String)&&!name.empty?&&name.size<=128&&!name.match?(/[\t\r\n]/);name;end
   def root_motion(id,bone=nil);@entities.fetch(id);@commands<<['ROOT_MOTION',id,bone ? name!(bone) : ''];end
-  def ragdoll(id,enabled:true,mass:70);@entities.fetch(id);raise 'Ragdoll mass must be 1..500' unless mass.is_a?(Numeric)&&mass.finite?&&mass.between?(1,500);@ragdolls[id]=true if enabled;@commands<<['RAGDOLL',id,enabled ? 1 : 0,mass];end
+  # Active ragdoll: drive 0..1 = joint motors toward the playing animation (0 = limp), follow 0..1 = pull toward the animated pose
+  # (stays standing while pushed). bones: only these bones and their children go physical (partial; the rest animates).
+  def ragdoll(id,enabled:true,mass:70,drive:0,follow:0,bones:nil);@entities.fetch(id);raise 'Ragdoll mass must be 1..500' unless mass.is_a?(Numeric)&&mass.finite?&&mass.between?(1,500);raise 'Ragdoll drive / follow must be 0..1' unless [drive,follow].all? { |v| v.is_a?(Numeric)&&v.finite?&&v.between?(0,1) };list=(bones||[]).map(&:to_s);list.each { |b| name!(b) };raise 'At most 64 ragdoll bones' if list.size>64;@ragdolls[id]=true if enabled&&list.empty?;@commands<<['RAGDOLL',id,enabled ? 1 : 0,mass,drive,follow,list.size,*list];end
+  # Hit reaction: the struck limb (bone and its children) goes physical with motors back to the animation, takes the impulse
+  # and settles; after seconds it animates again. The character keeps walking on its capsule.
+  def hit(id,bone,impulse,limb:nil,seconds:0.6,drive:0.5);ragdoll(id,mass:70,drive:drive,follow:0.2,bones:[limb||bone]);bone_impulse(id,bone,impulse);(@hits||={})[id]=seconds.to_f;self;end
+  def hit_tick(dt);(@hits||={}).keys.each { |id| @hits[id]-=dt;if @hits[id]<=0;@hits.delete(id);ragdoll(id,enabled:false);end };end
   def joint_limit(id,bone,twist:[-0.6,0.6],swing:[0.8,0.8])
     @entities.fetch(id);name!(bone);raise 'Invalid joint limits (radians)' unless twist.is_a?(Array)&&swing.is_a?(Array)&&twist.size==2&&swing.size==2&&twist.all? { |v| v.is_a?(Numeric)&&v.finite?&&v.between?(-3.13,3.13) }&&twist[0]<twist[1]&&swing.all? { |v| v.is_a?(Numeric)&&v.finite?&&v.between?(0.01,3.13) };@commands<<['JOINT_LIMIT',id,bone,*twist,*swing]
   end
@@ -647,6 +659,7 @@ class StudioSkeletal
     lower=samples.each_cons(2).find { |a,b| value<=b[0] }||samples.last(2);a,b=lower;weight=((value-a[0])/(b[0]-a[0])).clamp(0,1);play(id,a[1],fade:fade) if @trees[id]!=a[1];@trees[id]=a[1];blend(id,b[1],weight)
   end
   def update(dt)
+    hit_tick(dt)
     @recoveries.keys.each do |id|
       recovery=@recoveries[id];recovery[:time]-=dt;next if recovery[:time]>0
       if recovery[:requested]&&!ragdoll_active?(id);@recoveries.delete(id)
@@ -711,7 +724,7 @@ class StudioBehaviour
   def nav;physics&.nav;end
   def fluid;physics&.fluid;end
   def cloth;physics&.cloth;end
-  def character(speed: 4,jump: 5,radius:0.35,height:1.8,step:0.3,slope:50);physics.body(entity.id,type: :dynamic,mass:80,friction:0,restitution:0) if entity;physics.capsule(entity.id,radius:radius,height:height,step:step,slope:slope) if entity;raise 'Character script needs an entity' unless entity;StudioCharacter.new(entity.id,physics,input,speed: speed,jump: jump);end
+  def character(speed: 4,jump: 5,radius:0.35,height:1.8,step:0.3,slope:50);physics.body(entity.id,type: :dynamic,mass:80,friction:0,restitution:0) if entity;physics.capsule(entity.id,radius:radius,height:height,step:step,slope:slope) if entity;raise 'Character script needs an entity' unless entity;StudioCharacter.new(entity.id,physics,input,speed: speed,jump: jump,radius: radius,height: height,step: step,slope: slope);end
   def configure_graphics; end
   def start; end
   def update(dt); end

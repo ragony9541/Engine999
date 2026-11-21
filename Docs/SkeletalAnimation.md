@@ -127,6 +127,18 @@ skeletal.ragdoll(entity.id, enabled: false)
 
 기존 PhysX **GPU dynamics / GPU broadphase** 장면에 body와 D6 joint를 만든다. CPU solver로 전환하지 않는다. secondary chain은 2..32개 직접 연결된 뼈, 객체당 최대 16개 chain이며 chain끼리 겹칠 수 없다. 첫 뼈는 애니메이션을 따라가는 kinematic anchor, 나머지는 spring/damping과 중력·충돌을 받는 GPU dynamic body다. 뼈에 스킨된 머리카락/옷이 움직인다. radius는 물리 proxy 크기다. 이동용 캡슐과의 자기 충돌을 제외하고 weighted body bones를 따라가는 kinematic box proxy와 충돌시킨다. 옷/머리카락 뼈 체인끼리의 자기 충돌은 제외한다. **천 정점 전체를 시뮬레이션하는 cloth solver, strand hair solver는 아니다.** 뼈와 weights를 가진 머리카락/스커트가 필요하다.
 
+**Active ragdoll과 부분 ragdoll**
+
+```ruby
+skeletal.ragdoll(entity.id, drive: 0.6, follow: 0.3)              # 애니메이션을 따라가며 밀리면 휘청이고 버팀
+skeletal.ragdoll(entity.id, bones: ['UpperArm_L'], drive: 0.5)     # 왼팔만 물리
+skeletal.hit(entity.id, 'Head', [0, 0, 4], seconds: 0.6)           # 맞은 부위만 휘청였다가 0.6초 뒤 애니메이션으로
+```
+
+- `drive` 0..1: 관절 motor가 지금 재생 중인 애니메이션 자세로 당긴다(0 = 힘 빠진 ragdoll).
+- `follow` 0..1: 각 뼈 몸체를 애니메이션 위치로 끌어당긴다. 크면 밀려도 서 있고, 작으면 쓰러진다.
+- `bones:` 그 뼈와 자식 뼈만 물리로 움직이고 나머지는 계속 애니메이션한다. 캐릭터 capsule도 그대로라 걸으면서 맞은 팔만 흔들린다.
+- `skeletal.hit(id, bone, impulse, limb: nil, seconds: 0.6, drive: 0.5)`: 그 부위(또는 `limb`)를 부분 ragdoll로 만들고 충격을 준 뒤 `seconds`가 지나면 끈다.
 ragdoll은 weighted bones 주변의 box proxy와 제한된 joint를 자동 생성한다. 기본 캐릭터 body의 simulation을 끄고 뼈를 물리 결과로 변형한다. OFF에서는 body를 다시 켜고 물리 자세를 애니메이션으로 섞어 복귀한다. 120Hz 고정 물리/프레임 보간을 사용한다. 이제 안전한 바닥/겹침 검사 후 캡슐 재배치, 자동 복귀 요청과 bone별 joint limit / impulse를 제공한다. 실제 GetUp 애니메이션 클립은 모델 제작 시 준비한다. 음원 RMS 입 움직임·시간 지정 viseme와 자세한 사용법은 Docs/Gameplay.md를 참고한다. chain/ragdoll 전환·Stop·객체 삭제 시 native physics body/joint를 해제한다.
 
 ## 피부 / 눈 / 머리카락 재질

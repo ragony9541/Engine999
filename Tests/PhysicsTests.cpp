@@ -191,6 +191,10 @@ static void CpuFallback(){
  PhysicsWorld capsuleWorld;capsuleWorld.SetBackend(PhysicsWorld::Backend::CpuOnly);
  for(int i=0;i<240;++i)capsuleWorld.Step(capsule,1.0/120);
  Require(capsule.grounded[2]&&capsule.objects[1].position[1]>.8f&&capsule.objects[1].position[1]<1.05f,"CPU capsule grounding failed.");
+ // Crouch: a shorter capsule keeps its feet on the ground (the centre drops by half the change) and stays grounded; standing restores it.
+ {const float standing=capsule.objects[1].position[1];capsule.colliders[2].height=1;capsuleWorld.Step(capsule,1.0/120);const float crouched=capsule.objects[1].position[1];for(int i=0;i<30;++i)capsuleWorld.Step(capsule,1.0/120);
+  std::cout<<"crouch: centre "<<standing<<" -> "<<crouched<<" -> "<<capsule.objects[1].position[1]<<'\n';Require(std::abs(crouched-(standing-.4f))<.03f&&std::abs(capsule.objects[1].position[1]-crouched)<.03f&&capsule.grounded[2],"Crouching must keep the capsule's feet on the ground.");
+  capsule.colliders[2].height=1.8f;for(int i=0;i<30;++i)capsuleWorld.Step(capsule,1.0/120);Require(std::abs(capsule.objects[1].position[1]-standing)<.03f,"Standing up must restore the capsule height on the ground.");}
  capsule.physicsCommands.push_back({PhysicsCommand::Kind::Move,2,{2,0,0}});
  for(int i=0;i<30;++i)capsuleWorld.Step(capsule,1.0/120);
  Require(capsule.objects[1].position[0]>.15f,"CPU character movement failed.");

@@ -13,7 +13,11 @@ struct LimbIK {std::string root,middle,tip;std::array<float,3> target{},pole{0,0
 struct SecondaryChain {std::vector<std::string> bones;float stiffness=15,damping=5,radius=.035f;};
 struct JointLimit {float twistLow=-.6f,twistHigh=.6f,swing1=.8f,swing2=.8f;};
 struct BoneImpulse {std::string bone;std::array<float,3> value{};};
-struct SkeletalRequest {std::map<std::string,JointLimit> jointLimits;std::vector<BoneImpulse> impulses;std::map<std::string,CharacterMaterial> materials;std::map<std::string,float> morphs;std::map<std::string,LimbIK> ik;std::map<std::string,SecondaryChain> secondary;std::string blendClip,blendMask;float blendWeight=0;std::string rootMotion;bool ragdoll=false;float ragdollMass=70;std::string clip;bool loop=true;float speed=1,fade=.15f;double seek=-1;std::uint64_t revision=0;};
+struct SkeletalRequest {std::map<std::string,JointLimit> jointLimits;std::vector<BoneImpulse> impulses;std::map<std::string,CharacterMaterial> materials;std::map<std::string,float> morphs;std::map<std::string,LimbIK> ik;std::map<std::string,SecondaryChain> secondary;std::string blendClip,blendMask;float blendWeight=0;std::string rootMotion;bool ragdoll=false;float ragdollMass=70;
+ // Active ragdoll: drive 0..1 = joint motors toward the animated pose (0 = limp), follow 0..1 = each body is pulled toward its
+ // animated place (keeps it standing). ragdollBones: only these bones and their children are physical (a limb hit reaction);
+ // the rest keeps animating and the character keeps its capsule. Empty = the whole body.
+ float ragdollDrive=0,ragdollFollow=0;std::vector<std::string> ragdollBones;std::string clip;bool loop=true;float speed=1,fade=.15f;double seek=-1;std::uint64_t revision=0;};
 struct SkeletonPose {
  std::shared_ptr<const ModelAsset> asset;std::array<DirectX::XMFLOAT4X4,256> matrices,normalMatrices; // MaxSkeletonBones (raster Cube.hlsl, RtSkin.hlsl)
  std::map<std::string,float> morphs;std::map<unsigned,std::array<float,MaxMorphTargets>> animatedMorphs;
