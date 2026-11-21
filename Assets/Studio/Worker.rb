@@ -375,7 +375,7 @@ class StudioPhysics
   def fixed(a,b=nil,anchor:nil,break_force:nil,break_torque:nil);joint(:fixed,a,b,anchor:anchor,break_force:break_force,break_torque:break_torque);end
   def rope(a,b=nil,anchor:nil,length:,min:0,break_force:nil);joint(:rope,a,b,anchor:anchor,limits:[min,length],break_force:break_force);end
   def spring(a,b=nil,anchor:nil,length:0,stiffness:100,damping:5,break_force:nil);joint(:spring,a,b,anchor:anchor,limits:[length,length],stiffness:stiffness,damping:damping,break_force:break_force);end
-  def slider(a,b=nil,anchor:nil,axis:[1,0,0],limits:nil,break_force:nil);joint(:slider,a,b,anchor:anchor,axis:axis,limits:limits,break_force:break_force);end
+  def slider(a,b=nil,anchor:nil,axis:[1,0,0],limits:nil,motor:nil,motor_force:100,break_force:nil);joint(:slider,a,b,anchor:anchor,axis:axis,limits:limits,motor:motor,motor_force:motor_force,break_force:break_force);end
   def ball(a,b=nil,anchor:nil,cone:nil,break_force:nil);joint(:ball,a,b,anchor:anchor,limits:cone,break_force:break_force);end
   def remove_joint(handle);@broken.delete(handle);@commands<<['JOINT_REMOVE',Integer(handle)];nil;end
   def joint_broken?(handle);@broken.include?(handle);end
@@ -539,7 +539,8 @@ class StudioScene
   attr_reader :commands
   def initialize;@commands=[];@next=0;@pending={};end
   def load(name);@commands<<['SCENE',name];end
-  def spawn(prefab,position: [0,0,0]);raise 'Spawn requires finite XYZ' unless position.size==3&&position.all? { |v| v.is_a?(Numeric)&&v.finite?&&v.abs<=1_000_000 };@next+=1;handle=StudioSpawn.new;@pending[@next]=handle;@commands<<['SPAWN',@next,prefab,*position];handle;end
+  # from: id gives the spawned bodies that object's rotation and current motion (breakables use it for their pieces).
+  def spawn(prefab,position: [0,0,0],from: nil);raise 'Spawn requires finite XYZ' unless position.size==3&&position.all? { |v| v.is_a?(Numeric)&&v.finite?&&v.abs<=1_000_000 };raise 'Spawn from: needs an object id' unless from.nil?||(from.is_a?(Integer)&&from>0);@next+=1;handle=StudioSpawn.new;@pending[@next]=handle;@commands<<['SPAWN',@next,prefab,*position,*(from ? [from] : [])];handle;end
   def resolve(token,id);handle=@pending.delete(token);handle.id=id if handle;end
   def destroy(id);id=id.id if id.is_a?(StudioSpawn);raise 'Spawn is not ready' unless id;@commands<<['DESTROY',id];end
 end
@@ -805,7 +806,7 @@ while (line=STDIN.gets)
         [a,b].each do |id|
           rule=physics.breakables[id];next unless rule&&contact.impulse>=rule[:impulse]&&entities[id]
           physics.breakables.delete(id);where=(entities[id].world_position||entities[id].position).dup
-          pieces=scene.spawn(rule[:prefab],position:where);behaviours[id]&.on_break(pieces);config&.on_break(id,pieces);scene.destroy(id)
+          pieces=scene.spawn(rule[:prefab],position:where,from:id);behaviours[id]&.on_break(pieces);config&.on_break(id,pieces);scene.destroy(id)
         end
       end
     when 'CONTACT_END'

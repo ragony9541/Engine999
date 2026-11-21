@@ -549,7 +549,8 @@ end
 ```
 
 - 이 물체가 받은 접촉 세기(`contact.impulse`, N·s)가 `impulse` 이상이면 원본을 지우고 같은 위치에 프리팹을 생성한다. `physics.unbreakable(id)`로 해제한다.
-- 조각은 정지 상태로, 프리팹에 저장된 방향 그대로 생긴다(원본의 회전·속도는 이어받지 않는다). 폭발과 함께 쓰려면 `on_break`에서 `physics.explode`를 부른다.
+- 조각은 원본의 회전(원본이 최상위 물체일 때)과 속도(선속도 + 회전으로 생기는 속도)를 이어받는다. 폭발과 함께 쓰려면 `on_break`에서 `physics.explode`를 부른다.
+- 직접 생성할 때도 `scene.spawn(프리팹, position:, from: id)`로 같은 상속을 쓸 수 있다.
 
 ### 관절 (joint)
 
@@ -576,7 +577,7 @@ end
 |---|---|---|
 | `physics.fixed(a, b)` | 붙어서 같이 움직임 | `break_force`, `break_torque` |
 | `physics.hinge(a, b, axis:)` | 축을 중심으로 회전(문, 바퀴) | `limits: [최소, 최대]` 라디안, `motor:` 속도(rad/s) + `motor_force:` |
-| `physics.slider(a, b, axis:)` | 축을 따라 미끄러짐(서랍, 엘리베이터) | `limits: [최소, 최대]` 미터 |
+| `physics.slider(a, b, axis:)` | 축을 따라 미끄러짐(서랍, 엘리베이터) | `limits: [최소, 최대]` 미터, `motor:` 속도(m/s, a가 +축으로) + `motor_force:` N |
 | `physics.ball(a, b)` | 모든 방향으로 회전(어깨, 매달린 간판) | `cone:` 최대 기울기 라디안 |
 | `physics.rope(a, b, length:)` | a의 중심과 앵커 사이 거리가 `length` 이하(`min:` 이상) | |
 | `physics.spring(a, b, length:, stiffness:, damping:)` | a의 중심을 앵커 쪽으로 당기는 용수철 | |

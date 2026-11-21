@@ -98,6 +98,8 @@ struct AuthoringSession {
  std::map<std::uint64_t,JointRequest> joints;std::set<std::uint64_t> brokenJoints;
  std::vector<PhysicsExplosion> explosions;WaterSettings water;std::array<float,3> wind{};
  std::map<std::uint64_t,VehicleRequest> vehicles;std::map<std::uint64_t,VehicleInput> vehicleInputs;std::map<std::uint64_t,unsigned> vehicleGrounded;
+ // Spawned prefab root -> body it replaces (breakables): the next physics sync gives the new dynamic bodies that body's motion.
+ std::map<std::uint64_t,std::uint64_t> inheritMotion;
  std::map<std::uint64_t,ClothRequest> clothRequests;std::vector<ClothGrab> clothGrabs;std::map<std::uint64_t,std::map<unsigned,std::shared_ptr<ClothDeformation>>> cloths;
  std::map<std::uint64_t,BodyOptions> bodyOptions;std::vector<PhysicsEvent> physicsEvents;std::vector<PhysicsOverlap> overlaps;std::vector<PhysicsOverlapResult> overlapResults;
  // layerMasks[a] bit b: layers a and b collide (kept symmetric). timeScale 0..4 scales physics time (slow motion).
