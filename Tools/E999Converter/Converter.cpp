@@ -585,13 +585,16 @@ namespace e999
         std::function<void(const cgltf_node*, const XMMATRIX&, unsigned)> visit;
         visit = [&](const cgltf_node* node, const XMMATRIX& parent, unsigned depth)
         {
+            XMMATRIX world;
+            // Errors name the object (the Blender object / glTF node) so the user knows what to fix.
+            try {
             Require(depth < 256 && seen.insert(node).second, "Cyclic, repeated or excessively deep scene node.");
             Require(!node->has_mesh_gpu_instancing && node->extensions_count == 0, "Unsupported node extension.");
             float values[16]; cgltf_node_transform_local(node, values);
             for (float value : values) Require(std::isfinite(value), "Invalid transform value.");
             Require(values[3] == 0 && values[7] == 0 && values[11] == 0 && values[15] == 1, "Node matrix must be affine.");
             XMFLOAT4X4 local; std::memcpy(&local, values, sizeof(local));
-            const auto world = XMLoadFloat4x4(&local) * parent;
+            world = XMLoadFloat4x4(&local) * parent;
             if (node->camera || node->light) importer.result.warnings.push_back("Camera/light omitted; only model geometry is converted.");
             // Zero scale hides an object in animated scenes (Zero-Day Measure Seven): it has no visible geometry, so it is
             // skipped with a warning instead of failing the whole level.
@@ -601,6 +604,11 @@ namespace e999
                 for (cgltf_size i = 0; i < node->mesh->primitives_count; ++i)
                     importer.Primitive(node->mesh->primitives[i], world,
                         std::string(node->name ? node->name : "Object") + "_" + std::to_string(i),node->skin,node);
+            } catch (const std::exception& error) {
+                const std::string message = error.what();
+                if (message.rfind("Object '", 0) == 0) throw;
+                throw std::runtime_error("Object '" + std::string(node->name && *node->name ? node->name : "(unnamed node)") + "'" + (node->mesh && node->mesh->name && *node->mesh->name ? " (mesh '" + std::string(node->mesh->name) + "')" : std::string()) + ": " + message);
+            }
             for (cgltf_size i = 0; i < node->children_count; ++i) visit(node->children[i], world, depth+1);
         };
         const auto* scene = data->scene ? data->scene : (data->scenes_count ? &data->scenes[0] : nullptr);

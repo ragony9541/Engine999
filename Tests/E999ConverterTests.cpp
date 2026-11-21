@@ -166,6 +166,9 @@ int main(int argc, char** argv)
         e999::ConvertGlb(input,directory/"unindexed.E999");
         Glb(input,Replace(json,"\"scale\":[2,3,4]","\"matrix\":[2,0,0,0,1,3,0,0,0,0,4,0,0,0,0,1]"),bin);
         e999::ConvertGlb(input,directory/"shear.E999");
+        // Errors name the Blender object (glTF node) that caused them.
+        {Glb(input,Replace(json,"\"scale\":[2,3,4]","\"matrix\":[1,0,0,0.5,0,1,0,0,0,0,1,0,0,0,0,1]"),bin);std::string message;try{e999::ConvertGlb(input,directory/"named.E999");}catch(const std::exception& error){message=error.what();}
+         Check(message.find("Object 'Normal'")==0&&message.find("affine")!=std::string::npos,("Converter errors must name the object: "+message).c_str());}
         Check(e999::E999File::Load(directory/"shear.E999").meshes[0].vertices[0].position[0]==-2,"Shear matrix was lost");
         auto slanted = bin;
         for (std::size_t i=0;i<3;++i)
