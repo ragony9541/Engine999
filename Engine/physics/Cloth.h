@@ -25,6 +25,9 @@ struct ClothSettings {
  std::array<float,3> wind{0,0,0}; // m/s; pushes each triangle along its normal by the wind speed relative to the cloth
  bool ground=false;float groundHeight=0;
  float selfDistance=0;           // self-collision: non-neighbouring particles stay this far apart (m), 0 = off
+ // Body surface: a particle never sinks more than surfaceDepth (m) behind its target along the target surface normal
+ // (clothes stay outside the skin they were modelled on); 0 = off. flipSurface: the triangle winding faces inwards.
+ float surfaceDepth=0;bool flipSurface=false;
 };
 struct ClothCapsule {std::array<float,3> a{},b{};float radius=.05f;};
 class ClothSolver {
@@ -58,7 +61,7 @@ private:
  struct Link {std::uint32_t a,b;float rest;};
  ClothSettings m_Settings;
  std::vector<std::array<float,3>> m_X,m_Previous,m_V,m_Rest,m_Target;std::vector<float> m_Strength,m_InverseMass;
- std::vector<Link> m_Stretch,m_Bend;std::vector<ClothCapsule> m_Capsules;std::vector<std::uint32_t> m_Triangles;std::vector<std::array<float,3>> m_WindAcceleration;ContactQuery m_Contact;std::vector<std::vector<std::uint32_t>> m_Neighbours;
+ std::vector<Link> m_Stretch,m_Bend;std::vector<ClothCapsule> m_Capsules;std::vector<std::uint32_t> m_Triangles;std::vector<std::array<float,3>> m_WindAcceleration;ContactQuery m_Contact;std::vector<std::vector<std::uint32_t>> m_Neighbours;std::vector<std::array<float,3>> m_TargetNormal;
  void SelfCollide();
  int m_Grab=-1;std::array<float,3> m_GrabPoint{};
  void Solve(float dt);

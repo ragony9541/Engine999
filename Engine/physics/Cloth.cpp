@@ -16,7 +16,7 @@ float Length(const Vec& a){return std::sqrt(Dot(a,a));}
 bool Finite(const Vec& a){return std::isfinite(a[0])&&std::isfinite(a[1])&&std::isfinite(a[2])&&std::abs(a[0])<1e6f&&std::abs(a[1])<1e6f&&std::abs(a[2])<1e6f;}
 void Validate(const ClothSettings& s){
  auto in=[](float v,float lo,float hi){return std::isfinite(v)&&v>=lo&&v<=hi;};
- if(!in(s.stretchCompliance,0,1)||!in(s.maxStretch,1,10)||!in(s.bendCompliance,0,10)||!in(s.attachCompliance,0,10)||!in(s.damping,0,1)||!in(s.thickness,0,1)||!in(s.friction,0,1)||!in(s.grabCompliance,0,10)||s.substeps<1||s.substeps>64||!Finite(s.gravity)||!Finite(s.wind)||!in(s.groundHeight,-1e6f,1e6f)||!in(s.selfDistance,0,1))
+ if(!in(s.stretchCompliance,0,1)||!in(s.maxStretch,1,10)||!in(s.bendCompliance,0,10)||!in(s.attachCompliance,0,10)||!in(s.damping,0,1)||!in(s.thickness,0,1)||!in(s.friction,0,1)||!in(s.grabCompliance,0,10)||s.substeps<1||s.substeps>64||!Finite(s.gravity)||!Finite(s.wind)||!in(s.groundHeight,-1e6f,1e6f)||!in(s.selfDistance,0,1)||!in(s.surfaceDepth,0,1))
   throw std::invalid_argument("Invalid cloth settings.");
 }
 }
@@ -43,6 +43,8 @@ void ClothSolver::SetTargets(const std::vector<Vec>& targets){
  if(targets.size()!=m_X.size())throw std::invalid_argument("Cloth targets must match the particle count.");
  for(auto& p:targets)if(!Finite(p))throw std::invalid_argument("Cloth targets must be finite.");
  m_Target=targets;
+ if(m_Settings.surfaceDepth>0){m_TargetNormal.assign(m_X.size(),{0,0,0});for(size_t t=0;t+2<m_Triangles.size();t+=3){const auto a=m_Triangles[t],b=m_Triangles[t+1],c=m_Triangles[t+2];const Vec e1=Sub(m_Target[b],m_Target[a]),e2=Sub(m_Target[c],m_Target[a]);Vec n{e1[1]*e2[2]-e1[2]*e2[1],e1[2]*e2[0]-e1[0]*e2[2],e1[0]*e2[1]-e1[1]*e2[0]};if(m_Settings.flipSurface)n=Mul(n,-1);for(auto i:{a,b,c})m_TargetNormal[i]=Add(m_TargetNormal[i],n);}
+  for(auto& n:m_TargetNormal){const float l=Length(n);n=l>1e-12f?Mul(n,1/l):Vec{0,0,0};}}
 }
 bool ClothSolver::Grab(std::uint32_t particle,const Vec& point){if(particle>=m_X.size()||m_InverseMass[particle]==0||!Finite(point))return false;m_Grab=int(particle);m_GrabPoint=point;return true;}
 void ClothSolver::MoveGrab(const Vec& point){if(m_Grab>=0&&Finite(point))m_GrabPoint=point;}
@@ -89,6 +91,7 @@ void ClothSolver::Solve(float dt){
  for(size_t i=0;i<m_X.size();++i){if(m_InverseMass[i]==0)continue;Vec& x=m_X[i];
   for(auto& capsule:m_Capsules){const Vec ab=Sub(capsule.b,capsule.a);const float ab2=Dot(ab,ab);float t=ab2>1e-12f?std::clamp(Dot(Sub(x,capsule.a),ab)/ab2,0.f,1.f):0.f;const Vec closest=Add(capsule.a,Mul(ab,t));Vec d=Sub(x,closest);float length=Length(d);const float reach=capsule.radius+thickness;if(length>=reach)continue;
    Vec n=length>1e-7f?Mul(d,1/length):Vec{0,1,0};x=Add(closest,Mul(n,reach));Vec moved=Sub(x,m_Previous[i]);Vec tangential=Sub(moved,Mul(n,Dot(moved,n)));x=Sub(x,Mul(tangential,friction));}
+  if(m_Settings.surfaceDepth>0&&i<m_TargetNormal.size()&&int(i)!=m_Grab){const Vec& nt=m_TargetNormal[i];const float d=Dot(Sub(x,m_Target[i]),nt);if(d<-m_Settings.surfaceDepth)x=Add(x,Mul(nt,-m_Settings.surfaceDepth-d));}
   if(m_Contact){Vec n;float depth=0;if(m_Contact(x,thickness,n,depth)&&depth>0&&Finite(n)){x=Add(x,Mul(n,depth));Vec moved=Sub(x,m_Previous[i]);Vec tangential=Sub(moved,Mul(n,Dot(moved,n)));x=Sub(x,Mul(tangential,friction));}}
   if(m_Settings.ground&&x[1]<m_Settings.groundHeight+thickness){x[1]=m_Settings.groundHeight+thickness;Vec moved=Sub(x,m_Previous[i]);x[0]-=moved[0]*friction;x[2]-=moved[2]*friction;}}
 }

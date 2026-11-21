@@ -33,10 +33,10 @@ struct PhysicsOverlapResult {std::uint64_t token=0;std::vector<std::uint64_t> id
 // the node with pinStrength; the rest are tethered to their rest pose with strength (0 = free cloth, 0.05 = a stocking that
 // pulls away and snaps back). Bodies with capsule / sphere colliders and the ground push the cloth out.
 struct ClothRequest {
- unsigned part=0;float pin=.05f,pinStrength=1,strength=0,maxStretch=1.2f,stretchCompliance=1e-6f,bendCompliance=1e-3f,damping=.02f,thickness=.01f,friction=.3f;bool ground=true;float selfDistance=0;
+ unsigned part=0;float pin=.05f,pinStrength=1,strength=0,maxStretch=1.2f,stretchCompliance=1e-6f,bendCompliance=1e-3f,damping=.02f,thickness=.01f,friction=.3f;bool ground=true;float selfDistance=0,surfaceDepth=-1; // surfaceDepth < 0 = auto (3 mm on skinned models)
  // Skinned models: capsules around named bones (bone to its first child, radius in metres) that push the cloth out.
  std::vector<std::pair<std::string,float>> bones;
- bool operator==(const ClothRequest& o)const{return part==o.part&&pin==o.pin&&pinStrength==o.pinStrength&&strength==o.strength&&maxStretch==o.maxStretch&&stretchCompliance==o.stretchCompliance&&bendCompliance==o.bendCompliance&&damping==o.damping&&thickness==o.thickness&&friction==o.friction&&ground==o.ground&&bones==o.bones&&selfDistance==o.selfDistance;}
+ bool operator==(const ClothRequest& o)const{return part==o.part&&pin==o.pin&&pinStrength==o.pinStrength&&strength==o.strength&&maxStretch==o.maxStretch&&stretchCompliance==o.stretchCompliance&&bendCompliance==o.bendCompliance&&damping==o.damping&&thickness==o.thickness&&friction==o.friction&&ground==o.ground&&bones==o.bones&&selfDistance==o.selfDistance&&surfaceDepth==o.surfaceDepth;}
  bool operator!=(const ClothRequest& o)const{return !(*this==o);}
 };
 // Joints (P2) between two bodies (second = 0: the world). anchor and axis are in world space at creation.
