@@ -274,6 +274,8 @@ struct VertexInput
     float4 tangent : TANGENT; // C-10 UV tangent, w = 0 when the mesh has none
     float3 morphPosition[12] : MORPHPOS;
     float3 morphNormal[12] : MORPHNORMAL;
+    // Cloth (P5, characterPadding[0].x = 1): simulated part-space vertex; other draws bind their own vertices here.
+    uint4 cloth : CLOTH; // xyz position bits, w octahedral normal 16:16 (no previous: cloth motion vectors follow the object only)
 };
 
 struct PixelInput
@@ -312,7 +314,9 @@ PixelInput VSMain(VertexInput input)
     [branch]if(dot(input.weights,float4(1,1,1,1))>0){[unroll]for(uint m=0;m<12;++m){float weight=morphWeights[m/4][m%4];position+=input.morphPosition[m]*weight;previous+=input.morphPosition[m]*previousMorphWeights[m/4][m%4];normal+=input.morphNormal[m]*weight;}}
 
     normal.y -= LeafBend(input.position.y,wind.x).y * (0.35*normal.x + normal.z);
-    [branch] if(dot(input.weights,float4(1,1,1,1))>0){float3 skinned=0,old=0,n=0;[unroll]for(uint i=0;i<4;++i){if(input.weights[i]<=0)continue;skinned+=mul(float4(position,1),bones[input.joints[i]]).xyz*input.weights[i];old+=mul(float4(previous,1),previousBones[input.joints[i]]).xyz*input.weights[i];n+=mul(float4(normal,0),boneNormals[input.joints[i]]).xyz*input.weights[i];}position=skinned;previous=old;normal=dot(n,n)>1e-10?n*rsqrt(dot(n,n)):input.normal;}
+    const bool cloth = characterPadding[0].x > 0;
+    [branch] if(cloth){position=asfloat(input.cloth.xyz);previous=position;float2 o=float2(input.cloth.w&65535u,input.cloth.w>>16)/65535.0*2-1;float3 n=float3(o,1-abs(o.x)-abs(o.y));if(n.z<0)n.xy=(1-abs(n.yx))*(n.xy>=0?1:-1);normal=normalize(n);}
+    else if(dot(input.weights,float4(1,1,1,1))>0){float3 skinned=0,old=0,n=0;[unroll]for(uint i=0;i<4;++i){if(input.weights[i]<=0)continue;skinned+=mul(float4(position,1),bones[input.joints[i]]).xyz*input.weights[i];old+=mul(float4(previous,1),previousBones[input.joints[i]]).xyz*input.weights[i];n+=mul(float4(normal,0),boneNormals[input.joints[i]]).xyz*input.weights[i];}position=skinned;previous=old;normal=dot(n,n)>1e-10?n*rsqrt(dot(n,n)):input.normal;}
     output.position = mul(float4(position,1), worldViewProjection);
     output.currentPosition = output.position;
     output.previousPosition = mul(float4(previous,1), previousWorldViewProjection);
@@ -322,7 +326,7 @@ PixelInput VSMain(VertexInput input)
     output.normal = mul(float4(normal,0),normalTransform).xyz;
     output.shadowPosition = mul(float4(position,1),worldLightViewProjection);
     // Skinned / morphed / wind-bent vertices move without their tangent: derivative frame there.
-    const bool deformed = dot(input.weights,float4(1,1,1,1)) > 0 || wind.z > 0;
+    const bool deformed = dot(input.weights,float4(1,1,1,1)) > 0 || wind.z > 0 || cloth;
     output.tangent = float4(mul(float4(input.tangent.xyz,0),world).xyz, deformed ? 0 : abs(input.tangent.w));
     return output;
 }
@@ -450,7 +454,8 @@ ShadowInput ShadowVS(VertexInput input)
 {
     ShadowInput output;
     float3 position = WindPosition(input.position,wind.x);
-    [branch] if (dot(input.weights,float4(1,1,1,1))>0)
+    [branch] if (characterPadding[0].x > 0) position = asfloat(input.cloth.xyz);
+    else if (dot(input.weights,float4(1,1,1,1))>0)
     {
         [unroll] for (uint m=0;m<12;++m) position+=input.morphPosition[m]*morphWeights[m/4][m%4];
         float3 skinned=0;

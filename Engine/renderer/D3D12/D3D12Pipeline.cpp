@@ -226,6 +226,7 @@ namespace e999
             { "TANGENT",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,static_cast<UINT>(offsetof(MeshVertex,tangent)),D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0 },
         };
         std::vector<D3D12_INPUT_ELEMENT_DESC> inputs(std::begin(elements),std::end(elements));
+        /* Cloth stream (slot 2, the 32nd vertex input): simulated position bits + octahedral 16:16 normal, 16-byte records; ordinary draws bind their own vertices there and ignore it */inputs.push_back({"CLOTH",0,DXGI_FORMAT_R32G32B32A32_UINT,2,0,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0});
         for(unsigned morph=0;morph<MaxMorphTargets;++morph){inputs.push_back({"MORPHPOS",morph,DXGI_FORMAT_R32G32B32_FLOAT,1,morph*12,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0});inputs.push_back({"MORPHNORMAL",morph,DXGI_FORMAT_R32G32B32_FLOAT,1,MaxMorphTargets*12+morph*12,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0});}
 
         D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline{};
@@ -1231,6 +1232,11 @@ namespace e999
             frameWorlds[i] = frameObjects[i].transform.GetMatrix();
             XMStoreFloat4x4(&frameNormals[i], XMMatrixTranspose(XMMatrixInverse(nullptr,XMLoadFloat4x4(&frameWorlds[i]))));
         }
+        // Cloth (P5): simulated vertices of cloth parts go to one upload buffer each frame, drawn through vertex slot 2.
+        m_ClothViews.assign(frameObjects.size(),D3D12_VERTEX_BUFFER_VIEW{});{UINT64 clothBytes=0;const auto clothFits=[](const SceneObject& o){if(!o.cloth||!o.mesh)return false;const auto view=o.mesh->GetVertexView();return view.StrideInBytes&&o.cloth->positions.size()==view.SizeInBytes/view.StrideInBytes&&o.cloth->normals.size()==o.cloth->positions.size();};for(auto& o:frameObjects)if(clothFits(o))clothBytes+=o.cloth->positions.size()*16;
+         if(clothBytes){if(m_ClothCapacity<clothBytes){D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_UPLOAD;heap.CreationNodeMask=heap.VisibleNodeMask=1;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;desc.Width=clothBytes*2;desc.Height=1;desc.DepthOrArraySize=desc.MipLevels=1;desc.SampleDesc.Count=1;desc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;Check(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(m_ClothVertices.ReleaseAndGetAddressOf())),"Cloth vertex buffer creation failed.");const D3D12_RANGE none{0,0};void* mapped=nullptr;Check(m_ClothVertices->Map(0,&none,&mapped),"Cloth vertex buffer map failed.");m_ClothVertexData=static_cast<unsigned char*>(mapped);m_ClothCapacity=clothBytes*2;}
+          UINT64 offset=0;for(size_t i=0;i<frameObjects.size();++i){const auto& o=frameObjects[i];if(!clothFits(o))continue;const auto& c=*o.cloth;auto* out=reinterpret_cast<std::uint32_t*>(m_ClothVertexData+offset);for(size_t v=0;v<c.positions.size();++v,out+=4){const auto& p=c.positions[v];const auto& n=c.normals[v];std::memcpy(out,&p,12);/* octahedral normal, 16 bits per axis */const float sum=std::abs(n.x)+std::abs(n.y)+std::abs(n.z);float ox=sum>0?n.x/sum:0,oy=sum>0?n.y/sum:0;if(n.z<0){const float tx=(1-std::abs(oy))*(ox>=0?1.f:-1.f),ty=(1-std::abs(ox))*(oy>=0?1.f:-1.f);ox=tx;oy=ty;}const auto q16=[](float f){return std::uint32_t(std::lround((std::clamp(f,-1.f,1.f)*.5f+.5f)*65535.f));};out[3]=q16(ox)|(q16(oy)<<16);}
+           m_ClothViews[i]={m_ClothVertices->GetGPUVirtualAddress()+offset,UINT(c.positions.size()*16),16};offset+=c.positions.size()*16;}}}
         m_DrawCount = m_CulledCount = 0;
         bool ssrPass = false;
         bool cameraPass = false;
@@ -1247,8 +1253,8 @@ namespace e999
         {
             if (cameraPass && cameraVisible[objectIndex] >= 0) return cameraVisible[objectIndex] != 0;
             bool result = true;
-            if (cameraPass && !object.skeleton && hidden[objectIndex]) result = false;
-            else if (m_FrustumCulling && !object.skeleton && !object.mesh->IsVisible(objectToClip,
+            if (cameraPass && !object.skeleton && !object.cloth && hidden[objectIndex]) result = false;
+            else if (m_FrustumCulling && !object.skeleton && !object.cloth && !object.mesh->IsVisible(objectToClip,
                 m_WindEnabled ? object.material.windStrength : 0.0f)) result = false;
             if (cameraPass) cameraVisible[objectIndex] = result ? 1 : 0;
             return result;
@@ -1306,6 +1312,7 @@ namespace e999
             // Pixel shaders always have a valid profile record, including ordinary static draws.
             constants.characterSettings={float(material.characterType),m_SubsurfaceEnabled?material.scatter:0.f,material.wetness,material.anisotropy};
             constants.mapSettings={std::clamp(material.occlusionStrength,0.f,1.f),std::isfinite(material.heightScale)?std::clamp(material.heightScale,0.f,.2f):0.f,0,0};
+            constants.characterPadding[0].x=m_ClothViews[objectIndex].SizeInBytes?1.f:0.f; // cloth: vertex slot 2 holds the simulated vertices
             constants.baseColor = material.baseColor;
             constants.wind = {static_cast<float>(m_WindTime),
                 static_cast<float>(m_MotionHistoryValid ? m_PreviousWindTime : m_WindTime),
@@ -1336,18 +1343,19 @@ namespace e999
             if (cameraPass) cached = address;
             }
             if (address != boundConstants) { list->SetGraphicsRootConstantBufferView(0, address); boundConstants = address; }
-            if (object.mesh.get() != boundMesh)
+            const bool clothDraw = m_ClothViews[objectIndex].SizeInBytes != 0;
+            if (object.mesh.get() != boundMesh || clothDraw)
             {
-                const D3D12_VERTEX_BUFFER_VIEW vertices[]={object.mesh->GetVertexView(),object.mesh->GetMorphView()};
+                const D3D12_VERTEX_BUFFER_VIEW vertices[]={object.mesh->GetVertexView(),object.mesh->GetMorphView(),clothDraw?m_ClothViews[objectIndex]:object.mesh->GetVertexView()};
                 const auto indices = object.mesh->GetIndexView();
-                list->IASetVertexBuffers(0, 2, vertices);
+                list->IASetVertexBuffers(0, 3, vertices);
                 list->IASetIndexBuffer(&indices);
-                boundMesh = object.mesh.get();
+                boundMesh = clothDraw ? nullptr : object.mesh.get();
             }
             // Particle clouds are RT-only: their template mesh has no raster positions.
             if (object.particles) return;
             const auto& clusters = object.mesh->GetClusters();
-            if (clusters.empty() || object.skeleton || !m_FrustumCulling)
+            if (clusters.empty() || object.skeleton || clothDraw || !m_FrustumCulling)
             {
                 list->DrawIndexedInstanced(object.mesh->GetIndexCount(), 1, 0, 0, 0);
                 return;
@@ -1550,6 +1558,7 @@ namespace e999
             const float wind=m_WindEnabled ? material.windStrength : 0;
             hashCaster(wind);
             if (wind>0) { hashCaster(material.windPhase); hashCaster(m_WindTime); }
+            if (object.cloth) hashCaster(object.cloth->revision);
             if (object.skeleton)
             {
                 hashBytes(object.skeleton->matrices.data(), object.skeleton->matrices.size()*sizeof(object.skeleton->matrices[0]));
