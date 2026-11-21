@@ -231,6 +231,22 @@ float3 ToonAngelRing(float3 color,float3 strand,float3 n,float3 v,float3 l)
  float3 t=normalize(strand+n*.25),h=normalize(l+v);float th=dot(t,h);float band=smoothstep(.93,.97,sqrt(saturate(1-th*th)));
  return band*lerp(color,1,.65)*.35*saturate(dot(n,l)*4);
 }
+// Procedural micro normal (characterPadding[5]: x kind 1 weave / 2 pores, y repeats per UV unit, z strength): a height
+// pattern bump-mapped with screen derivatives (surface gradient), faded out where it would alias.
+float DetailHash(float2 p){return frac(sin(dot(p,float2(127.1,311.7)))*43758.5453);}
+float DetailHeight(float2 uv,uint kind)
+{
+ if(kind==1){float2 cell=floor(uv);float over=fmod(abs(cell.x+cell.y),2)<1?1:0;float warp=sqrt(abs(sin(3.14159265*uv.y))),weft=sqrt(abs(sin(3.14159265*uv.x)));return lerp(weft*.6,warp,over)*(.75+.25*sin(3.14159265*(over>.5?uv.x:uv.y)));}
+ float2 cell=floor(uv),f=frac(uv);float nearest=1;[unroll]for(int y=-1;y<=1;++y)[unroll]for(int x=-1;x<=1;++x){float2 o=float2(x,y);float2 c=o+float2(DetailHash(cell+o),DetailHash(cell+o+17.3))*.8+.1;nearest=min(nearest,length(f-c));}
+ return -smoothstep(.32,0,nearest);
+}
+float3 DetailNormal(float3 n,float3 position,float2 uv,float4 detail)
+{
+ float2 p=uv*detail.y;float fade=saturate(1.5-max(length(ddx(p)),length(ddy(p)))*2);if(fade<=0)return n;
+ float h=DetailHeight(p,(uint)detail.x)*detail.z*.0006*fade;
+ float3 dpdx=ddx(position),dpdy=ddy(position);float dhdx=ddx(h),dhdy=ddy(h);float3 r1=cross(dpdy,n),r2=cross(n,dpdx);float det=dot(dpdx,r1);
+ if(abs(det)<1e-12)return n;float3 gradient=(det<0?-1:1)*(dhdx*r1+dhdy*r2);return normalize(abs(det)*n-gradient);
+}
 float3 StoreHDR(float3 color)
 {
     return clamp(color, 0, 65504);
@@ -1015,6 +1031,7 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     if (reflectionPass && (roughness >= 0.65 || (flags & 64u) != 0)) discard;
     float3 n = SurfaceNormal(input, flags);
     if (!frontFace) n = -n;
+    [branch] if (characterPadding[5].x > .5) n = DetailNormal(n, input.worldPosition, input.uv, characterPadding[5]);
     [branch] if (projectedDecals && texturedDecalCount.x > 0)
         ApplyTexturedDecals(input.worldPosition, normalize(input.normal) * (frontFace ? 1 : -1), color.rgb, roughness, metallic, n);
     float3 normalDx = ddx(n), normalDy = ddy(n);

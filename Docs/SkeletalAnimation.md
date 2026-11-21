@@ -163,6 +163,16 @@ skeletal.material(entity.id, 'Stocking', type: :sheer, denier: 20, skin: [0.85, 
 - `denier` 5..200(기본 20): 원단 두께. 정면에서 불투명도 = 1 - e^(-denier/40)(20D ≈ 0.39, 40D ≈ 0.63, 80D ≈ 0.86).
 - `skin` [r, g, b] 0..1: 원단 아래 비쳐 보일 피부색. 정면(시선과 수직)일수록 피부색이 비치고, 비스듬한 가장자리일수록 실이 겹쳐 원단색이 진해진다.
 - 실제 투명 처리가 아니라 색을 섞는 근사라서 불투명 패스로 그려지고 그림자·깊이도 불투명 물체와 같다. 원단 아래 실제 피부 메시가 아니라 `skin` 색이 보인다. Raster와 RT 모두 지원한다(RT는 섞은 색을 일반 표면으로 경로 추적하며, 피부색의 파랑 성분은 초록의 0.84배로 근사한다).
+## 젖음과 미세 표면 (모든 재질 타입)
+
+```ruby
+skeletal.material(entity.id, 'Shirt', type: :generic, wet: 0.6, detail: :weave, detail_scale: 300, detail_strength: 0.4)
+skeletal.material(entity.id, 'Body', type: :skin, detail: :pores, detail_scale: 900, detail_strength: 0.5)
+```
+
+- `wet` 0..1: 젖은 정도. 색을 최대 절반까지 어둡게 하고 거칠기를 0.08 쪽으로 낮춰 광택이 난다(가져온 원래 값 기준이라 반복해도 누적되지 않는다). Raster와 RT 모두 적용된다.
+- `detail: :weave`(원단 짜임) / `:pores`(피부 모공): 텍스처 없이 셰이더에서 만드는 미세 요철 노멀. `detail_scale`은 UV 1칸당 반복 수(1..10000), `detail_strength` 0..1. 멀어져 무늬가 깨질 거리에서는 자동으로 사라진다. **Raster 전용**(RT는 무시).
+- 텍스처로 그린 클리어코트·시닝·이방성 맵, 직접 만든 디테일/주름 맵, 실제 정점이 움직이는 디스플레이스먼트(테셀레이션)는 없다. 높이 맵 시차 효과(`Height map`)는 기존 기능으로 쓸 수 있다.
 고급스럽고 자연스러운 최종 화면은 사실적 모델, skin weights, 모션 캡처/손질된 클립, 표정 shape key, 눈/머리카락 mesh·texture와 조명으로 완성한다. 이 엔진 기능과 검증용 마네킹만으로 특정 상용 게임과 같은 품질을 보장하지 않는다.
 
 검증에는 E999 v1/v2 호환, GPU morph 픽셀 변화, material profiles, IK 목표 도달, root-motion loop/multi-loop, 실제 동적 capsule과 secondary physics/발 IK의 Ruby 통합 실행, GPU ragdoll 낙하/해제, animation events/blink/tree/state machine, Qt 실험실 조작·Run/Stop을 포함한다.
