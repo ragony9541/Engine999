@@ -174,7 +174,10 @@ skeletal.material(entity.id, 'Body', type: :skin, detail: :pores, detail_scale: 
 
 - `wet` 0..1: 젖은 정도. 색을 최대 절반까지 어둡게 하고 거칠기를 0.08 쪽으로 낮춰 광택이 난다(가져온 원래 값 기준이라 반복해도 누적되지 않는다). Raster와 RT 모두 적용된다.
 - `detail: :weave`(원단 짜임) / `:pores`(피부 모공): 텍스처 없이 셰이더에서 만드는 미세 요철 노멀. `detail_scale`은 UV 1칸당 반복 수(1..10000), `detail_strength` 0..1. 멀어져 무늬가 깨질 거리에서는 자동으로 사라진다. **Raster 전용**(RT는 무시).
-- 텍스처로 그린 클리어코트·시닝·이방성 맵, 직접 만든 디테일/주름 맵, 실제 정점이 움직이는 디스플레이스먼트(테셀레이션)는 없다. 높이 맵 시차 효과(`Height map`)는 기존 기능으로 쓸 수 있다.
+- `detail_map: "Assets/Textures/Skin_Detail_N.png"`: 직접 그린 반복 노멀 맵(모공·원단 결). `detail_map_scale`(UV 1칸당 반복 0.01..10000, 기본 8)·`detail_map_strength`(0..1, 기본 0.5). Raster와 RT 모두.
+- `wrinkle_map: "Assets/Textures/Face_Wrinkle_N.png"`: 기본 UV의 주름 노멀 맵. 세기 = `wrinkle`(0..1, 기본 1) x `wrinkle_morph`로 고른 표정 모프의 현재 값(예: `wrinkle_morph: 'Joy'`면 웃을 때만 눈가 주름이 생김). 모프를 안 주면 `wrinkle` 그대로. Raster와 RT 모두.
+- 노멀 맵 경로는 프로젝트의 `Assets/...` 경로이고 선형(Linear) 이미지로 읽는다. 클리어코트·시인·이방성 맵은 GLB 재질(KHR 확장)에서 E999Converter가 가져온다(E999Converter.md).
+- 실제 정점을 밀어내는 디스플레이스먼트는 E999Converter `--displace`로 메시에 굽는다(E999Converter.md). 높이 맵 시차 효과(`Height map`)도 함께 쓸 수 있다.
 고급스럽고 자연스러운 최종 화면은 사실적 모델, skin weights, 모션 캡처/손질된 클립, 표정 shape key, 눈/머리카락 mesh·texture와 조명으로 완성한다. 이 엔진 기능과 검증용 마네킹만으로 특정 상용 게임과 같은 품질을 보장하지 않는다.
 
 검증에는 E999 v1/v2 호환, GPU morph 픽셀 변화, material profiles, IK 목표 도달, root-motion loop/multi-loop, 실제 동적 capsule과 secondary physics/발 IK의 Ruby 통합 실행, GPU ragdoll 낙하/해제, animation events/blink/tree/state machine, Qt 실험실 조작·Run/Stop을 포함한다.

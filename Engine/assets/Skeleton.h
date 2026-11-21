@@ -5,7 +5,10 @@
 #include <array>
 #include <map>
 namespace e999 {
-struct CharacterMaterial {unsigned type=0;float scatter=.5f,wetness=.4f,anisotropy=.8f,outline=0,wet=0,detailScale=300,detailStrength=.3f;unsigned detail=0;bool face=false,hair=false;std::array<float,3> skin{.85f,.62f,.52f};std::string faceSdf;}; // faceSdf: toon face shadow threshold map (project Assets path)
+struct CharacterMaterial {unsigned type=0;float scatter=.5f,wetness=.4f,anisotropy=.8f,outline=0,wet=0,detailScale=300,detailStrength=.3f;unsigned detail=0;bool face=false,hair=false;std::array<float,3> skin{.85f,.62f,.52f};std::string faceSdf;
+ // Authored detail normal map (tiled detailMapScale times per UV unit, detailMapStrength 0..1) and wrinkle normal map whose weight
+ // is wrinkle x the named morph weight (no morph: wrinkle). Project Assets paths, empty = none.
+ std::string detailMap,wrinkleMap,wrinkleMorph;float detailMapScale=8,detailMapStrength=.5f,wrinkle=1;}; // faceSdf: toon face shadow threshold map (project Assets path)
 struct LimbIK {std::string root,middle,tip;std::array<float,3> target{},pole{0,0,1},normal{0,1,0};float weight=1,sole=.04f,reach=.6f;bool ground=false,plant=true;};
 struct SecondaryChain {std::vector<std::string> bones;float stiffness=15,damping=5,radius=.035f;};
 struct JointLimit {float twistLow=-.6f,twistHigh=.6f,swing1=.8f,swing2=.8f;};

@@ -35,9 +35,10 @@ RAB_RayPayload RAB_TraceSurfaceFrame(RayDesc ray,uint mask,bool previous){
         if((flags&4)!=0){roughness=max(.045,roughness*materialSamples[2].r);}
         if((flags&8)!=0){metallic=saturate(metallic*materialSamples[3].r);}
         [branch]if(skyOptions.w>0&&(flags&16384)==0)ApplyDecals(p,geometricNormal,footprint,color,roughness,metallic,n);
+        float3 surfaceTangent=CharacterTangent(n,p0,p1,p2,uv0,uv1,uv2);n=LayerNormals(o,uv,footprint,n,surfaceTangent);if(dot(n,ray.Direction)>0)n=-n;{const float3 along=surfaceTangent-n*dot(surfaceTangent,n);if(dot(along,along)>1e-8)surfaceTangent=normalize(along);}
 
  if(lightingOptions.z>.5){uint character=(flags>>4)&15;if(character==2){roughness=lerp(roughness,.06,saturate(o.optical.z));metallic=0;}if(character==1)metallic=0;/* sheer fabric: skin (optical.zw, blue from green) shows through where the fabric faces the eye */if(character==5){float opacity=lerp(saturate(o.optical.y),1,pow(1-saturate(abs(dot(n,ray.Direction))),2.5));color=lerp(float3(o.optical.z,o.optical.w,o.optical.w*.84)*(1-.5*opacity),color,opacity);}}
- RAB_Surface s=RAB_EmptySurface();s.position=p;s.depth=length(p-(previous?previousEye.xyz:eye.xyz));s.normal=n;s.roughness=o.emissionGlass.w>.5?0:roughness;s.color=color;s.metallic=metallic;s.view=-ray.Direction;s.objectId=id+1;s.occlusionLoss=1-OcclusionAt(o,uv,footprint);s.tangent=CharacterTangent(n,p0,p1,p2,uv0,uv1,uv2);s.geometry=float4(geometricNormal,front?1:-1);result.surface=s;result.distance=q.CommittedRayT();result.primitive=(q.CommittedPrimitiveIndex()+q.CommittedGeometryIndex());result.barycentrics=bary;return result;
+ RAB_Surface s=RAB_EmptySurface();s.position=p;s.depth=length(p-(previous?previousEye.xyz:eye.xyz));s.normal=n;s.roughness=o.emissionGlass.w>.5?0:roughness;s.color=color;s.metallic=metallic;s.view=-ray.Direction;s.objectId=id+1;s.occlusionLoss=1-OcclusionAt(o,uv,footprint);s.tangent=CharacterType(o)==0?PackLobesAt(o,uv,footprint,n,surfaceTangent):surfaceTangent;s.geometry=float4(geometricNormal,front?1:-1);result.surface=s;result.distance=q.CommittedRayT();result.primitive=(q.CommittedPrimitiveIndex()+q.CommittedGeometryIndex());result.barycentrics=bary;return result;
 }
 
 RAB_RayPayload RAB_TraceSurface(RayDesc ray,uint mask){return RAB_TraceSurfaceFrame(ray,mask,false);}

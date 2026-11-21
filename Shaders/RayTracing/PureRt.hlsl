@@ -280,17 +280,61 @@ float3 SampleVisibleGgx(float3 n,float3 v,float alpha,inout uint seed) {
 // code sets rtLobes from the hit object (SetLobes) or a reconstructed surface (SetSurfaceLobes).
 // Only the PureRtLobes variant (E999_LOBES_SHADER, selected when the scene has such materials)
 // compiles them: the dynamic lobe state cost about 12% GPU time even with no coated surface.
+// Layer maps of non-terrain objects (16-bit table slots, 0xffff = none): terrainNormals.y coat | sheen << 16,
+// .z anisotropy | detail << 16, .w wrinkle. Detail / wrinkle normal maps apply in every variant (LayerNormals).
+uint CharacterType(ObjectData o);
+uint LayerSlot(ObjectData o,uint which){if((uint(o.uvMesh.w)&32768)!=0)return RT_NO_TEXTURE;const uint packed=which<2?o.terrainNormals.y:which<4?o.terrainNormals.z:o.terrainNormals.w;const uint slot=(which&1)!=0?packed>>16:packed&65535;return slot==65535?RT_NO_TEXTURE:slot;}
+float4 LayerSample(uint slot,float2 uv,float footprint){return materialTextures[NonUniformResourceIndex(slot)].SampleLevel(wrapSampler,uv,TableLod(slot,footprint));}
+// Authored detail normal map (tiled optical.x times, strength properties.z) and wrinkle map (weight properties.w); t: unit tangent.
+float3 LayerNormals(ObjectData o,float2 uv,float footprint,float3 n,float3 t){
+    [branch]if(o.emissionGlass.w>.5||CharacterType(o)==4||(o.terrainNormals.z>>16)==65535&&(o.terrainNormals.w&65535)==65535)return n;
+    const float3 b=cross(n,t);
+    uint slot=LayerSlot(o,3);[branch]if(slot!=RT_NO_TEXTURE&&o.properties.z>0){const float s=o.optical.x;float3 m=LayerSample(slot,uv*s,footprint*s).xyz*2-1;m.xy*=o.properties.z;n=normalize(t*m.x+b*m.y+n*max(m.z,.05));}
+    slot=LayerSlot(o,4);[branch]if(slot!=RT_NO_TEXTURE&&o.properties.w>0){float3 m=LayerSample(slot,uv,footprint).xyz*2-1;m.xy*=o.properties.w;n=normalize(t*m.x+b*m.y+n*max(m.z,.05));}
+    return n;
+}
+// Clear coat and sheen (C-4) wrap the base GGX + Lambert BRDF of the current surface, plus anisotropy (generic materials).
+// Shading code sets rtLobes from the hit (SetLobesAt: factors x maps) or a reconstructed surface (SetSurfaceLobes: the
+// values packed into RAB_Surface.tangent by PackLobes). Only the PureRtLobes variant (E999_LOBES_SHADER, selected when
+// the scene has such materials) compiles them: the dynamic lobe state cost about 12% GPU time even with no coated surface.
 #if E999_LOBES_SHADER
 // Coat: IOR 1.5 GGX on the shading normal, sampled with probability coat/2; it attenuates the
 // base by (1-coat F(v))(1-coat F(l)). Sheen: Charlie distribution with Neubelt visibility; the
-// base is scaled by an approximate sheen albedo. Raster ignores both layers.
-struct ShadingLobes{float coat,coatAlpha,sheenAlpha;float3 sheen;};
+// base is scaled by an approximate sheen albedo. Anisotropy (KHR_materials_anisotropy: alpha along the direction
+// = mix(alpha, 1, strength^2), across = alpha) replaces the base GGX: BaseGgx evaluates it and SampleBaseGgx samples it.
+struct ShadingLobes{float coat,coatAlpha,sheenAlpha;float3 sheen;float aniso;float3 anisoT;};
 static ShadingLobes rtLobes=(ShadingLobes)0;
-void SetLobes(ObjectData o){const float4 lobes=(uint(o.uvMesh.w)&32768)!=0?0:o.layerTiling;rtLobes.coat=lobes.x;rtLobes.coatAlpha=max(lobes.y*lobes.y,.0009);rtLobes.sheenAlpha=max(lobes.z*lobes.z,.0049);const uint s=asuint(lobes.w);rtLobes.sheen=float3(s&255,(s>>8)&255,(s>>16)&255)/255;}
-void SetSurfaceLobes(uint objectId){if(objectId==0)rtLobes=(ShadingLobes)0;else SetLobes(objects[objectId-1]);}
-bool HasLobes(){return rtLobes.coat>0||any(rtLobes.sheen>0);}
+void SetLobes(ObjectData o){const float4 lobes=(uint(o.uvMesh.w)&32768)!=0?0:o.layerTiling;rtLobes.coat=lobes.x;rtLobes.coatAlpha=max(lobes.y*lobes.y,.0009);rtLobes.sheenAlpha=max(lobes.z*lobes.z,.0049);const uint s=asuint(lobes.w);rtLobes.sheen=float3(s&255,(s>>8)&255,(s>>16)&255)/255;rtLobes.aniso=0;rtLobes.anisoT=0;}
+void SetLobesAt(ObjectData o,float2 uv,float footprint,float3 n,float3 t){
+    SetLobes(o);[branch]if((uint(o.uvMesh.w)&32768)!=0||o.emissionGlass.w>.5||CharacterType(o)!=0)return;
+    uint slot=LayerSlot(o,0);[branch]if(slot!=RT_NO_TEXTURE){const float2 c=LayerSample(slot,uv,footprint).rg;rtLobes.coat*=c.r;rtLobes.coatAlpha=max(rtLobes.coatAlpha*c.g*c.g,.0009);}
+    slot=LayerSlot(o,1);[branch]if(slot!=RT_NO_TEXTURE){const float4 s=LayerSample(slot,uv,footprint);rtLobes.sheen*=s.rgb;rtLobes.sheenAlpha=max(rtLobes.sheenAlpha*s.a*s.a,.0049);}
+    float strength=saturate(o.optical.z);float2 direction=float2(1,0);
+    slot=LayerSlot(o,2);[branch]if(slot!=RT_NO_TEXTURE){const float3 a=LayerSample(slot,uv,footprint).rgb;direction=a.rg*2-1;strength*=a.b;}
+    [branch]if(strength>0){const float c=cos(o.optical.w),s=sin(o.optical.w);direction=float2(c*direction.x-s*direction.y,s*direction.x+c*direction.y);float3 d=t*direction.x+cross(n,t)*direction.y;d-=n*dot(d,n);if(dot(d,d)>1e-8){rtLobes.aniso=strength;rtLobes.anisoT=normalize(d);}}
+}
+// RAB_Surface.tangent of generic surfaces: x = coat | coat roughness << 7 | sheen roughness << 14 | anisotropy << 21 (7 bits each),
+// y = sheen rgb (8 bits each), z = octahedral anisotropy direction (14 + 14 bits); bit 29 set in all three (finite, nonzero).
+float2 OctEncode(float3 v){v/=abs(v.x)+abs(v.y)+abs(v.z);float2 e=v.z>=0?v.xy:(1-abs(v.yx))*float2(v.x>=0?1:-1,v.y>=0?1:-1);return e*.5+.5;}
+float3 OctDecode(float2 e){e=e*2-1;float3 v=float3(e,1-abs(e.x)-abs(e.y));if(v.z<0)v.xy=(1-abs(v.yx))*float2(v.x>=0?1:-1,v.y>=0?1:-1);return normalize(v);}
+float3 PackLobes(){
+    const uint marker=1u<<29;const uint x=marker|uint(saturate(rtLobes.coat)*127+.5)|(uint(saturate(sqrt(sqrt(rtLobes.coatAlpha)))*127+.5)<<7)|(uint(saturate(sqrt(sqrt(rtLobes.sheenAlpha)))*127+.5)<<14)|(uint(saturate(rtLobes.aniso)*127+.5)<<21);
+    const uint y=marker|uint(saturate(rtLobes.sheen.r)*255+.5)|(uint(saturate(rtLobes.sheen.g)*255+.5)<<8)|(uint(saturate(rtLobes.sheen.b)*255+.5)<<16);
+    const float2 e=rtLobes.aniso>0?OctEncode(rtLobes.anisoT):.5;const uint z=marker|uint(saturate(e.x)*16383+.5)|(uint(saturate(e.y)*16383+.5)<<14);
+    return float3(asfloat(x),asfloat(y),asfloat(z));
+}
+void SetSurfaceLobes(uint objectId,float3 packed){
+    if(objectId==0){rtLobes=(ShadingLobes)0;return;}const ObjectData o=objects[objectId-1];const uint y=asuint(packed.y);
+    [branch]if(CharacterType(o)!=0||((y>>29)&1)==0){SetLobes(o);return;}
+    const uint x=asuint(packed.x),z=asuint(packed.z);const float coatRoughness=float((x>>7)&127)/127,sheenRoughness=float((x>>14)&127)/127;
+    rtLobes.coat=float(x&127)/127;rtLobes.coatAlpha=max(coatRoughness*coatRoughness,.0009);rtLobes.sheenAlpha=max(sheenRoughness*sheenRoughness,.0049);rtLobes.sheen=float3(y&255,(y>>8)&255,(y>>16)&255)/255;
+    rtLobes.aniso=float((x>>21)&127)/127;rtLobes.anisoT=rtLobes.aniso>0?OctDecode(float2(z&16383,(z>>14)&16383)/16383):0;
+}
+// The lobes of a hit packed for a reconstructed surface, leaving the current rtLobes as they were.
+float3 PackLobesAt(ObjectData o,float2 uv,float footprint,float3 n,float3 t){const ShadingLobes saved=rtLobes;SetLobesAt(o,uv,footprint,n,t);const float3 packed=PackLobes();rtLobes=saved;return packed;}
+bool HasLobes(){return rtLobes.coat>0||any(rtLobes.sheen>0)||rtLobes.aniso>0;}
 float CoatProbability(){return rtLobes.coat*.5;}
-void LayerLobes(float3 n,float3 v,float3 l,inout float3 specular,inout float3 diffuse,inout float pdf){
+void LayerLobes(float3 n,float3 v,float3 l,float roughness,inout float3 specular,inout float3 diffuse,inout float pdf){
     const float ndl=max(dot(n,l),1e-6),ndv=max(dot(n,v),1e-6);const float3 h=normalize(v+l);const float ndh=saturate(dot(n,h)),vdh=saturate(dot(v,h));
     [branch]if(any(rtLobes.sheen>0)){const float inverse=1/rtLobes.sheenAlpha,distribution=(2+inverse)*pow(max(1-ndh*ndh,1e-6),.5*inverse)/6.2831853,visibility=1/(4*(ndl+ndv-ndl*ndv));
         const float scale=1-max(rtLobes.sheen.r,max(rtLobes.sheen.g,rtLobes.sheen.b))*.157;specular*=scale;diffuse=diffuse*scale+rtLobes.sheen*distribution*visibility;}
@@ -300,15 +344,35 @@ void LayerLobes(float3 n,float3 v,float3 l,inout float3 specular,inout float3 di
         const float coatProbability=CoatProbability();pdf=(1-coatProbability)*pdf+coatProbability*distribution*SmithG1(ndv,a2)/(4*ndv);}
 }
 #else
-struct ShadingLobes{float coat,coatAlpha,sheenAlpha;float3 sheen;};
-static const ShadingLobes rtLobes={0,1,1,float3(0,0,0)};
+struct ShadingLobes{float coat,coatAlpha,sheenAlpha;float3 sheen;float aniso;float3 anisoT;};
+static const ShadingLobes rtLobes={0,1,1,float3(0,0,0),0,float3(0,0,0)};
 void SetLobes(ObjectData o){}
-void SetSurfaceLobes(uint objectId){}
+void SetLobesAt(ObjectData o,float2 uv,float footprint,float3 n,float3 t){}
+float3 PackLobes(){return 0;}
+float3 PackLobesAt(ObjectData o,float2 uv,float footprint,float3 n,float3 t){return 0;}
+void SetSurfaceLobes(uint objectId,float3 packed){}
 bool HasLobes(){return false;}
 float CoatProbability(){return 0;}
-void LayerLobes(float3 n,float3 v,float3 l,inout float3 specular,inout float3 diffuse,inout float pdf){}
+void LayerLobes(float3 n,float3 v,float3 l,float roughness,inout float3 specular,inout float3 diffuse,inout float pdf){}
 #endif
-float3 DiffuseBrdf(float3 n,float3 v,float3 l,float3 color,float metallic){float3 h=normalize(v+l),f0=lerp(.04.xxx,color,metallic),f=f0+(1-f0)*pow(1-saturate(dot(v,h)),5);return (1-f)*(1-metallic)*color/3.14159265;}
+// Base specular GGX of the current surface: isotropic, or anisotropic (KHR_materials_anisotropy) in the lobes variant.
+// distribution D(h), Smith G1 toward v and l; SampleBaseGgx draws a visible-normal half vector from the same lobe.
+float AnisotropicG1(float3 n,float3 T,float3 B,float3 w,float at,float ab){const float nw=max(dot(n,w),1e-6),tw=dot(T,w),bw=dot(B,w);return 2*nw/(nw+sqrt(at*at*tw*tw+ab*ab*bw*bw+nw*nw));}
+void BaseGgx(float3 n,float3 v,float3 l,float roughness,out float distribution,out float g1v,out float g1l){
+    const float3 h=normalize(v+l);const float ndh=saturate(dot(n,h)),alpha=roughness*roughness,a2=alpha*alpha;
+    [branch]if(rtLobes.aniso>0){const float3 T=rtLobes.anisoT,B=cross(n,T);const float at=max(lerp(alpha,1,rtLobes.aniso*rtLobes.aniso),.002),ab=max(alpha,.002);
+        const float th=dot(T,h),bh=dot(B,h),d=th*th/(at*at)+bh*bh/(ab*ab)+ndh*ndh;distribution=1/(3.14159265*at*ab*d*d);g1v=AnisotropicG1(n,T,B,v,at,ab);g1l=AnisotropicG1(n,T,B,l,at,ab);return;}
+    const float denominator=ndh*ndh*(a2-1)+1;distribution=a2/(3.14159265*denominator*denominator);g1v=SmithG1(max(dot(n,v),1e-6),a2);g1l=SmithG1(max(dot(n,l),1e-6),a2);
+}
+float3 SampleBaseGgx(float3 n,float3 v,float roughness,inout uint seed){
+    [branch]if(rtLobes.aniso>0){// Heitz 2018 with alpha_x along the anisotropy direction, alpha_y across it.
+        const float alpha=roughness*roughness,at=max(lerp(alpha,1,rtLobes.aniso*rtLobes.aniso),.002),ab=max(alpha,.002);const float3 x=rtLobes.anisoT,y=cross(n,x);
+        const float3 stretched=normalize(float3(at*dot(v,x),ab*dot(v,y),max(dot(v,n),1e-6)));const float lengthSquared=dot(stretched.xy,stretched.xy);
+        const float3 t=lengthSquared>1e-7?float3(-stretched.y,stretched.x,0)*rsqrt(lengthSquared):float3(1,0,0),b=cross(stretched,t);
+        const float radius=sqrt(Random(seed)),angle=6.2831853*Random(seed);float u=radius*cos(angle),w=radius*sin(angle);w=lerp(sqrt(max(0,1-u*u)),w,.5*(1+stretched.z));
+        float3 h=u*t+w*b+sqrt(max(0,1-u*u-w*w))*stretched;h=normalize(float3(at*h.x,ab*h.y,max(h.z,0)));return normalize(x*h.x+y*h.y+n*h.z);}
+    return SampleVisibleGgx(n,v,roughness*roughness,seed);
+}float3 DiffuseBrdf(float3 n,float3 v,float3 l,float3 color,float metallic){float3 h=normalize(v+l),f0=lerp(.04.xxx,color,metallic),f=f0+(1-f0)*pow(1-saturate(dot(v,h)),5);return (1-f)*(1-metallic)*color/3.14159265;}
 // Local-light loops. Up to RT_FULL_LIGHT_LOOP lights are evaluated exactly (the
 // original behaviour). Larger scenes (up to RT_MAX_LIGHTS) take RT_LIGHT_SAMPLES
 // RIS picks per shading point from RT_LIGHT_CANDIDATES uniform candidates with an
@@ -362,11 +426,10 @@ float3 Direct(float3 p,float3 n,float3 v,float3 color,float roughness,float meta
         if(cone<=0) continue;
         float fade=saturate(1-pow(distance/l.positionRange.w,4));
         float3 h=normalize(direction+v); float ndv=max(dot(n,v),.001); float ndh=saturate(dot(n,h)); float vdh=saturate(dot(v,h));
-        float a2=pow(roughness,4); float denominator=ndh*ndh*(a2-1)+1;
-        float distribution=a2/(3.14159265*denominator*denominator);
-        float geometry=SmithG1(ndl,a2)*SmithG1(ndv,a2);
+        float distribution,g1v,g1l;BaseGgx(n,v,direction,roughness,distribution,g1v,g1l);
+        float geometry=g1l*g1v;
         float3 fresnel=f0+(1-f0)*pow(1-vdh,5);
-        float3 diffuse=(1-fresnel)*(1-metallic)*color/3.14159265,specular=distribution*geometry*fresnel/max(4*ndl*ndv,.001);float ignoredPdf=0;[branch]if(HasLobes())LayerLobes(n,v,direction,specular,diffuse,ignoredPdf);
+        float3 diffuse=(1-fresnel)*(1-metallic)*color/3.14159265,specular=distribution*geometry*fresnel/max(4*ndl*ndv,.001);float ignoredPdf=0;[branch]if(HasLobes())LayerLobes(n,v,direction,roughness,specular,diffuse,ignoredPdf);
 #if E999_NEURAL_SHADER
         const float3 brdf=NeuralBrdf(n,v,direction,color,roughness,metallic);
 #else
@@ -387,7 +450,7 @@ float3 EvaluateBrdfAo(float3 n,float3 v,float3 l,float3 color,float roughness,fl
 float3 EvaluateBrdf(float3 n,float3 v,float3 l,float3 color,float roughness,float metallic,out float pdf){return EvaluateBrdfAo(n,v,l,color,roughness,metallic,1,pdf);}
 // occlusion (material AO) scales the diffuse lobe like the path tracer's indirect continuation; direct lighting passes 1.
 float3 EvaluateBrdfAo(float3 n,float3 v,float3 l,float3 color,float roughness,float metallic,float occlusion,out float pdf){
- float ndl=max(dot(n,l),0),ndv=max(dot(n,v),1e-6);float3 h=normalize(v+l);float ndh=saturate(dot(n,h)),a2=pow(roughness,4),denominator=ndh*ndh*(a2-1)+1;float distribution=a2/(3.14159265*denominator*denominator);float3 f0=lerp(.04.xxx,color,metallic),f=f0+(1-f0)*pow(1-saturate(dot(v,h)),5);float probability=pathOptions.x>.5?lerp(.25,1,metallic):1;pdf=probability*distribution*SmithG1(ndv,a2)/(4*ndv)+(1-probability)*ndl/3.14159265;float3 specular=distribution*SmithG1(ndl,a2)*SmithG1(ndv,a2)*f/(4*max(ndl,1e-6)*ndv),diffuse=(1-f)*(1-metallic)*occlusion*color/3.14159265;[branch]if(HasLobes())LayerLobes(n,v,l,specular,diffuse,pdf);return specular+diffuse;
+ float ndl=max(dot(n,l),0),ndv=max(dot(n,v),1e-6);float3 h=normalize(v+l);float distribution,g1v,g1l;BaseGgx(n,v,l,roughness,distribution,g1v,g1l);float3 f0=lerp(.04.xxx,color,metallic),f=f0+(1-f0)*pow(1-saturate(dot(v,h)),5);float probability=pathOptions.x>.5?lerp(.25,1,metallic):1;pdf=probability*distribution*g1v/(4*ndv)+(1-probability)*ndl/3.14159265;float3 specular=distribution*g1l*g1v*f/(4*max(ndl,1e-6)*ndv),diffuse=(1-f)*(1-metallic)*occlusion*color/3.14159265;[branch]if(HasLobes())LayerLobes(n,v,l,roughness,specular,diffuse,pdf);return specular+diffuse;
 }
 float PowerHeuristic(float a,float b){float scale=max(a,b);if(scale<=0)return 0;a/=scale;b/=scale;return a*a/(a*a+b*b);}
 float EmissivePdfFrame(uint id,uint primitive,float3 source,float3 hit,bool previous){ObjectData o=objects[id];uint mesh=(uint)o.uvMesh.z,t=primitive*3;float3 p0=mul(float4((previous?VertexPreviousPosition(mesh,indices[NonUniformResourceIndex(mesh)][t]):VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][t])),1),(previous?o.previousWorld:o.world)).xyz,p1=mul(float4((previous?VertexPreviousPosition(mesh,indices[NonUniformResourceIndex(mesh)][t+1]):VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][t+1])),1),(previous?o.previousWorld:o.world)).xyz,p2=mul(float4((previous?VertexPreviousPosition(mesh,indices[NonUniformResourceIndex(mesh)][t+2]):VertexPosition(mesh,indices[NonUniformResourceIndex(mesh)][t+2])),1),(previous?o.previousWorld:o.world)).xyz;float3 areaNormal=cross(p1-p0,p2-p0);float twiceArea=length(areaNormal);if(twiceArea<1e-10)return 0;float3 delta=hit-source;float squaredDistance=dot(delta,delta);float cosine=abs(dot(areaNormal/twiceArea,normalize(delta)));return squaredDistance*2/max(twiceArea*cosine*lightingOptions.x*o.materialOptions.w,1e-12);}
@@ -573,8 +636,9 @@ uint flags=(uint)o.uvMesh.w;
         if((flags&4)!=0){roughness=max(.045,roughness*materialSamples[2].r);}
         if((flags&8)!=0){metallic=saturate(metallic*materialSamples[3].r);}
         [branch]if(skyOptions.w>0&&(flags&16384)==0)ApplyDecals(p,geometricNormal,footprint,color,roughness,metallic,n);
-        const float3 hitEmission=EmissionAt(o,uv,footprint);const float occlusion=OcclusionAt(o,uv,footprint);SetLobes(o);
+        const float3 hitEmission=EmissionAt(o,uv,footprint);const float occlusion=OcclusionAt(o,uv,footprint);
         uint character=CharacterType(o);float3 characterTangent=CharacterTangent(n,p0,p1,p2,uv0,uv1,uv2);
+        n=LayerNormals(o,uv,footprint,n,characterTangent);if(dot(n,ray.Direction)>0)n=-n;{const float3 along=characterTangent-n*dot(characterTangent,n);if(dot(along,along)>1e-8)characterTangent=normalize(along);}SetLobesAt(o,uv,footprint,n,characterTangent);
         if(character==2){roughness=lerp(roughness,.06,saturate(o.optical.z));metallic=0;}if(character==1)metallic=0;/* sheer fabric: skin shows through where it faces the eye, then shaded as a plain surface */if(character==5){float opacity=lerp(saturate(o.optical.y),1,pow(1-saturate(abs(dot(n,ray.Direction))),2.5));color=lerp(float3(o.optical.z,o.optical.w,o.optical.w*.84)*(1-.5*opacity),color,opacity);character=0;}
         if(bounce==0)firstNormal=n;
         if(bounce==0){materialNormal=float4(n,roughness);diffuseGuide=color*(1-metallic);specularGuide=SpecularReflectance(lerp(.04.xxx,color,metallic),roughness*roughness,dot(n,-ray.Direction));}
@@ -589,7 +653,7 @@ uint flags=(uint)o.uvMesh.w;
         if(NrcUpdateOnHit(neural,neuralState,attributes,q.CommittedRayT(),bounce,throughput,radiance)==NrcProgressState::TerminateImmediately)break;
 #endif
         if(bounce==0&&giOptions.x>.5&&character==0&&o.emissionGlass.w<.5&&roughness>=.35&&metallic<.5){
-            giPrimary.position=p;giPrimary.depth=length(p-eye.xyz);giPrimary.normal=n;giPrimary.roughness=roughness;giPrimary.color=color;giPrimary.metallic=metallic;giPrimary.view=-ray.Direction;giPrimary.objectId=id+1;giPrimary.occlusionLoss=1-occlusion;
+            giPrimary.position=p;giPrimary.depth=length(p-eye.xyz);giPrimary.normal=n;giPrimary.roughness=roughness;giPrimary.color=color;giPrimary.metallic=metallic;giPrimary.view=-ray.Direction;giPrimary.objectId=id+1;giPrimary.occlusionLoss=1-occlusion;giPrimary.tangent=PackLobes();
             diSurfaces[uint(diOptions.z)*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=giPrimary;
         }
         // Reconnection reuses smooth outgoing radiance. Glass, emitters and glossy secondary hits keep the ordinary path estimate.
@@ -679,7 +743,7 @@ uint flags=(uint)o.uvMesh.w;
         }
         float emissionWeight=1;/* flag 16384: emissive but not in the light list (particles) */if(!previousDelta&&lightingOptions.x>0&&any(o.emissionGlass.rgb>0)&&(flags&16384)==0)emissionWeight=PowerHeuristic(previousPdf,EmissivePdf(id,(q.CommittedPrimitiveIndex()+q.CommittedGeometryIndex()),previousSurface,p));
         float3 direct=0,directDiffuse=0,emissiveDiffuse=0,skyDiffuse=0;const bool rtxdiDirect=bounce==0&&diOptions.x>.5&&character==0;
-        if(rtxdiDirect){RAB_Surface surface=RAB_EmptySurface();surface.position=p;surface.depth=length(p-eye.xyz);surface.normal=n;surface.roughness=roughness;surface.color=color;surface.metallic=metallic;surface.view=-ray.Direction;surface.objectId=id+1;surface.occlusionLoss=1-occlusion;direct=DirectRtxdi(pixel,surface,previousPosition,directDiffuse);restirPrimaryUsed=true;}
+        if(rtxdiDirect){RAB_Surface surface=RAB_EmptySurface();surface.position=p;surface.depth=length(p-eye.xyz);surface.normal=n;surface.roughness=roughness;surface.color=color;surface.metallic=metallic;surface.view=-ray.Direction;surface.objectId=id+1;surface.occlusionLoss=1-occlusion;surface.tangent=PackLobes();direct=DirectRtxdi(pixel,surface,previousPosition,directDiffuse);restirPrimaryUsed=true;}
         // With ReSTIR DI, the analytic lights of points reached by at most RT_FULL_LIGHT_LOOP of them are still shaded exactly here.
         if(!rtxdiDirect||RtxdiExactAnalyticLightsAt(p)){float3 analyticDiffuse;rtIndirectLights=bounce>0;direct+=Direct(p,n,-ray.Direction,color,roughness,metallic,seed,analyticDiffuse);rtIndirectLights=false;directDiffuse+=analyticDiffuse;}
         if(!rtxdiDirect){if(pathOptions.x>.5)direct+=DirectEmissive(p,n,-ray.Direction,color,roughness,metallic,seed,bounce+1<(uint)pathOptions.y,emissiveDiffuse);directDiffuse+=emissiveDiffuse;}
@@ -707,7 +771,7 @@ uint flags=(uint)o.uvMesh.w;
         InterlockedAdd(sharcStats[1],1);
 #endif
         {float3 added=ClampIndirect(throughput*localLighting,bounce);radiance+=added;if(giCandidate)giTail+=added;}
-        if(bounce==0&&ptOptions.x>.5&&character==0){RAB_Surface primary=RAB_EmptySurface();primary.position=p;primary.depth=length(p-eye.xyz);primary.normal=n;primary.roughness=roughness;primary.color=color;primary.metallic=metallic;primary.view=-ray.Direction;primary.objectId=id+1;primary.occlusionLoss=1-occlusion;primary.geometry=float4(geometricNormal,front?1:-1);diSurfaces[uint(diOptions.z)*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=primary;break;}
+        if(bounce==0&&ptOptions.x>.5&&character==0){RAB_Surface primary=RAB_EmptySurface();primary.position=p;primary.depth=length(p-eye.xyz);primary.normal=n;primary.roughness=roughness;primary.color=color;primary.metallic=metallic;primary.view=-ray.Direction;primary.objectId=id+1;primary.occlusionLoss=1-occlusion;primary.tangent=PackLobes();primary.geometry=float4(geometricNormal,front?1:-1);diSurfaces[uint(diOptions.z)*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=primary;break;}
         if(bounce+1>=(uint)pathOptions.y) break;
         float3 v=-ray.Direction;
         float3 next;
@@ -731,8 +795,8 @@ uint flags=(uint)o.uvMesh.w;
             continue;
         }
         // One VNDF sample serves the base specular and the clear coat (coat chosen with CoatProbability).
-        SetLobes(o);const bool coatLobe=rtLobes.coat>0&&Random(seed)<CoatProbability();bool sampledSpecular=coatLobe||lobeChoice<specularProbability;if(bounce==0)primarySpecular=sampledSpecular;
-        if(sampledSpecular){float3 sampledH=SampleVisibleGgx(n,v,coatLobe?rtLobes.coatAlpha:roughness*roughness,seed);next=reflect(ray.Direction,sampledH);}
+        SetLobesAt(o,uv,footprint,n,characterTangent);const bool coatLobe=rtLobes.coat>0&&Random(seed)<CoatProbability();bool sampledSpecular=coatLobe||lobeChoice<specularProbability;if(bounce==0)primarySpecular=sampledSpecular;
+        if(sampledSpecular){float3 sampledH=coatLobe?SampleVisibleGgx(n,v,rtLobes.coatAlpha,seed):SampleBaseGgx(n,v,roughness,seed);next=reflect(ray.Direction,sampledH);}
         else {float3 x=normalize(cross(abs(n.z)<.999?float3(0,0,1):float3(0,1,0),n));float3 y=cross(n,x);float radius=sqrt(Random(seed)),angle=6.2831853*Random(seed);next=x*(radius*cos(angle))+y*(radius*sin(angle))+n*sqrt(max(0,1-radius*radius));}
         float ndl=dot(n,next),ndv=max(dot(n,v),1e-6);
         if(ndl<=0) {
@@ -741,14 +805,13 @@ uint flags=(uint)o.uvMesh.w;
 #endif
             break;
         }
-        float3 h=normalize(v+next);float ndh=saturate(dot(n,h));float a2=pow(roughness,4),denominator=ndh*ndh*(a2-1)+1;
-        float distribution=a2/(3.14159265*denominator*denominator);
+        float3 h=normalize(v+next);float distribution,g1v,g1l;BaseGgx(n,v,next,roughness,distribution,g1v,g1l);
         float3 f0=lerp(.04.xxx,color,metallic),f=f0+(1-f0)*pow(1-saturate(dot(v,h)),5);
-        float specularPdf=distribution*SmithG1(ndv,a2)/(4*ndv),diffusePdf=ndl/3.14159265;
+        float specularPdf=distribution*g1v/(4*ndv),diffusePdf=ndl/3.14159265;
         float pdf=specularProbability*specularPdf+(1-specularProbability)*(1-skinAmount)*diffusePdf;
-        float3 specular=distribution*SmithG1(ndl,a2)*SmithG1(ndv,a2)*f/(4*ndl*ndv);
+        float3 specular=distribution*g1l*g1v*f/(4*ndl*ndv);
         float3 diffuse=pathOptions.x>.5?(1-f)*(1-metallic)*(1-skinAmount)*occlusion*color/3.14159265:0;
-        [branch]if(HasLobes())LayerLobes(n,v,next,specular,diffuse,pdf);
+        [branch]if(HasLobes())LayerLobes(n,v,next,roughness,specular,diffuse,pdf);
         if(bounce==0)primaryDiffuseFraction=diffuse/max(specular+diffuse,1e-12);
 #if E999_NRC_SHADER
         NrcSetBrdfPdf(neuralState,max(pdf,1e-6));

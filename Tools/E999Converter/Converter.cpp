@@ -260,7 +260,48 @@ namespace e999
                 heights.emplace(key, std::make_pair(relative, scale));
                 return relative;
             }
-            std::uint32_t Material(const cgltf_material* source)
+            // Layer maps (v9): channels taken from up to four glTF texture views into one linear RGBA PNG at the largest
+            // source size (bilinear, wrapping). A channel without a texture is `constant` (0..1). sRGB sources are linearised.
+            struct PackChannel { const cgltf_texture_view* view = nullptr; int channel = 0; bool srgb = false; float constant = 1; };
+            std::map<const cgltf_image*, ConverterImage> packSources;
+            const ConverterImage& PackSource(const cgltf_texture_view& view)
+            {
+                Require(view.texcoord == 0 && (!view.has_transform || !view.transform.has_texcoord || view.transform.texcoord == 0), "Only TEXCOORD_0 is supported.");
+                const auto& t = *view.texture;
+                Require(!t.has_basisu && !t.has_webp && t.image && !t.image->uri && t.image->buffer_view && t.image->mime_type, "Export textures embedded in GLB, not external URI/data URI images.");
+                Require(std::strcmp(t.image->mime_type, "image/png") == 0 || std::strcmp(t.image->mime_type, "image/jpeg") == 0, "Only PNG/JPEG images are supported.");
+                auto found = packSources.find(t.image);
+                if (found == packSources.end()) found = packSources.emplace(t.image, DecodeImage(cgltf_buffer_view_data(t.image->buffer_view), t.image->buffer_view->size)).first;
+                return found->second;
+            }
+            std::string Pack(const std::array<PackChannel, 4>& channels)
+            {
+                unsigned w = 0, h = 0; bool any = false;
+                for (auto& c : channels) if (c.view && c.view->texture) { const auto& image = PackSource(*c.view); w = std::max(w, image.width); h = std::max(h, image.height); any = true; }
+                if (!any) return {};
+                ConverterImage out; out.width = w; out.height = h; out.pixels.resize(size_t(w) * h * 4);
+                for (int k = 0; k < 4; ++k)
+                {
+                    const auto& c = channels[k];
+                    const ConverterImage* image = c.view && c.view->texture ? &PackSource(*c.view) : nullptr;
+                    for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x)
+                    {
+                        float v = c.constant;
+                        if (image)
+                        {
+                            const float fx = (x + .5f) * image->width / w - .5f, fy = (y + .5f) * image->height / h - .5f;
+                            const int x0 = int(std::floor(fx)), y0 = int(std::floor(fy)); const float ax = fx - x0, ay = fy - y0;
+                            auto at = [&](int px, int py) { px = (px % int(image->width) + int(image->width)) % int(image->width); py = (py % int(image->height) + int(image->height)) % int(image->height);
+                                float s = image->pixels[(size_t(py) * image->width + px) * 4 + c.channel] / 255.f; return c.srgb ? (s <= .04045f ? s / 12.92f : std::pow((s + .055f) / 1.055f, 2.4f)) : s; };
+                            v = (at(x0, y0) * (1 - ax) + at(x0 + 1, y0) * ax) * (1 - ay) + (at(x0, y0 + 1) * (1 - ax) + at(x0 + 1, y0 + 1) * ax) * ay;
+                        }
+                        out.pixels[(size_t(y) * w + x) * 4 + k] = std::uint8_t(std::clamp(v, 0.f, 1.f) * 255 + .5f);
+                    }
+                }
+                const auto name = "texture_" + std::to_string(images.size()) + ".png"; const auto relative = textureFolder + "/" + name;
+                imageBytes += out.pixels.size(); SavePng(spill / name, out); images.push_back({name, {}});
+                return relative;
+            }            std::uint32_t Material(const cgltf_material* source)
             {
                 if (const auto found = materials.find(source); found != materials.end()) return found->second;
                 AssetMaterial m;
@@ -274,19 +315,25 @@ namespace e999
                     // Spec-gloss changes what the base colour means; other optional extensions are layered on top of
                     // metallic-roughness and are dropped (with a warning) so real levels import.
 
-                    if (s.has_transmission || s.has_volume || s.has_specular || s.has_iridescence || s.has_diffuse_transmission || s.has_anisotropy || s.has_dispersion || s.unlit || s.extensions_count)
-                        result.warnings.push_back("Material extensions (specular / transmission / volume / iridescence / anisotropy / dispersion / unlit) were ignored; the metallic-roughness base is used.");
+                    if (s.has_transmission || s.has_volume || s.has_specular || s.has_iridescence || s.has_diffuse_transmission || s.has_dispersion || s.unlit || s.extensions_count)
+                        result.warnings.push_back("Material extensions (specular / transmission / volume / iridescence / dispersion / unlit) were ignored; the metallic-roughness base is used.");
                     if (s.has_ior && s.ior.ior != 1.5f) result.warnings.push_back("Custom material IOR was ignored (opaque materials use 1.5).");
-                    // Clear coat / sheen factors (RT). Their textures are not imported yet.
+                    // Clear coat / sheen / anisotropy factors and their maps (packed, see AssetMaterial version 9).
                     if (s.has_clearcoat)
                     {
                         m.clearcoat = std::clamp(s.clearcoat.clearcoat_factor, 0.0f, 1.0f); m.clearcoatRoughness = std::clamp(s.clearcoat.clearcoat_roughness_factor, 0.0f, 1.0f);
-                        if (s.clearcoat.clearcoat_texture.texture || s.clearcoat.clearcoat_roughness_texture.texture || s.clearcoat.clearcoat_normal_texture.texture) result.warnings.push_back("Clear coat textures are not imported; the clear coat factors are used.");
+                        m.coatTexture = Pack({PackChannel{&s.clearcoat.clearcoat_texture, 0}, PackChannel{&s.clearcoat.clearcoat_roughness_texture, 1}, PackChannel{nullptr, 0, false, 0}, PackChannel{nullptr, 0, false, 1}});
+                        if (s.clearcoat.clearcoat_normal_texture.texture) result.warnings.push_back("Clear coat normal maps are not imported; the coat uses the base normal.");
                     }
                     if (s.has_sheen)
                     {
                         for (int c = 0; c < 3; ++c) m.sheenColor[c] = std::clamp(s.sheen.sheen_color_factor[c], 0.0f, 1.0f); m.sheenRoughness = std::clamp(s.sheen.sheen_roughness_factor, 0.0f, 1.0f);
-                        if (s.sheen.sheen_color_texture.texture || s.sheen.sheen_roughness_texture.texture) result.warnings.push_back("Sheen textures are not imported; the sheen factors are used.");
+                        m.sheenTexture = Pack({PackChannel{&s.sheen.sheen_color_texture, 0, true}, PackChannel{&s.sheen.sheen_color_texture, 1, true}, PackChannel{&s.sheen.sheen_color_texture, 2, true}, PackChannel{&s.sheen.sheen_roughness_texture, 3}});
+                    }
+                    if (s.has_anisotropy)
+                    {
+                        m.anisotropyStrength = std::clamp(s.anisotropy.anisotropy_strength, 0.0f, 1.0f); m.anisotropyRotation = std::isfinite(s.anisotropy.anisotropy_rotation) ? std::fmod(s.anisotropy.anisotropy_rotation, 6.2831853f) : 0.f;
+                        if (s.anisotropy.anisotropy_texture.texture) m.anisotropyTexture = Pack({PackChannel{&s.anisotropy.anisotropy_texture, 0}, PackChannel{&s.anisotropy.anisotropy_texture, 1}, PackChannel{&s.anisotropy.anisotropy_texture, 2}, PackChannel{nullptr, 0, false, 1}});
                     }
                     // Emission: factor x KHR_materials_emissive_strength, optional sRGB texture.
                     for (int c = 0; c < 3; ++c) { Require(std::isfinite(s.emissive_factor[c]) && s.emissive_factor[c] >= 0 && s.emissive_factor[c] <= 1, "Emissive factor must be 0..1."); m.emissive[c] = s.emissive_factor[c]; }

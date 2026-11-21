@@ -143,6 +143,16 @@ int main(int argc, char** argv)
          Check(grey.metallic<.02f&&std::abs(grey.roughness-.75f)<1e-4f&&std::abs(grey.baseColor[0]-.5f)<.01f&&grey.roughnessTexture.empty()&&grey.metallicTexture.empty(),"Dielectric spec-gloss conversion wrong");
          const auto gold=specGloss("{\"diffuseFactor\":[0,0,0,1],\"specularFactor\":[1.0,0.78,0.34],\"glossinessFactor\":1}");
          Check(gold.metallic>.95f&&gold.roughness<.01f&&std::abs(gold.baseColor[0]-1)<.03f&&std::abs(gold.baseColor[2]-.34f)<.05f,"Metal spec-gloss conversion wrong");}
+        // Layer maps (E999 v9): clear coat R + coat roughness G, sheen colour (sRGB -> linear) + roughness A, anisotropy RGB.
+        {Glb(input,Replace(json,"\"doubleSided\":true}","\"doubleSided\":true,\"extensions\":{\"KHR_materials_clearcoat\":{\"clearcoatFactor\":0.5,\"clearcoatTexture\":{\"index\":0},\"clearcoatRoughnessFactor\":0.4,\"clearcoatRoughnessTexture\":{\"index\":0}},"
+             "\"KHR_materials_sheen\":{\"sheenColorFactor\":[1,0.5,0.25],\"sheenColorTexture\":{\"index\":0},\"sheenRoughnessFactor\":0.6,\"sheenRoughnessTexture\":{\"index\":0}},"
+             "\"KHR_materials_anisotropy\":{\"anisotropyStrength\":0.8,\"anisotropyRotation\":0.3,\"anisotropyTexture\":{\"index\":0}}}}"),bin);
+         const auto path=directory/"layers.E999";e999::ConvertGlb(input,path);const auto layered=e999::E999File::Load(path).materials[0];
+         Check(layered.clearcoat==.5f&&std::abs(layered.clearcoatRoughness-.4f)<1e-6f&&layered.sheenColor[1]==.5f&&std::abs(layered.sheenRoughness-.6f)<1e-6f&&std::abs(layered.anisotropyStrength-.8f)<1e-6f&&std::abs(layered.anisotropyRotation-.3f)<1e-6f,"Layer factors not imported");
+         auto pixel=[&](const std::string& relative){Check(!relative.empty(),"Layer map missing");const auto bytes=Read(directory/fs::u8path(relative));return e999::DecodeImage(bytes.data(),bytes.size()).pixels;};
+         Check(pixel(layered.coatTexture)==Bytes{64,128,0,255},"Clear coat map not packed (R coat, G roughness)");
+         const auto sheen=pixel(layered.sheenTexture);Check(std::abs(int(sheen[0])-13)<=1&&std::abs(int(sheen[1])-55)<=1&&std::abs(int(sheen[2])-134)<=1&&sheen[3]==255,"Sheen map not packed (linear RGB, A roughness)");
+         Check(pixel(layered.anisotropyTexture)==Bytes{64,128,192,255},"Anisotropy map not imported");}
         // KHR_texture_transform (Blender mapping nodes, Zero-Day): baked into the UVs, uv' = offset + R * (scale * uv).
         {auto transformed=[&](const std::string& baseColour,const std::string& others,bool required){std::string text=json;
              for(std::size_t at=0;(at=text.find("{\"index\":0",at))!=std::string::npos;at+=10){const bool base=text.compare(at-19,18,"\"baseColorTexture\"")==0;
@@ -218,11 +228,11 @@ int main(int argc, char** argv)
            Check(std::abs(g[0]*v->normal[0]+g[1]*v->normal[1]+g[2]*v->normal[2])<1e-3f,"Tangent not perpendicular to the normal");Check((g[0]*t[0]+g[1]*t[1]+g[2]*t[2])/tl>.999f,"Tangent does not follow dP/du");}}}
         // Version 6 files carry fallback axes, which load as "no tangent" (w = 0).
         {auto bytes=Read(directory/"Cube.E999");Check(bytes.size()>8,"Converted file too small");std::uint32_t version=6;std::memcpy(bytes.data()+4,&version,4);
-         // Drop each material's v8 fields (height map string, height scale) so the bytes are a real v6 file.
+         // Drop each material's v8 / v9 fields (height map, height scale, three layer maps, anisotropy) so the bytes are a real v6 file.
          auto u32=[&](std::size_t at){std::uint32_t v;std::memcpy(&v,bytes.data()+at,4);return v;};auto text=[&](std::size_t& at){at+=4+u32(at);};
          const std::uint32_t meshCount=u32(16),materialCount=u32(20);std::size_t at=32;
          for(std::uint32_t m=0;m<meshCount;++m){text(at);const auto vertices=u32(at),indices=u32(at+4);at+=8+std::size_t(vertices)*96+std::size_t(indices)*4;Check(u32(at+4)==0,"Test cube has morphs");at+=8;}
-         for(std::uint32_t m=0;m<materialCount;++m){text(at);at+=56;for(int k=0;k<4;++k)text(at);at+=16+16;text(at);text(at);at+=4+24;const auto begin=at;text(at);at+=4;bytes.erase(bytes.begin()+begin,bytes.begin()+at);at=begin;}
+         for(std::uint32_t m=0;m<materialCount;++m){text(at);at+=56;for(int k=0;k<4;++k)text(at);at+=16+16;text(at);text(at);at+=4+24;const auto begin=at;text(at);at+=4;for(int k=0;k<3;++k)text(at);at+=8;bytes.erase(bytes.begin()+begin,bytes.begin()+at);at=begin;}
          const auto size=static_cast<std::uint32_t>(bytes.size());std::memcpy(bytes.data()+8,&size,4);Write(directory/"CubeV6.E999",bytes);
          for(const auto& v:e999::E999File::Load(directory/"CubeV6.E999").meshes[0].vertices)Check(v.tangent[3]==0,"Version 6 tangent treated as valid");}
         // VRoid / VRM split one rig into several skins over the same bones: they import as one skeleton; skins that give a

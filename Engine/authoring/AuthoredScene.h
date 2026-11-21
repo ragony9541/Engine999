@@ -43,6 +43,8 @@ private:
  std::map<std::filesystem::path,BakedGraph> m_Graphs;
  TextureStreamer& Streamer();
  bool ApplyStreamed();
+ // Current weight of the named morph target on binding i's character (script override, then the playing clip, then default).
+ float MorphWeight(size_t binding,const std::string& name)const;
  struct Binding {std::uint64_t id;Transform local;Material material;bool castsShadow=true;unsigned part=0;};
  std::vector<AuthoringObject> m_Nodes;Scene m_Scene;std::vector<Binding> m_Bindings;
  std::map<std::filesystem::path,Scene> m_Models;

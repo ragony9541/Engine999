@@ -26,7 +26,7 @@ namespace e999
     namespace
     {
         // Material SRVs per object: albedo, normal, roughness, metallic, emission, occlusion.
-        constexpr UINT MaterialDescriptors = 7;
+        constexpr UINT MaterialDescriptors = 12;
         void Check(HRESULT result, const char* message)
         {
             if (FAILED(result))
@@ -121,15 +121,19 @@ namespace e999
         parameters[1].DescriptorTable.pDescriptorRanges = &range;
         parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         // Per-object material table: albedo/normal/roughness/metallic at t1..t4, emission and
-        // occlusion / height maps at t15..t17 (MaterialDescriptors descriptors per object).
-        D3D12_DESCRIPTOR_RANGE albedoRanges[2] = { range, range };
+        // occlusion / height maps at t15..t17, coat / sheen / anisotropy / detail / wrinkle maps at t21..t25
+        // (MaterialDescriptors descriptors per object).
+        D3D12_DESCRIPTOR_RANGE albedoRanges[3] = { range, range, range };
         albedoRanges[0].BaseShaderRegister = 1;
         albedoRanges[0].NumDescriptors = 4;
         albedoRanges[1].BaseShaderRegister = 15;
         albedoRanges[1].NumDescriptors = 3;
         albedoRanges[1].OffsetInDescriptorsFromTableStart = 4;
+        albedoRanges[2].BaseShaderRegister = 21;
+        albedoRanges[2].NumDescriptors = 5;
+        albedoRanges[2].OffsetInDescriptorsFromTableStart = 7;
         parameters[2] = parameters[1];
-        parameters[2].DescriptorTable.NumDescriptorRanges = 2;
+        parameters[2].DescriptorTable.NumDescriptorRanges = 3;
         parameters[2].DescriptorTable.pDescriptorRanges = albedoRanges;
         D3D12_DESCRIPTOR_RANGE environmentRange = range;
         environmentRange.BaseShaderRegister = 5;
@@ -933,6 +937,7 @@ namespace e999
             descriptorTextures.push_back(object.material.emissiveTexture);
             descriptorTextures.push_back(object.material.occlusionTexture);
             descriptorTextures.push_back(object.material.heightTexture);
+            for (const auto* layer : {&object.material.coatTexture, &object.material.sheenTexture, &object.material.anisotropyTexture, &object.material.detailTexture, &object.material.wrinkleTexture}) descriptorTextures.push_back(*layer);
         }
         for (const auto& decal : scene.GetProjectedDecals())
         {
@@ -985,7 +990,8 @@ namespace e999
             const std::shared_ptr<const Texture> textures[MaterialDescriptors] = {
                 object.material.albedoTexture, object.material.normalTexture,
                 object.material.roughnessTexture, object.material.metallicTexture,
-                object.material.emissiveTexture, object.material.occlusionTexture, object.material.heightTexture
+                object.material.emissiveTexture, object.material.occlusionTexture, object.material.heightTexture,
+                object.material.coatTexture, object.material.sheenTexture, object.material.anisotropyTexture, object.material.detailTexture, object.material.wrinkleTexture
             };
             for (UINT slot = 0; slot < MaterialDescriptors; ++slot)
             {
@@ -1321,6 +1327,13 @@ namespace e999
             constants.characterPadding[0].z=material.characterType==4&&material.toonFace?(material.toonFaceSdf&&material.heightTexture?2.f:1.f):0.f; // 2: face shadow map in the height slot
             constants.characterPadding[1]={material.sheerSkin.x,material.sheerSkin.y,material.sheerSkin.z,0}; // sheer fabric: skin colour under it
             constants.characterPadding[5]={float(material.detail),material.detailScale,std::clamp(material.detailStrength,0.f,1.f),0}; // procedural micro normal
+            {// Layer lobes (Raster): [6] clear coat, coat roughness, sheen roughness, sheen colour (R8G8B8 bits); [7] anisotropy strength,
+             // rotation, detail map repeats, detail map strength; [5].w wrinkle weight; [1].w layer map flags (1 coat, 2 sheen, 4 anisotropy, 8 detail, 16 wrinkle).
+             UINT sheen=0;for(int c=0;c<3;++c)sheen|=UINT(std::lround(std::clamp((&material.sheenColor.x)[c],0.f,1.f)*255))<<(8*c);float sheenBits;std::memcpy(&sheenBits,&sheen,4);
+             constants.characterPadding[6]={std::clamp(material.clearcoat,0.f,1.f),std::clamp(material.clearcoatRoughness,0.f,1.f),std::clamp(material.sheenRoughness,.07f,1.f),sheenBits};
+             constants.characterPadding[7]={std::clamp(material.anisotropyStrength,0.f,1.f),std::isfinite(material.anisotropyRotation)?material.anisotropyRotation:0.f,std::clamp(material.detailMapScale,.01f,10000.f),std::clamp(material.detailMapStrength,0.f,1.f)};
+             constants.characterPadding[5].w=std::clamp(material.wrinkleWeight,0.f,1.f);
+             constants.characterPadding[1].w=float((material.coatTexture?1:0)|(material.sheenTexture?2:0)|(material.anisotropyTexture?4:0)|(material.detailTexture?8:0)|(material.wrinkleTexture?16:0));}
             constants.characterPadding[0].w=material.characterType==4&&material.toonHair?1.f:0.f;if(material.characterType==4&&material.toonFace){constants.characterPadding[2]=material.faceCenter;constants.characterPadding[3]={material.faceForward.x,material.faceForward.y,material.faceForward.z,0};constants.characterPadding[4]={material.faceUp.x,material.faceUp.y,material.faceUp.z,0};}
             constants.baseColor = material.baseColor;
             constants.wind = {static_cast<float>(m_WindTime),

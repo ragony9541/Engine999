@@ -74,6 +74,14 @@ namespace e999
         float clearcoat = 0.0f, clearcoatRoughness = 0.03f;
         DirectX::XMFLOAT3 sheenColor{ 0, 0, 0 };
         float sheenRoughness = 0.3f;
+        // Layer maps (E999 v9, linear): coat R clear coat / G coat roughness; sheen RGB colour / A roughness; anisotropy RG
+        // tangent-space direction (0..1 -> -1..1) / B strength. anisotropyStrength 0..1, rotation (radians) of the direction.
+        std::shared_ptr<const Texture> coatTexture, sheenTexture, anisotropyTexture;
+        float anisotropyStrength = 0, anisotropyRotation = 0;
+        // Authored detail normal map tiled detailMapScale times per UV unit, blended by detailMapStrength 0..1 (script).
+        // Wrinkle normal map (base UVs) blended in by wrinkleWeight 0..1, e.g. a facial expression weight (script).
+        std::shared_ptr<const Texture> detailTexture, wrinkleTexture;
+        float detailMapScale = 8, detailMapStrength = .5f, wrinkleWeight = 0;
         // Terrain (B-4): RT blends up to four tiled layers by the RGBA splat map; raster draws
         // albedoTexture, a macro colour map baked from the splat and the layers' mean colours.
         bool terrain = false;
@@ -82,9 +90,10 @@ namespace e999
         std::array<std::shared_ptr<const Texture>, 4> terrainAlbedo, terrainNormal;
         std::array<float, 4> terrainRepeats{ 1, 1, 1, 1 }, terrainRoughness{ 1, 1, 1, 1 }; // repeats across the terrain width
         float terrainAspect = 1; // depth / width
-        static constexpr unsigned TextureSlots = 7;
-        // albedo, normal, roughness, metallic, emissive, occlusion, height sources; a slot whose texture is null is still streaming.
+        static constexpr unsigned TextureSlots = 12;
+        // albedo, normal, roughness, metallic, emissive, occlusion, height, coat, sheen, anisotropy, detail, wrinkle sources;
+        // a slot whose texture is null is still streaming.
         std::array<TextureRequest, TextureSlots> textureRequests;
-        std::shared_ptr<const Texture>& TextureSlot(unsigned slot) { return slot == 0 ? albedoTexture : slot == 1 ? normalTexture : slot == 2 ? roughnessTexture : slot == 3 ? metallicTexture : slot == 4 ? emissiveTexture : slot == 5 ? occlusionTexture : heightTexture; }
+        std::shared_ptr<const Texture>& TextureSlot(unsigned slot) { return slot == 0 ? albedoTexture : slot == 1 ? normalTexture : slot == 2 ? roughnessTexture : slot == 3 ? metallicTexture : slot == 4 ? emissiveTexture : slot == 5 ? occlusionTexture : slot == 6 ? heightTexture : slot == 7 ? coatTexture : slot == 8 ? sheenTexture : slot == 9 ? anisotropyTexture : slot == 10 ? detailTexture : wrinkleTexture; }
     };
 }

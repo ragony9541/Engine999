@@ -32,12 +32,14 @@ namespace { // GPU marker: names the following breadcrumbs in DRED device-remove
  // What Prepare bakes besides geometry: texture table slots, the emissive light list and the clear coat / sheen
  // shader variant. Record refreshes transforms, material values and lights every frame, so only a change here
  // (or new geometry, CanUpdate) needs a Prepare, which waits for the GPU and drops RT history.
+ // Clear coat / sheen / anisotropy: the PureRtLobes variant.
+ bool RtLobes(const e999::Material& m){return !m.terrain&&(m.clearcoat>0||m.sheenColor.x>0||m.sheenColor.y>0||m.sheenColor.z>0||(m.characterType==0&&m.anisotropyStrength>0));}
  std::uint64_t PrepareSignature(const e999::Scene& scene){
   std::uint64_t h=1469598103934665603ull;auto mix=[&](std::uint64_t v){h=(h^v)*1099511628211ull;};auto ptr=[&](const auto& t){mix(std::uint64_t(reinterpret_cast<std::uintptr_t>(t.get())));};
   mix(scene.GetObjects().size());
   for(const auto& object:scene.GetObjects()){const auto& m=object.material;const auto e=m.emissiveColor;
-   mix((!m.glass&&m.windStrength==0&&!object.particles&&(e.x>0||e.y>0||e.z>0))|(m.terrain?2u:0u)|(m.heightScale>0?4u:0u)|((m.clearcoat>0||m.sheenColor.x>0||m.sheenColor.y>0||m.sheenColor.z>0)?8u:0u));
-   ptr(m.albedoTexture);ptr(m.normalTexture);ptr(m.roughnessTexture);ptr(m.metallicTexture);ptr(m.emissiveTexture);ptr(m.occlusionTexture);ptr(m.heightTexture);ptr(m.terrainSplat);
+   mix((!m.glass&&m.windStrength==0&&!object.particles&&(e.x>0||e.y>0||e.z>0))|(m.terrain?2u:0u)|(m.heightScale>0?4u:0u)|(RtLobes(m)?8u:0u));
+   ptr(m.albedoTexture);ptr(m.normalTexture);ptr(m.roughnessTexture);ptr(m.metallicTexture);ptr(m.emissiveTexture);ptr(m.occlusionTexture);ptr(m.heightTexture);ptr(m.coatTexture);ptr(m.sheenTexture);ptr(m.anisotropyTexture);ptr(m.detailTexture);ptr(m.wrinkleTexture);ptr(m.terrainSplat);
    for(const auto& t:m.terrainAlbedo)ptr(t);for(const auto& t:m.terrainNormal)ptr(t);}
   return h;}
 }
@@ -46,7 +48,11 @@ using namespace DirectX;
 namespace {
 // Toon (characterType 4) needs no index of refraction / transmission: properties.z carries the outline width (m) and
 // properties.w the style bits (1 face, 2 hair) for ToonLighting and the RT outline pass.
-XMFLOAT4 RtProperties(const e999::Material& m){return m.characterType==4?XMFLOAT4{m.roughness,m.metallic,std::max(m.outline,0.f),float((m.toonFace?1:0)|(m.toonHair?2:0))}:XMFLOAT4{m.roughness,m.metallic,m.indexOfRefraction,m.transmission};}
+// Non-glass, non-toon objects: properties.z detail map strength, .w wrinkle weight (per frame); optical.x detail map repeats,
+// and for generic materials (type 0) optical.zw anisotropy strength / rotation. Glass keeps ior / transmission / thickness.
+XMFLOAT4 RtProperties(const e999::Material& m){if(m.characterType==4)return XMFLOAT4{m.roughness,m.metallic,std::max(m.outline,0.f),float((m.toonFace?1:0)|(m.toonHair?2:0))};if(m.glass)return XMFLOAT4{m.roughness,m.metallic,m.indexOfRefraction,m.transmission};return XMFLOAT4{m.roughness,m.metallic,m.detailTexture?std::clamp(m.detailMapStrength,0.f,1.f):0.f,m.wrinkleTexture?std::clamp(m.wrinkleWeight,0.f,1.f):0.f};}
+XMFLOAT4 RtOptical(const e999::Material& m){XMFLOAT4 o{std::max(m.thickness,.0001f),m.scatter,m.characterType==5?m.sheerSkin.x:m.wetness,m.characterType==5?m.sheerSkin.y:m.anisotropy};if(!m.glass&&m.characterType!=4)o.x=std::clamp(m.detailMapScale,.01f,10000.f);if(!m.glass&&m.characterType==0){o.z=std::clamp(m.anisotropyStrength,0.f,1.f);o.w=std::isfinite(m.anisotropyRotation)?m.anisotropyRotation:0.f;}return o;}
+
 void Check(HRESULT hr,const char* msg) { if(FAILED(hr)){char code[16];std::snprintf(code,sizeof(code)," (0x%08X)",unsigned(hr));throw std::runtime_error(std::string(msg)+code);} }
 // The driver compiles each large RT variant on the calling thread. Device
 // creation is free-threaded and NVAPI pipeline options are device-global, so
@@ -279,7 +285,7 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
         gpu.previousWorld=gpu.world=matrix;gpu.color=material.baseColor; gpu.properties=RtProperties(material);
         gpu.emissionGlass={material.emissiveColor.x,material.emissiveColor.y,material.emissiveColor.z,material.glass?1.f:0.f};
         gpu.uvMesh={material.uvScale.x,material.uvScale.y,float(found->second),float((material.albedoTexture?1:0)|(material.normalTexture?2:0)|(material.roughnessTexture?4:0)|(material.metallicTexture?8:0)|((material.characterType<=5?material.characterType:0u)<<4)|(m_Acceleration.NativeCurveMesh(UINT(found->second))?512:0)|(material.emissiveTexture?4096:0)|(material.occlusionTexture?8192:0)|(object.particles?16384:0))};
-        gpu.optical={std::max(material.thickness,.0001f),material.scatter,material.characterType==5?material.sheerSkin.x:material.wetness,material.characterType==5?material.sheerSkin.y:material.anisotropy}; // sheer fabric: skin red / green under it
+        gpu.optical=RtOptical(material); // sheer fabric: skin red / green under it; see RtOptical
         {// Non-terrain objects keep their lobes in layerTiling (terrain sets it below): clear coat,
          // coat roughness, sheen roughness, sheen colour (R8G8B8 unorm in float bits). A separate
          // float4 (384-byte objects) measured 4% slower on the 4K benchmark.
@@ -288,10 +294,11 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
         // Terrain objects bind their layers below; the baked macro map is for raster only.
         // C-9: the height map (parallax occlusion mapping) is the seventh table slot.
         const bool parallax=!material.terrain&&material.heightTexture&&material.heightScale>0;
-        std::array<std::shared_ptr<const Texture>,7> maps{};if(!material.terrain)maps={material.albedoTexture,material.normalTexture,material.roughnessTexture,material.metallicTexture,material.emissiveTexture,material.occlusionTexture,parallax?material.heightTexture:nullptr};
+        // Slots 7..11: coat, sheen, anisotropy, detail and wrinkle maps (16-bit table slots in terrainNormals.yzw, 0xffff = none).
+        std::array<std::shared_ptr<const Texture>,12> maps{};if(!material.terrain)maps={material.albedoTexture,material.normalTexture,material.roughnessTexture,material.metallicTexture,material.emissiveTexture,material.occlusionTexture,parallax?material.heightTexture:nullptr,material.coatTexture,material.sheenTexture,material.characterType==0?material.anisotropyTexture:nullptr,material.detailTexture,material.wrinkleTexture};
         // Shared textures get one table slot (and one NTC companion) no matter how many objects use them.
-        UINT slots[7]{RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE,RT_NO_TEXTURE};
-        for(UINT map=0;map<7;++map)if(maps[map]){
+        UINT slots[12];for(auto& slot:slots)slot=RT_NO_TEXTURE;
+        for(UINT map=0;map<12;++map)if(maps[map]){
             auto [entry,added]=textureSlots.emplace(maps[map].get(),UINT(textureSlots.size()));slots[map]=entry->second;
             if(!added)continue;
             if(entry->second>=RT_SKY_TEXTURE)throw std::runtime_error("RT scene exceeds "+std::to_string(RT_MAX_TEXTURES)+" unique material textures.");
@@ -303,7 +310,7 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
                 ntcWeights.Buffer.NumElements=UINT(compressed->Weights()->GetDesc().Width/4);m_Device->CreateShaderResourceView(compressed->Weights(),&ntcWeights,descriptor(RT_NTC_HEAP_START+RT_NTC_TEXTURES+slot));m_Device->CreateShaderResourceView(compressed->Constants(),&ntcConstants,descriptor(RT_NTC_HEAP_START+2*RT_NTC_TEXTURES+slot));++m_NtcTextures;
             }
         }
-        gpu.textures={slots[0],slots[1],slots[2],slots[3]};UINT occlusionBits;const float occlusionStrength=std::clamp(material.occlusionStrength,0.f,1.f);std::memcpy(&occlusionBits,&occlusionStrength,4);gpu.textures2={slots[4],slots[5],occlusionBits,slots[6]};{UINT heightBits;const float heightScale=std::clamp(material.heightScale,0.f,.2f);std::memcpy(&heightBits,&heightScale,4);gpu.terrainNormals={heightBits,0,0,0};}if(parallax)gpu.uvMesh.w=float(UINT(gpu.uvMesh.w)|65536u);
+        gpu.textures={slots[0],slots[1],slots[2],slots[3]};UINT occlusionBits;const float occlusionStrength=std::clamp(material.occlusionStrength,0.f,1.f);std::memcpy(&occlusionBits,&occlusionStrength,4);gpu.textures2={slots[4],slots[5],occlusionBits,slots[6]};{UINT heightBits;const float heightScale=std::clamp(material.heightScale,0.f,.2f);std::memcpy(&heightBits,&heightScale,4);auto pack=[&](UINT a,UINT b){return (a==RT_NO_TEXTURE?65535u:a)|((b==RT_NO_TEXTURE?65535u:b)<<16);};gpu.terrainNormals={heightBits,pack(slots[7],slots[8]),pack(slots[9],slots[10]),pack(slots[11],RT_NO_TEXTURE)};}if(parallax)gpu.uvMesh.w=float(UINT(gpu.uvMesh.w)|65536u);
         if(material.terrain){
             const auto tableSlot=[&](const std::shared_ptr<const Texture>& map)->UINT{if(!map)return RT_NO_TEXTURE;auto [entry,added]=textureSlots.emplace(map.get(),UINT(textureSlots.size()));if(added){if(entry->second>=RT_SKY_TEXTURE)throw std::runtime_error("RT scene exceeds "+std::to_string(RT_MAX_TEXTURES)+" unique material textures.");map->EnableComputeRead(context);texture.Format=map->GetViewFormat();texture.Texture2D.MipLevels=map->GetMipCount();m_Device->CreateShaderResourceView(map->GetResource(),&texture,descriptor(2*RT_MAX_MESHES+entry->second));}return entry->second;};
             // textures: splat, albedo 0..2; textures2: albedo 3, aspect bits, roughness unorm8 x4, layer count | normal mask<<4 | splat<<8.
@@ -330,7 +337,7 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
         auto [entry,added]=textureSlots.emplace(map->get(),UINT(textureSlots.size()));if(added){if(entry->second>=RT_SKY_TEXTURE)throw std::runtime_error("RT scene exceeds "+std::to_string(RT_MAX_TEXTURES)+" unique material textures.");(*map)->EnableComputeRead(context);texture.Format=(*map)->GetViewFormat();texture.Texture2D.MipLevels=(*map)->GetMipCount();m_Device->CreateShaderResourceView((*map)->GetResource(),&texture,descriptor(2*RT_MAX_MESHES+entry->second));}
         m_DecalSlots[map->get()]=entry->second;}
     // Clear coat / sheen materials select the PureRtLobes variant (created on first use).
-    m_SceneLobes=false;for(auto& object:scene.GetObjects())m_SceneLobes|=object.material.clearcoat>0||object.material.sheenColor.x>0||object.material.sheenColor.y>0||object.material.sheenColor.z>0;
+    m_SceneLobes=false;for(auto& object:scene.GetObjects())m_SceneLobes|=RtLobes(object.material);
     if(m_SceneLobes&&!m_LobesState){OmmPipelineScope pipelineScope(m_Device.Get(),m_Omm,D3D12Lss::Supported(m_Device.Get()));wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);ComPtr<ID3DBlob> blob;Check(D3DReadFileToBlob((std::filesystem::path(executable).parent_path()/L"Shaders/PureRtLobes.cso").c_str(),&blob),"Clear coat / sheen RT shader missing");D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};pso.pRootSignature=m_Root.Get();pso.CS={blob->GetBufferPointer(),blob->GetBufferSize()};Check(m_Device->CreateComputePipelineState(&pso,IID_PPV_ARGS(&m_LobesState)),"Clear coat / sheen RT PSO failed");}
     m_Source=&scene; m_HasHistory=false; m_Samples=0; m_PrepareSignature=PrepareSignature(scene);
 }
@@ -476,7 +483,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     ParallelChunks(scene.GetObjects().size(),objectChunk,[&](size_t begin,size_t end,size_t chunk){
     for(size_t i=begin;i<end;++i){
         const auto& source=scene.GetObjects()[i];const auto matrix=source.transform.GetMatrix();auto& object=objects[i];
-        const auto& material=source.material;const XMFLOAT4 optical{std::max(material.thickness,.0001f),material.scatter,material.characterType==5?material.sheerSkin.x:material.wetness,material.characterType==5?material.sheerSkin.y:material.anisotropy};
+        const auto& material=source.material;const XMFLOAT4 optical=RtOptical(material);
         const float flags=float((UINT(object.uvMesh.w)&(15|4096|8192|16384|32768|65536))|ntcFlags|((material.characterType<=5?material.characterType:0u)<<4)|(m_Acceleration.NativeCurveMesh(UINT(object.uvMesh.z))?512:0));
         const XMFLOAT4 properties=RtProperties(material);
         const bool materialChanged=std::memcmp(&object.optical,&optical,sizeof(XMFLOAT4))||object.uvMesh.w!=flags||std::memcmp(&object.color,&material.baseColor,sizeof(XMFLOAT4))||std::memcmp(&object.properties,&properties,sizeof(XMFLOAT4));

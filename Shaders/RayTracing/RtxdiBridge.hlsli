@@ -94,7 +94,7 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light,RAB_Surface surfa
     float3 delta=sample.position-surface.position;float distance=length(delta);if(distance<1e-6)return sample;float3 direction=delta/distance;float cosine=dot(surface.normal,direction);uint character=surface.objectId?CharacterType(objects[max(surface.objectId,1u)-1]):0;if(cosine<=0&&character!=3)return sample;float unusedPdf;
     if(character==3){sample.contribution=HairEvaluate(objects[surface.objectId-1],surface.normal,surface.tangent,surface.view,direction,surface.color,surface.roughness,unusedPdf)*incident;sample.bsdfPdf=unusedPdf;return sample;}
     sample.diffuse=DiffuseBrdf(surface.normal,surface.view,direction,surface.color,surface.metallic)*incident*cosine;
-    SetSurfaceLobes(surface.objectId);sample.contribution=EvaluateBrdf(surface.normal,surface.view,direction,surface.color,surface.roughness,surface.metallic,unusedPdf)*incident*cosine;sample.bsdfPdf=unusedPdf;
+    SetSurfaceLobes(surface.objectId,surface.tangent);sample.contribution=EvaluateBrdf(surface.normal,surface.view,direction,surface.color,surface.roughness,surface.metallic,unusedPdf)*incident*cosine;sample.bsdfPdf=unusedPdf;
     return sample;
 }
 // Emission-map factor of a final mesh-light sample (1 for analytic lights / untextured emitters).
