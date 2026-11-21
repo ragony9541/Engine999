@@ -251,6 +251,9 @@ end
 #                damping: 0.02, thickness: 0.01, friction: 0.3, ground: true, bones: {}, self_collision: 0)
 #   self_collision: distance (m) non-neighbouring particles keep apart, e.g. 0.01; 0 = off.
 #   skin_depth: how far (m) cloth may sink behind its modelled place (keeps clothes outside the skin); nil = 3 mm on skinned models, 0 = off.
+#   soft_bones: [bone names] = only vertices skinned to these bones (and children) move (strength soft_stiffness x weight), the rest follow the skin.
+#   pressure: > 0 holds a closed mesh at pressure x its rest volume (volume_compliance 0 = stiff; soft bodies).
+#   cloth.jiggle(id, bones: ['J_Sec_L_Bust1'], stiffness: 0.25) / cloth.soft(id, pressure: 1) are presets of attach.
 #   gpu: true = cloths of 8192+ particles run on the graphics card when available (smaller ones are faster on the CPU);
 #        there only boxes, spheres and capsules collide. false = always CPU (also collides with convex hulls and meshes).
 #   bones: {'LeftUpperLeg' => 0.06} = capsules (bone to its first child, radius m) on skinned models that push the cloth out.
@@ -259,7 +262,7 @@ end
 #   cloth.grab(id, [x,y,z], radius: 0.2)  cloth.drag(id, [x,y,z])  cloth.release(id)  cloth.remove(id)
 class StudioCloth
   def initialize(entities,commands);@entities=entities;@commands=commands;end
-  def attach(id,part:0,pin:0.05,pin_strength:1,strength:0,max_stretch:1.2,stiffness:1e-6,bend:1e-3,damping:0.02,thickness:0.01,friction:0.3,ground:true,bones:{},self_collision:0,skin_depth:nil,gpu:true)
+  def attach(id,part:0,pin:0.05,pin_strength:1,strength:0,max_stretch:1.2,stiffness:1e-6,bend:1e-3,damping:0.02,thickness:0.01,friction:0.3,ground:true,bones:{},self_collision:0,skin_depth:nil,gpu:true,soft_bones:[],soft_stiffness:0.3,pressure:0,volume_compliance:0)
     @entities.fetch(id);raise 'Cloth part must be an Integer 0..65535' unless part.is_a?(Integer)&&part.between?(0,65535)
     raise 'Cloth pin / pin_strength / strength / damping / thickness / friction must be 0..1, max_stretch 1..10, stiffness 0..1, bend 0..10' unless [[pin,0,1],[pin_strength,0,1],[strength,0,1],[max_stretch,1,10],[stiffness,0,1],[bend,0,10],[damping,0,1],[thickness,0,1],[friction,0,1]].all? { |v,lo,hi| v.is_a?(Numeric)&&v.finite?&&v.between?(lo,hi) }
     raise 'ground must be true or false' unless ground==true||ground==false
@@ -267,8 +270,13 @@ class StudioCloth
     raise 'self_collision must be 0..1 m (0 = off)' unless self_collision.is_a?(Numeric)&&self_collision.finite?&&self_collision.between?(0,1)
     raise 'skin_depth must be nil (auto) or 0..1 m' unless skin_depth.nil?||(skin_depth.is_a?(Numeric)&&skin_depth.finite?&&skin_depth.between?(0,1))
     raise 'gpu must be true or false' unless gpu==true||gpu==false
-    @commands<<['CLOTH',id,part,pin,pin_strength,strength,max_stretch,stiffness,bend,damping,thickness,friction,ground ? 1 : 0,self_collision,skin_depth.nil? ? -1 : skin_depth,gpu ? 1 : 0,*(bones.empty? ? [] : [bones.size,*bones.flat_map { |name,radius| [name.to_s,radius] }])];self
+    raise 'soft_bones must be an Array of bone names (at most 64), soft_stiffness 0..1, pressure 0..10, volume_compliance 0..1' unless soft_bones.is_a?(Array)&&soft_bones.size<=64&&soft_bones.all? { |n| (n.is_a?(String)||n.is_a?(Symbol))&&!n.to_s.empty?&&!n.to_s.match?(/[\t\n]/) }&&[[soft_stiffness,0,1],[pressure,0,10],[volume_compliance,0,1]].all? { |v,lo,hi| v.is_a?(Numeric)&&v.finite?&&v.between?(lo,hi) }
+    @commands<<['CLOTH',id,part,pin,pin_strength,strength,max_stretch,stiffness,bend,damping,thickness,friction,ground ? 1 : 0,self_collision,skin_depth.nil? ? -1 : skin_depth,gpu ? 1 : 0,pressure,volume_compliance,soft_stiffness,soft_bones.size,*soft_bones.map(&:to_s),*(bones.empty? ? [] : [bones.size,*bones.flat_map { |name,radius| [name.to_s,radius] }])];self
   end
+  # Jiggle (chest, belly, cheeks): only the vertices skinned to these bones (and their children) move, on a springy tether.
+  def jiggle(id,bones:,part:0,stiffness:0.25,damping:0.03,max_stretch:1.4,gpu:true);raise 'jiggle bones must be a non-empty Array' unless bones.is_a?(Array)&&!bones.empty?;attach(id,part:part,pin:0,strength:0,max_stretch:max_stretch,stiffness:1e-5,bend:1e-2,damping:damping,ground:false,soft_bones:bones,soft_stiffness:stiffness,skin_depth:0,gpu:gpu);end
+  # Soft body (slime, jelly, cushion): a closed mesh that falls, squashes and springs back to pressure x its volume.
+  def soft(id,part:0,pressure:1,stiffness:0,squish:1e-4,damping:0.02,ground:true);attach(id,part:part,pin:0,strength:stiffness,max_stretch:2,stiffness:squish,bend:1e-2,damping:damping,ground:ground,pressure:pressure,skin_depth:0);end
   def grab(id,point,radius:0.2);point(point);raise 'Grab radius must be 0..100' unless radius.is_a?(Numeric)&&radius.finite?&&radius>0&&radius<=100;@commands<<['CLOTH_GRAB',id,0,*point,radius];self;end
   def drag(id,point);point(point);@commands<<['CLOTH_GRAB',id,1,*point,1];self;end
   def release(id);@commands<<['CLOTH_GRAB',id,2,0,0,0,1];self;end

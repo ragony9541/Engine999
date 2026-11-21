@@ -30,6 +30,9 @@ struct ClothSettings {
  // Body surface: a particle never sinks more than surfaceDepth (m) behind its target along the target surface normal
  // (clothes stay outside the skin they were modelled on); 0 = off. flipSurface: the triangle winding faces inwards.
  float surfaceDepth=0;bool flipSurface=false;
+ // Soft body (closed meshes): with pressure > 0 the enclosed volume is held at pressure x its rest volume (XPBD, compliance
+ // volumeCompliance; 0 = stiff). Squeezed, a slime / jelly bulges elsewhere and springs back. Runs on the CPU.
+ float pressure=0,volumeCompliance=0;
 };
 struct ClothCapsule {std::array<float,3> a{},b{};float radius=.05f;};
 // Oriented box collider: centre, three unit axes, half extents along them.
@@ -79,7 +82,7 @@ private:
  ClothSettings m_Settings;
  std::vector<std::array<float,3>> m_X,m_Previous,m_V,m_Rest,m_Target;std::vector<float> m_Strength,m_InverseMass;
  std::vector<Link> m_Stretch,m_Bend;std::vector<ClothCapsule> m_Capsules;std::vector<std::uint32_t> m_Triangles;std::vector<std::array<float,3>> m_WindAcceleration;ContactQuery m_Contact;std::vector<std::vector<std::uint32_t>> m_Neighbours;std::vector<std::array<float,3>> m_TargetNormal;
- void SelfCollide();
+ void SelfCollide();void PreserveVolume(float dt);float m_RestVolume=0;
  int m_Grab=-1;std::array<float,3> m_GrabPoint{};std::vector<ClothBox> m_Boxes;bool m_WantGpu=false;size_t m_GpuMinimum=8192;std::unique_ptr<ClothGpu> m_Gpu;
  void Solve(float dt);
 };

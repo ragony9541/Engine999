@@ -34,10 +34,13 @@ struct PhysicsOverlapResult {std::uint64_t token=0;std::vector<std::uint64_t> id
 // pulls away and snaps back). Bodies with capsule / sphere colliders and the ground push the cloth out.
 struct ClothRequest {
  unsigned part=0;float pin=.05f,pinStrength=1,strength=0,maxStretch=1.2f,stretchCompliance=1e-6f,bendCompliance=1e-3f,damping=.02f,thickness=.01f,friction=.3f;bool ground=true;float selfDistance=0,surfaceDepth=-1; // surfaceDepth < 0 = auto (3 mm on skinned models)
+ // Soft body: particles skinned to softBones (or their children) jiggle on a tether of strength softStiffness x weight, the rest
+ // follow the skin; pressure > 0 holds a closed mesh at pressure x its rest volume (volumeCompliance 0 = stiff).
+ std::vector<std::string> softBones;float softStiffness=.3f,pressure=0,volumeCompliance=0;
  bool gpu=true; // cloths of 8192+ particles solve on the GPU when available (boxes / spheres / capsules collide there; convex hulls and meshes need gpu = false)
  // Skinned models: capsules around named bones (bone to its first child, radius in metres) that push the cloth out.
  std::vector<std::pair<std::string,float>> bones;
- bool operator==(const ClothRequest& o)const{return part==o.part&&pin==o.pin&&pinStrength==o.pinStrength&&strength==o.strength&&maxStretch==o.maxStretch&&stretchCompliance==o.stretchCompliance&&bendCompliance==o.bendCompliance&&damping==o.damping&&thickness==o.thickness&&friction==o.friction&&ground==o.ground&&bones==o.bones&&selfDistance==o.selfDistance&&surfaceDepth==o.surfaceDepth&&gpu==o.gpu;}
+ bool operator==(const ClothRequest& o)const{return part==o.part&&pin==o.pin&&pinStrength==o.pinStrength&&strength==o.strength&&maxStretch==o.maxStretch&&stretchCompliance==o.stretchCompliance&&bendCompliance==o.bendCompliance&&damping==o.damping&&thickness==o.thickness&&friction==o.friction&&ground==o.ground&&bones==o.bones&&selfDistance==o.selfDistance&&surfaceDepth==o.surfaceDepth&&gpu==o.gpu&&softBones==o.softBones&&softStiffness==o.softStiffness&&pressure==o.pressure&&volumeCompliance==o.volumeCompliance;}
  bool operator!=(const ClothRequest& o)const{return !(*this==o);}
 };
 // Joints (P2) between two bodies (second = 0: the world). anchor and axis are in world space at creation.

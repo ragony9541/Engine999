@@ -26,6 +26,18 @@ static void Scenarios(){
  // Body surface: a weakly tethered sheet sags under gravity, but never more than surfaceDepth behind its targets.
  {auto sag=[&](float depth){std::vector<Vec> p;std::vector<std::uint32_t> tri;Grid(n,1,false,1,p,tri);std::vector<float> strength(p.size(),.1f);ClothSettings settings;settings.surfaceDepth=depth;ClothSolver cloth;Use(cloth).Build(p,tri,strength,settings);cloth.SetTargets(p);Run(cloth,1);float lowest=1e9f;for(auto& x:cloth.Positions())lowest=std::min(lowest,x[1]);return 1-lowest;};
   const float free=sag(0),held=sag(.004f);Require(free>.006f&&held<.0045f,("Body surface depth must stop the sag (free "+std::to_string(free)+" m, held "+std::to_string(held)+" m).").c_str());}
+ // Soft body: a closed ball dropped on the ground keeps its volume with pressure (it squashes, then rounds out again);
+ // without pressure the same skin slumps. CPU only (pressure keeps it off the GPU).
+ if(!g_Gpu){auto ball=[&](float pressure){std::vector<Vec> p;std::vector<std::uint32_t> tri;const unsigned rings=10,segments=20;const float r=.2f;
+   p.push_back({0,1+r,0});for(unsigned i=1;i<rings;++i){const float th=3.14159265f*i/rings;for(unsigned j=0;j<segments;++j){const float ph=6.2831853f*j/segments;p.push_back({r*std::sin(th)*std::cos(ph),1+r*std::cos(th),r*std::sin(th)*std::sin(ph)});}}p.push_back({0,1-r,0});
+   auto ring=[&](unsigned i,unsigned j){return std::uint32_t(1+(i-1)*segments+j%segments);};const std::uint32_t bottom=std::uint32_t(p.size()-1);
+   for(unsigned j=0;j<segments;++j){for(auto i:{0u,ring(1,j+1),ring(1,j)})tri.push_back(i);for(auto i:{bottom,ring(rings-1,j),ring(rings-1,j+1)})tri.push_back(i);}
+   for(unsigned i=1;i+1<rings;++i)for(unsigned j=0;j<segments;++j){const auto a=ring(i,j),b=ring(i,j+1),c=ring(i+1,j),d=ring(i+1,j+1);for(auto k:{a,b,c,b,d,c})tri.push_back(k);}
+   auto volume=[&](const std::vector<Vec>& x){float v=0;for(size_t t=0;t<tri.size();t+=3){const Vec& a=x[tri[t]];const Vec& b=x[tri[t+1]];const Vec& c=x[tri[t+2]];v+=(a[0]*(b[1]*c[2]-b[2]*c[1])+a[1]*(b[2]*c[0]-b[0]*c[2])+a[2]*(b[0]*c[1]-b[1]*c[0]))/6;}return v;};
+   ClothSettings settings;settings.ground=true;settings.groundHeight=0;settings.stretchCompliance=1e-4f;settings.maxStretch=2;settings.bendCompliance=1e-1f;settings.pressure=pressure;ClothSolver cloth;Use(cloth).Build(p,tri,{},settings);Require(!cloth.OnGpu(),"Pressure must keep the cloth on the CPU.");
+   for(float t=0;t<2;t+=1.f/60)cloth.Step(1.f/60);Require(AllFinite(cloth),"Soft body became non-finite.");return volume(cloth.Positions())/volume(p);};
+  const float held=ball(1),slumped=ball(0);std::cout<<"soft body: volume kept "<<held<<" with pressure, "<<slumped<<" without\n";
+  Require(held>.9f&&held<1.1f&&slumped<held-.1f,"Pressure did not hold the soft body's volume.");}
  // Self-collision: a free sheet dropped onto a pinned sheet of the same cloth rests on it (off: it falls through).
  {auto drop=[&](float self){std::vector<Vec> top,bottom;std::vector<std::uint32_t> tt,bt;Grid(n,.5f,false,1,top,tt);Grid(n,.5f,false,.5f,bottom,bt);std::vector<Vec> all=top;all.insert(all.end(),bottom.begin(),bottom.end());std::vector<std::uint32_t> tri=tt;for(auto i:bt)tri.push_back(i+std::uint32_t(top.size()));
    std::vector<float> strength(all.size(),0.f);for(size_t i=top.size();i<all.size();++i)strength[i]=1;ClothSettings settings;settings.selfDistance=self;ClothSolver cloth;Use(cloth).Build(all,tri,strength,settings);Run(cloth,1.5f);float lowest=1e9f;for(size_t i=0;i<top.size();++i)lowest=std::min(lowest,cloth.Positions()[i][1]);Require(AllFinite(cloth),"Self-collision produced non-finite positions.");return lowest;};
