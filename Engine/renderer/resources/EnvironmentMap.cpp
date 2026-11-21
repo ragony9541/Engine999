@@ -93,41 +93,68 @@ namespace e999
             return { std::cos(2*Pi*x)*sine, std::sin(2*Pi*x)*sine, cosine };
         }
         using Pixels = std::vector<float>;
+        // Diffuse irradiance is the exact cosine convolution of a <=128x64 panorama level:
+        // every texel contributes by solid angle, so bright small lights cannot leave a
+        // sample pattern that turns into stripes on curved surfaces.
+        struct Texel { V direction, radiance; };
+        std::vector<Texel> DiffuseSource(const std::vector<HdrImage>* image)
+        {
+            HdrImage sky;
+            const HdrImage* level=nullptr;
+            if (image) { for (const auto& candidate : *image) { level=&candidate; if (candidate.width<=128) break; } }
+            else
+            {
+                sky.width=128; sky.height=64; sky.pixels.resize(size_t(128)*64*3);
+                for (int y=0;y<64;++y) for (int x=0;x<128;++x)
+                {
+                    const float phi=((x+0.5f)/128-0.5f)*2*Pi, theta=(y+0.5f)/64*Pi;
+                    const V c=Sky({std::sin(theta)*std::cos(phi),std::cos(theta),std::sin(theta)*std::sin(phi)});
+                    const size_t o=(size_t(y)*128+x)*3; sky.pixels[o]=c.x; sky.pixels[o+1]=c.y; sky.pixels[o+2]=c.z;
+                }
+                level=&sky;
+            }
+            std::vector<Texel> texels; texels.reserve(size_t(level->width)*level->height);
+            for (int y=0;y<level->height;++y)
+            {
+                const float theta=(y+0.5f)/level->height*Pi, solid=std::sin(theta)*(Pi/level->height)*(2*Pi/level->width);
+                for (int x=0;x<level->width;++x)
+                {
+                    const float phi=((x+0.5f)/level->width-0.5f)*2*Pi;
+                    const size_t o=(size_t(y)*level->width+x)*3;
+                    texels.push_back({{std::sin(theta)*std::cos(phi),std::cos(theta),std::sin(theta)*std::sin(phi)},
+                        V{level->pixels[o],level->pixels[o+1],level->pixels[o+2]}*(solid/Pi)});
+                }
+            }
+            return texels;
+        }
         Pixels CubeFace(UINT size, UINT face, float roughness, bool diffuse, const std::vector<HdrImage>* image = nullptr)
         {
             Pixels pixels(static_cast<std::size_t>(size)*size*4);
+            const std::vector<Texel> source=diffuse?DiffuseSource(image):std::vector<Texel>{};
             for (UINT y=0; y<size; ++y) for (UINT x=0; x<size; ++x)
             {
                 V n=Direction(face, 2*(x+0.5f)/size-1, 2*(y+0.5f)/size-1);
                 V color{};
                 float weight=0;
-                if (!diffuse && roughness==0) { color=Panorama(image,n); weight=1; }
-                else for (UINT s=0; s<128; ++s)
+                if (diffuse) { for (const auto& t : source) { const float c=Dot(n,t.direction); if (c>0) color=color+t.radiance*c; } weight=1; }
+                else if (roughness==0) { color=Panorama(image,n); weight=1; }
+                else for (UINT s=0; s<512; ++s)
                 {
-                    float a=static_cast<float>(s)/128, b=RadicalInverse(s);
-                    if (diffuse)
+                    float a=static_cast<float>(s)/512, b=RadicalInverse(s);
+                    V h=ToWorld(SampleGgx(a,b,roughness),n);
+                    V l=Normalize(h*(2*Dot(n,h))+n*(-1));
+                    float ndl=std::max(0.0f,Dot(n,l));
+                    float lod = 0;
+                    if (image)
                     {
-                        float r=std::sqrt(b);
-                        V l=ToWorld({r*std::cos(2*Pi*a),r*std::sin(2*Pi*a),std::sqrt(1-b)},n);
-                        color=color+Panorama(image,l,image ? std::max(0.0f, std::log2(static_cast<float>((*image)[0].width)/64.0f)) : 0); weight+=1;
+                        const float nh = std::max(0.00001f,Dot(n,h));
+                        const float a2 = roughness*roughness*roughness*roughness;
+                        const float denominator = nh*nh*(a2-1)+1;
+                        const float pdf = std::max(a2/(4*Pi*denominator*denominator),0.000001f);
+                        const float texelAngle = 4*Pi/(static_cast<float>((*image)[0].width)*(*image)[0].height);
+                        lod = std::max(0.0f,0.5f*std::log2(1/(512*pdf*texelAngle))+1);
                     }
-                    else
-                    {
-                        V h=ToWorld(SampleGgx(a,b,roughness),n);
-                        V l=Normalize(h*(2*Dot(n,h))+n*(-1));
-                        float ndl=std::max(0.0f,Dot(n,l));
-                        float lod = 0;
-                        if (image)
-                        {
-                            const float nh = std::max(0.00001f,Dot(n,h));
-                            const float a2 = roughness*roughness*roughness*roughness;
-                            const float denominator = nh*nh*(a2-1)+1;
-                            const float pdf = std::max(a2/(4*Pi*denominator*denominator),0.000001f);
-                            const float texelAngle = 4*Pi/(static_cast<float>((*image)[0].width)*(*image)[0].height);
-                            lod = std::max(0.0f,0.5f*std::log2(1/(128*pdf*texelAngle)));
-                        }
-                        color=color+Panorama(image,l,lod)*ndl; weight+=ndl;
-                    }
+                    color=color+Panorama(image,l,lod)*ndl; weight+=ndl;
                 }
                 color=color*(1/std::max(weight,1e-6f));
                 auto i=(static_cast<std::size_t>(y)*size+x)*4;
