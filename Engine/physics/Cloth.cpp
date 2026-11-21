@@ -17,7 +17,7 @@ float Length(const Vec& a){return std::sqrt(Dot(a,a));}
 bool Finite(const Vec& a){return std::isfinite(a[0])&&std::isfinite(a[1])&&std::isfinite(a[2])&&std::abs(a[0])<1e6f&&std::abs(a[1])<1e6f&&std::abs(a[2])<1e6f;}
 void Validate(const ClothSettings& s){
  auto in=[](float v,float lo,float hi){return std::isfinite(v)&&v>=lo&&v<=hi;};
- if(!in(s.stretchCompliance,0,1)||!in(s.maxStretch,1,10)||!in(s.bendCompliance,0,10)||!in(s.attachCompliance,0,10)||!in(s.damping,0,1)||!in(s.thickness,0,1)||!in(s.friction,0,1)||!in(s.grabCompliance,0,10)||s.substeps<1||s.substeps>64||!Finite(s.gravity)||!Finite(s.wind)||!in(s.groundHeight,-1e6f,1e6f)||!in(s.selfDistance,0,1)||!in(s.surfaceDepth,0,1)||!in(s.pressure,0,10)||!in(s.volumeCompliance,0,1))
+ if(!in(s.stretchCompliance,0,1)||!in(s.maxStretch,1,10)||!in(s.bendCompliance,0,10)||!in(s.attachCompliance,0,10)||!in(s.damping,0,1)||!in(s.thickness,0,1)||!in(s.friction,0,1)||!in(s.grabCompliance,0,10)||s.substeps<1||s.substeps>64||!Finite(s.gravity)||!Finite(s.wind)||!in(s.groundHeight,-1e6f,1e6f)||!in(s.selfDistance,0,1)||!in(s.surfaceDepth,0,1)||!in(s.pressure,0,10)||!in(s.volumeCompliance,0,1)||!(s.tearStretch==0||in(s.tearStretch,1.01f,100)))
   throw std::invalid_argument("Invalid cloth settings.");
 }
 }
@@ -34,15 +34,17 @@ void ClothSolver::Build(const std::vector<Vec>& positions,const std::vector<std:
  // Unique edges (stretch) and, for every edge shared by two triangles, the two opposite vertices (bend).
  std::map<std::pair<std::uint32_t,std::uint32_t>,std::vector<std::uint32_t>> edges;
  for(size_t t=0;t<triangles.size();t+=3){for(int k=0;k<3;++k){auto a=triangles[t+k],b=triangles[t+(k+1)%3],c=triangles[t+(k+2)%3];if(a>=count||b>=count||c>=count)throw std::invalid_argument("Cloth triangle index out of range.");if(a==b)continue;edges[{std::min(a,b),std::max(a,b)}].push_back(c);}}
- m_Stretch.clear();m_Bend.clear();m_Triangles=triangles;
- for(auto& [edge,opposite]:edges){const float rest=Length(Sub(positions[edge.first],positions[edge.second]));if(rest<=1e-7f)continue;m_Stretch.push_back({edge.first,edge.second,rest});
-  if(opposite.size()==2&&opposite[0]!=opposite[1]){const float span=Length(Sub(positions[opposite[0]],positions[opposite[1]]));if(span>1e-7f)m_Bend.push_back({opposite[0],opposite[1],span});}}
+ m_Stretch.clear();m_Bend.clear();m_BendEdges.clear();m_Triangles=triangles;
+ m_EdgeTriangles.clear();m_TornTriangles.clear();std::map<std::pair<std::uint32_t,std::uint32_t>,std::vector<std::uint32_t>> edgeTriangles;for(size_t t=0;t+2<triangles.size();t+=3)for(int k=0;k<3;++k){const auto a=triangles[t+k],b=triangles[t+(k+1)%3];if(a!=b)edgeTriangles[{std::min(a,b),std::max(a,b)}].push_back(std::uint32_t(t/3));}
+ for(auto& [edge,opposite]:edges){const float rest=Length(Sub(positions[edge.first],positions[edge.second]));if(rest<=1e-7f)continue;m_Stretch.push_back({edge.first,edge.second,rest});m_EdgeTriangles.push_back(edgeTriangles[edge]);
+  if(opposite.size()==2&&opposite[0]!=opposite[1]){const float span=Length(Sub(positions[opposite[0]],positions[opposite[1]]));if(span>1e-7f){m_Bend.push_back({opposite[0],opposite[1],span});m_BendEdges.push_back({edge.first,edge.second});}}}
  if(m_Stretch.empty())throw std::invalid_argument("Cloth has no edges.");
  // Rest neighbours (one and two edges away) never self-collide.
  {std::vector<std::vector<std::uint32_t>> direct(count);for(auto& l:m_Stretch){direct[l.a].push_back(l.b);direct[l.b].push_back(l.a);}m_Neighbours.assign(count,{});for(size_t i=0;i<count;++i){auto& n=m_Neighbours[i];for(auto a:direct[i]){n.push_back(a);for(auto b:direct[a])n.push_back(b);}std::sort(n.begin(),n.end());n.erase(std::unique(n.begin(),n.end()),n.end());}}
  m_Grab=-1;m_Gpu.reset();
+ m_Points.clear();m_PointRadius=0;
  m_RestVolume=0;for(size_t t=0;t+2<m_Triangles.size();t+=3){const Vec& a=positions[m_Triangles[t]];const Vec& b=positions[m_Triangles[t+1]];const Vec& c=positions[m_Triangles[t+2]];m_RestVolume+=(a[0]*(b[1]*c[2]-b[2]*c[1])+a[1]*(b[2]*c[0]-b[0]*c[2])+a[2]*(b[0]*c[1]-b[1]*c[0]))/6;}
- if(m_WantGpu&&count>=m_GpuMinimum&&settings.pressure<=0&&ClothGpu::Available()){/* volume preservation runs on the CPU */try{std::vector<ClothGpu::LinkData> stretch,bend;for(auto& l:m_Stretch)stretch.push_back({l.a,l.b,l.rest,0});for(auto& l:m_Bend)bend.push_back({l.a,l.b,l.rest,1});m_Gpu=std::make_unique<ClothGpu>(m_X,m_InverseMass,m_Strength,std::move(stretch),std::move(bend),m_Triangles,m_Neighbours);}catch(const std::exception&){m_Gpu.reset();}}
+ if(m_WantGpu&&count>=m_GpuMinimum&&settings.pressure<=0&&settings.tearStretch<=0&&ClothGpu::Available()){/* volume preservation runs on the CPU */try{std::vector<ClothGpu::LinkData> stretch,bend;for(auto& l:m_Stretch)stretch.push_back({l.a,l.b,l.rest,0});for(auto& l:m_Bend)bend.push_back({l.a,l.b,l.rest,1});m_Gpu=std::make_unique<ClothGpu>(m_X,m_InverseMass,m_Strength,std::move(stretch),std::move(bend),m_Triangles,m_Neighbours);}catch(const std::exception&){m_Gpu.reset();}}
 }
 void ClothSolver::SetSettings(const ClothSettings& settings){Validate(settings);m_Settings=settings;}
 void ClothSolver::SetTargets(const std::vector<Vec>& targets){
@@ -76,7 +78,7 @@ void ClothSolver::Step(float seconds){
   if(windy){m_WindAcceleration.assign(m_X.size(),{0,0,0});for(size_t t=0;t+2<m_Triangles.size();t+=3){const auto a=m_Triangles[t],b=m_Triangles[t+1],c=m_Triangles[t+2];const Vec e1=Sub(m_X[b],m_X[a]),e2=Sub(m_X[c],m_X[a]);Vec n{e1[1]*e2[2]-e1[2]*e2[1],e1[2]*e2[0]-e1[0]*e2[2],e1[0]*e2[1]-e1[1]*e2[0]};const float length=Length(n);if(length<1e-12f)continue;n=Mul(n,1/length);
    const Vec velocity=Mul(Add(Add(m_V[a],m_V[b]),m_V[c]),1.f/3);const Vec push=Mul(n,Dot(Sub(m_Settings.wind,velocity),n)/3);for(auto i:{a,b,c})m_WindAcceleration[i]=Add(m_WindAcceleration[i],push);}}
   for(size_t i=0;i<m_X.size();++i){m_Previous[i]=m_X[i];if(m_InverseMass[i]==0){m_X[i]=m_Target[i];continue;}m_V[i]=Add(m_V[i],Mul(m_Settings.gravity,dt));if(windy)m_V[i]=Add(m_V[i],Mul(m_WindAcceleration[i],dt));m_X[i]=Add(m_X[i],Mul(m_V[i],dt));}
-  Solve(dt);if(m_Settings.pressure>0)PreserveVolume(dt);if(m_Settings.selfDistance>0)SelfCollide();
+  Solve(dt);if(!m_Points.empty())CollidePoints();if(m_Settings.pressure>0)PreserveVolume(dt);if(m_Settings.tearStretch>0)Tear();if(m_Settings.selfDistance>0)SelfCollide();
   const float keep=std::pow(1-m_Settings.damping,dt*60); // damping = velocity lost per 1/60 s, whatever the substep
   for(size_t i=0;i<m_X.size();++i){if(m_InverseMass[i]==0){m_V[i]={0,0,0};continue;}m_V[i]=Mul(Sub(m_X[i],m_Previous[i]),keep/dt);if(!Finite(m_X[i])||!Finite(m_V[i])){m_X[i]=m_Target[i];m_Previous[i]=m_X[i];m_V[i]={0,0,0};}}
  }
@@ -125,5 +127,27 @@ void ClothSolver::PreserveVolume(float dt){
  float denominator=m_Settings.volumeCompliance/(dt*dt);for(size_t i=0;i<m_X.size();++i)denominator+=m_InverseMass[i]*Dot(gradient[i],gradient[i]);if(denominator<1e-12f)return;
  const float lambda=-(volume-m_Settings.pressure*m_RestVolume)/denominator;
  for(size_t i=0;i<m_X.size();++i)if(m_InverseMass[i]>0)m_X[i]=Add(m_X[i],Mul(gradient[i],m_InverseMass[i]*lambda));
+}
+void ClothSolver::DropGpu(){if(!m_Gpu)return;m_Gpu.reset();m_Previous=m_X;m_V.assign(m_X.size(),{0,0,0});}
+void ClothSolver::SetPointColliders(std::vector<Vec> points,float radius){
+ if(!std::isfinite(radius)||radius<0||radius>1)throw std::invalid_argument("Cloth point collider radius must be 0..1 m.");
+ m_Points=std::move(points);m_PointRadius=radius;if(!m_Points.empty())DropGpu();
+}
+// Other cloths' particles: hashed in cells of the contact distance; each particle is pushed out of the nearest ones.
+void ClothSolver::CollidePoints(){
+ const float reach=m_PointRadius+m_Settings.thickness;if(reach<=0)return;const float inverse=1/reach;std::unordered_map<std::uint64_t,std::vector<std::uint32_t>> cells;cells.reserve(m_Points.size());
+ auto key=[](long long x,long long y,long long z){return (std::uint64_t(x&0x1fffff)<<42)|(std::uint64_t(y&0x1fffff)<<21)|std::uint64_t(z&0x1fffff);};
+ for(std::uint32_t j=0;j<m_Points.size();++j)cells[key((long long)std::floor(m_Points[j][0]*inverse),(long long)std::floor(m_Points[j][1]*inverse),(long long)std::floor(m_Points[j][2]*inverse))].push_back(j);
+ for(size_t i=0;i<m_X.size();++i){if(m_InverseMass[i]==0||int(i)==m_Grab)continue;Vec& x=m_X[i];const long long cx=(long long)std::floor(x[0]*inverse),cy=(long long)std::floor(x[1]*inverse),cz=(long long)std::floor(x[2]*inverse);
+  for(long long a=cx-1;a<=cx+1;++a)for(long long b=cy-1;b<=cy+1;++b)for(long long c=cz-1;c<=cz+1;++c){auto found=cells.find(key(a,b,c));if(found==cells.end())continue;
+   for(auto j:found->second){const Vec d=Sub(x,m_Points[j]);const float l2=Dot(d,d);if(l2>=reach*reach||l2<1e-14f)continue;const float l=std::sqrt(l2);const Vec n=Mul(d,1/l);x=Add(m_Points[j],Mul(n,reach));const Vec moved=Sub(x,m_Previous[i]);x=Sub(x,Mul(Sub(moved,Mul(n,Dot(moved,n))),m_Settings.friction));}}}
+}
+// Tearing: an over-stretched edge loses its stretch link (and bend links through it stay; the cloth parts once the strain limit
+// no longer holds it). The triangles on that edge are reported as torn (the renderer drops them).
+void ClothSolver::Tear(){
+ for(size_t k=0;k<m_Stretch.size();){const auto& l=m_Stretch[k];if(Length(Sub(m_X[l.a],m_X[l.b]))<=l.rest*m_Settings.tearStretch){++k;continue;}
+  for(auto t:m_EdgeTriangles[k])if(std::find(m_TornTriangles.begin(),m_TornTriangles.end(),t)==m_TornTriangles.end())m_TornTriangles.push_back(t);
+  const std::pair<std::uint32_t,std::uint32_t> torn{std::min(l.a,l.b),std::max(l.a,l.b)};for(size_t b=0;b<m_Bend.size();)if(m_BendEdges[b]==torn){m_Bend[b]=m_Bend.back();m_Bend.pop_back();m_BendEdges[b]=m_BendEdges.back();m_BendEdges.pop_back();}else ++b;
+  m_Stretch[k]=m_Stretch.back();m_Stretch.pop_back();m_EdgeTriangles[k]=m_EdgeTriangles.back();m_EdgeTriangles.pop_back();}
 }
 }

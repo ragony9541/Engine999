@@ -41,10 +41,12 @@ struct ClothRequest {
  // Anchors: particles within radius of a world point (at attach time) follow node `to` (0 = stay at that point).
  struct Anchor {std::array<float,3> at{};float radius=.03f;std::uint64_t to=0;bool operator==(const Anchor& o)const{return at==o.at&&radius==o.radius&&to==o.to;}};
  float pinUv=0;std::vector<Anchor> anchors;
+ // tear > 0: an edge stretched beyond tear x rest length rips (CPU); collideCloth: other cloths' particles push this one out.
+ float tear=0;bool collideCloth=true;
  bool gpu=true; // cloths of 8192+ particles solve on the GPU when available (boxes / spheres / capsules collide there; convex hulls and meshes need gpu = false)
  // Skinned models: capsules around named bones (bone to its first child, radius in metres) that push the cloth out.
  std::vector<std::pair<std::string,float>> bones;
- bool operator==(const ClothRequest& o)const{return part==o.part&&pin==o.pin&&pinStrength==o.pinStrength&&strength==o.strength&&maxStretch==o.maxStretch&&stretchCompliance==o.stretchCompliance&&bendCompliance==o.bendCompliance&&damping==o.damping&&thickness==o.thickness&&friction==o.friction&&ground==o.ground&&bones==o.bones&&selfDistance==o.selfDistance&&surfaceDepth==o.surfaceDepth&&gpu==o.gpu&&softBones==o.softBones&&softStiffness==o.softStiffness&&pressure==o.pressure&&volumeCompliance==o.volumeCompliance&&pinUv==o.pinUv&&anchors==o.anchors;}
+ bool operator==(const ClothRequest& o)const{return part==o.part&&pin==o.pin&&pinStrength==o.pinStrength&&strength==o.strength&&maxStretch==o.maxStretch&&stretchCompliance==o.stretchCompliance&&bendCompliance==o.bendCompliance&&damping==o.damping&&thickness==o.thickness&&friction==o.friction&&ground==o.ground&&bones==o.bones&&selfDistance==o.selfDistance&&surfaceDepth==o.surfaceDepth&&gpu==o.gpu&&softBones==o.softBones&&softStiffness==o.softStiffness&&pressure==o.pressure&&volumeCompliance==o.volumeCompliance&&pinUv==o.pinUv&&anchors==o.anchors&&tear==o.tear&&collideCloth==o.collideCloth;}
  bool operator!=(const ClothRequest& o)const{return !(*this==o);}
 };
 // Joints (P2) between two bodies (second = 0: the world). anchor and axis are in world space at creation.

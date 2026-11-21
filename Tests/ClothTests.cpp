@@ -38,6 +38,13 @@ static void Scenarios(){
    for(float t=0;t<2;t+=1.f/60)cloth.Step(1.f/60);Require(AllFinite(cloth),"Soft body became non-finite.");return volume(cloth.Positions())/volume(p);};
   const float held=ball(1),slumped=ball(0);std::cout<<"soft body: volume kept "<<held<<" with pressure, "<<slumped<<" without\n";
   Require(held>.9f&&held<1.1f&&slumped<held-.1f,"Pressure did not hold the soft body's volume.");}
+ // Tearing: a sheet pinned along its top rips when its middle is pulled far (tear 1.3); the same pull without tear only stretches.
+ // Cloth on cloth: a free sheet dropped on another (pinned) cloth's particles rests on them.
+ if(!g_Gpu){auto pull=[&](float tear){std::vector<Vec> p;std::vector<std::uint32_t> tri;Grid(n,1,true,2,p,tri);std::vector<float> strength(p.size(),0.f);for(unsigned c=0;c<n;++c)strength[c]=1;ClothSettings settings;settings.tearStretch=tear;settings.maxStretch=tear>0?tear+.3f:1.6f;settings.gravity={0,0,0};
+   ClothSolver cloth;Use(cloth).Build(p,tri,strength,settings);const std::uint32_t middle=(n-1)*n+n/2;Vec away=p[middle];away[1]-=3;cloth.Grab(middle,away);Run(cloth,1.5f);Require(AllFinite(cloth),"Torn cloth became non-finite.");return cloth.TornTriangles().size();};
+  const size_t ripped=pull(1.3f),whole=pull(0);std::cout<<"tear: "<<ripped<<" triangles torn (none without tear: "<<whole<<")\n";Require(ripped>0&&whole==0,"Tearing did not rip an over-stretched cloth.");
+  std::vector<Vec> top,bottom;std::vector<std::uint32_t> tt,bt;Grid(n,.5f,false,1,top,tt);Grid(n,.5f,false,.5f,bottom,bt);ClothSolver lying;ClothSettings settings;Use(lying).Build(top,tt,{},settings);lying.SetPointColliders(bottom,.01f);Run(lying,1.5f);
+  float lowest=1e9f;for(auto& x:lying.Positions())lowest=std::min(lowest,x[1]);std::cout<<"cloth on cloth: lowest "<<lowest<<" m over the other cloth at 0.5 m\n";Require(lowest>.5f+.012f,"A cloth fell through the other cloth's particles.");}
  // Self-collision: a free sheet dropped onto a pinned sheet of the same cloth rests on it (off: it falls through).
  {auto drop=[&](float self){std::vector<Vec> top,bottom;std::vector<std::uint32_t> tt,bt;Grid(n,.5f,false,1,top,tt);Grid(n,.5f,false,.5f,bottom,bt);std::vector<Vec> all=top;all.insert(all.end(),bottom.begin(),bottom.end());std::vector<std::uint32_t> tri=tt;for(auto i:bt)tri.push_back(i+std::uint32_t(top.size()));
    std::vector<float> strength(all.size(),0.f);for(size_t i=top.size();i<all.size();++i)strength[i]=1;ClothSettings settings;settings.selfDistance=self;ClothSolver cloth;Use(cloth).Build(all,tri,strength,settings);Run(cloth,1.5f);float lowest=1e9f;for(size_t i=0;i<top.size();++i)lowest=std::min(lowest,cloth.Positions()[i][1]);Require(AllFinite(cloth),"Self-collision produced non-finite positions.");return lowest;};

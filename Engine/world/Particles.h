@@ -45,6 +45,8 @@ namespace e999
     {
         std::vector<DirectX::XMFLOAT3> positions, previous, normals;
         std::uint64_t revision = 0;
+        // Torn cloth: the mesh index list with torn triangles made degenerate (empty = the mesh's own); topology counts changes.
+        std::vector<std::uint32_t> indices;std::uint64_t topology = 0;
     };
     // Simulation output consumed by the renderer (shared pointer, updated in place).
     struct ParticleCloud

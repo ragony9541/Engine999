@@ -265,7 +265,7 @@ namespace e999
         UINT m_SrvDescriptorSize = 0;
         Microsoft::WRL::ComPtr<ID3D12Resource> m_ObjectConstants;
         unsigned char* m_ObjectConstantData = nullptr;
-        UINT64 m_ObjectConstantCapacity = 0; Microsoft::WRL::ComPtr<ID3D12PipelineState> m_OutlineState; Microsoft::WRL::ComPtr<ID3D12Resource> m_ClothVertices; unsigned char* m_ClothVertexData = nullptr; UINT64 m_ClothCapacity = 0; std::vector<D3D12_VERTEX_BUFFER_VIEW> m_ClothViews,m_ClothPreviousViews;
+        UINT64 m_ObjectConstantCapacity = 0; Microsoft::WRL::ComPtr<ID3D12PipelineState> m_OutlineState; Microsoft::WRL::ComPtr<ID3D12Resource> m_ClothVertices; unsigned char* m_ClothVertexData = nullptr; UINT64 m_ClothCapacity = 0; std::vector<D3D12_VERTEX_BUFFER_VIEW> m_ClothViews,m_ClothPreviousViews;std::vector<D3D12_INDEX_BUFFER_VIEW> m_ClothIndexViews;
         Microsoft::WRL::ComPtr<ID3D12RootSignature> m_RootSignature;
         Microsoft::WRL::ComPtr<ID3D12PipelineState> m_State;
         Microsoft::WRL::ComPtr<ID3D12PipelineState> m_DepthReuseState,m_DepthReuseDoubleSidedState;

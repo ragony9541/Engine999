@@ -66,7 +66,7 @@ namespace e999
         bool DeformParticles(ID3D12GraphicsCommandList*,const SceneObject&,size_t mesh,UINT slot);
         // Cloth (P5): simulated vertices uploaded per frame (position, previous, normal as float4) and written by RtSkin.cso
         // in its cloth mode, then the BLAS is refitted.
-        std::vector<std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2>> m_ClothUpload;std::vector<std::uint64_t> m_ClothRevision;
+        std::vector<std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2>> m_ClothUpload;std::vector<std::uint64_t> m_ClothRevision,m_ClothTopology;std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> m_ClothIndices,m_RetiredClothIndices;std::vector<bool> m_ClothRebuild;
         bool DeformCloth(ID3D12GraphicsCommandList*,const SceneObject&,size_t mesh,UINT slot);
         void RefitBottom(ID3D12GraphicsCommandList*,size_t mesh);
         std::vector<UINT> m_ObjectMeshes;

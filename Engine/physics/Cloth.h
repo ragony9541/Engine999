@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 struct ID3D12Device;
 namespace e999 {
@@ -33,6 +34,7 @@ struct ClothSettings {
  // Soft body (closed meshes): with pressure > 0 the enclosed volume is held at pressure x its rest volume (XPBD, compliance
  // volumeCompliance; 0 = stiff). Squeezed, a slime / jelly bulges elsewhere and springs back. Runs on the CPU.
  float pressure=0,volumeCompliance=0;
+ float tearStretch=0; // 0 = never tears; else an edge longer than rest x this breaks (CPU)
 };
 struct ClothCapsule {std::array<float,3> a{},b{};float radius=.05f;};
 // Oriented box collider: centre, three unit axes, half extents along them.
@@ -57,6 +59,14 @@ public:
  void SetColliders(std::vector<ClothCapsule> capsules){m_Capsules=std::move(capsules);}
  // Oriented boxes (both solvers; on the CPU they are in addition to ContactQuery).
  void SetBoxes(std::vector<ClothBox> boxes){m_Boxes=std::move(boxes);}
+ // Other cloths' particles (world) as spheres of radius: this cloth stays radius + thickness away (cloth on cloth: a skirt
+ // over a stocking). Evaluated on the CPU; a GPU cloth given points moves to the CPU.
+ void SetPointColliders(std::vector<std::array<float,3>> points,float radius);
+ // Tearing: an edge stretched beyond tearStretch x rest length breaks for good (0 = never). TornTriangles: triangle
+ // indices (into the Build triangle list) that lost an edge, in order of tearing.
+ const std::vector<std::uint32_t>& TornTriangles()const{return m_TornTriangles;}
+ // Leaves the GPU (state continues on the CPU at rest).
+ void DropGpu();
  // Any other shape (boxes, convex hulls, triangle meshes): given a particle and the collision radius, returns true with
  // the unit push-out direction and depth when it penetrates. Empty = none.
  using ContactQuery=std::function<bool(const std::array<float,3>& point,float radius,std::array<float,3>& normal,float& depth)>;
@@ -82,7 +92,8 @@ private:
  ClothSettings m_Settings;
  std::vector<std::array<float,3>> m_X,m_Previous,m_V,m_Rest,m_Target;std::vector<float> m_Strength,m_InverseMass;
  std::vector<Link> m_Stretch,m_Bend;std::vector<ClothCapsule> m_Capsules;std::vector<std::uint32_t> m_Triangles;std::vector<std::array<float,3>> m_WindAcceleration;ContactQuery m_Contact;std::vector<std::vector<std::uint32_t>> m_Neighbours;std::vector<std::array<float,3>> m_TargetNormal;
- void SelfCollide();void PreserveVolume(float dt);float m_RestVolume=0;
+ void SelfCollide();void PreserveVolume(float dt);void CollidePoints();void Tear();float m_RestVolume=0;
+ std::vector<std::array<float,3>> m_Points;float m_PointRadius=0;std::vector<std::uint32_t> m_TornTriangles;std::vector<std::vector<std::uint32_t>> m_EdgeTriangles;std::vector<std::pair<std::uint32_t,std::uint32_t>> m_BendEdges;
  int m_Grab=-1;std::array<float,3> m_GrabPoint{};std::vector<ClothBox> m_Boxes;bool m_WantGpu=false;size_t m_GpuMinimum=8192;std::unique_ptr<ClothGpu> m_Gpu;
  void Solve(float dt);
 };
