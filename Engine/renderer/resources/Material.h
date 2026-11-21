@@ -30,7 +30,8 @@ namespace e999
         // Sheer fabric (characterType 5): scatter = opacity where the fabric faces the eye, sheerSkin = colour showing through.
         DirectX::XMFLOAT3 sheerSkin{.85f,.62f,.52f};
         // Toon hair angel ring; toon face shading from the head bone (centre xyz + half width w, w = 0 none, forward, up; world).
-        bool toonHair=false;DirectX::XMFLOAT4 faceCenter{0,0,0,0};DirectX::XMFLOAT3 faceForward{0,0,-1},faceUp{0,1,0};
+        // toonFaceSdf: heightTexture holds the toon face shadow threshold map (heightScale 0, no parallax).
+        bool toonHair=false,toonFaceSdf=false;DirectX::XMFLOAT4 faceCenter{0,0,0,0};DirectX::XMFLOAT3 faceForward{0,0,-1},faceUp{0,1,0};
         // Wet surfaces (both renderers: base colour and roughness are adjusted on the CPU) and a procedural micro normal
         // (Raster): detail 1 = fabric weave, 2 = skin pores, detailScale repeats per UV unit, detailStrength 0..1.
         float wet=0;unsigned detail=0;float detailScale=300,detailStrength=.3f;

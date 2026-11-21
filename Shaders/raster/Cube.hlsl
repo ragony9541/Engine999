@@ -216,12 +216,15 @@ float3 EvaluateCharacter(float3 color,float roughness,float metallic,float3 n,fl
 
 // Toon face (characterPadding[2] = head centre + half width, [3] forward, [4] up): the lit part of the face follows the
 // sun around the head like a face shadow map: lit from the front = all lit, from the side = that half, from behind = none.
-float ToonFaceLight(float3 position,float3 l)
+float ToonFaceLight(float3 position,float3 l,float2 uv)
 {
  if(characterPadding[2].w<=0) return 1;
  float3 forward=characterPadding[3].xyz,up=characterPadding[4].xyz,right=normalize(cross(up,forward));
  float3 flat=l-up*dot(l,up);float len=length(flat);if(len<1e-4) return 1;flat/=len;
  float facing=dot(flat,forward),side=dot(flat,right);
+ // Hand-painted face shadow map (characterPadding[0].z = 2, height slot): each texel holds how far round the light may go
+ // (0 = lit only from the front, 1 = lit even from behind). Light from the other side reads the map mirrored.
+ if(characterPadding[0].z>1.5){const float threshold=heightTexture.Sample(albedoSampler,side>0?float2(1-uv.x,uv.y):uv).r,angle=acos(clamp(facing,-1,1))/3.14159265;return smoothstep(angle-.015,angle+.015,threshold);}
  float across=dot(position-characterPadding[2].xyz,right)/characterPadding[2].w*(side>=0?1:-1);
  return smoothstep(-facing-.12,-facing+.12,across);
 }
@@ -1068,7 +1071,7 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     [branch] if (!fastPass && cascadeOptions.z > 0)
     {
     direct = EvaluateCharacter(color.rgb, roughness, metallic, n, v, l,dielectric,characterType,characterType==1?characterSettings.y:characterType==4?(characterPadding[0].z>0?-1:max(characterSettings.z,.001)):0)
-        * 3.0 * cascadeOptions.z * sunTint.rgb * (characterType==4&&characterPadding[0].z>0 ? ToonFaceLight(input.worldPosition,l) : characterType==4 ? smoothstep(.35,.65,ShadowVisibility(input.worldPosition)) : ShadowVisibility(input.worldPosition)); // toon: cel shadow edge
+        * 3.0 * cascadeOptions.z * sunTint.rgb * (characterType==4&&characterPadding[0].z>0 ? ToonFaceLight(input.worldPosition,l,input.uv) : characterType==4 ? smoothstep(.35,.65,ShadowVisibility(input.worldPosition)) : ShadowVisibility(input.worldPosition)); // toon: cel shadow edge
     if(characterType==4&&characterPadding[0].w>0)direct+=ToonAngelRing(color.rgb,strand,n,v,l)*3.0*cascadeOptions.z*sunTint.rgb*ShadowVisibility(input.worldPosition);
     if(characterType==3)direct+=HairHighlight(color.rgb,roughness,strand,n,v,l,characterSettings.w)*3.0*cascadeOptions.z*sunTint.rgb*ShadowVisibility(input.worldPosition);
     if (subsurface.a > 0)

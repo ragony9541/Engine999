@@ -3,6 +3,7 @@
 #include "Engine/renderer/D3D12/D3D12Pipeline.h"
 #include "Engine/renderer/D3D12/D3D12SwapChain.h"
 #include "Engine/renderer/resources/CubeMesh.h"
+#include "Engine/renderer/resources/Texture.h"
 #include "Engine/renderer/scene/Camera.h"
 #include "Engine/world/Scene.h"
 #include <d3d12sdklayers.h>
@@ -112,7 +113,7 @@ int main()
         scene.Add(object);
         // Cloth (vertex slot 2 + previous positions in the morph slot) and a toon outline under the debug layer.
         {SceneObject cloth=object;auto deformation=std::make_shared<ClothDeformation>();for(const auto& v:CubeMesh::Vertices){deformation->positions.push_back({v.position[0]*1.1f,v.position[1],v.position[2]});deformation->previous.push_back({v.position[0],v.position[1],v.position[2]});deformation->normals.push_back({v.normal[0],v.normal[1],v.normal[2]});}cloth.cloth=deformation;cloth.transform.position={1.5f,0,0};scene.Add(cloth);
-         SceneObject toon=object;toon.material.characterType=4;toon.material.outline=.003f;toon.material.toonFace=true;toon.material.toonHair=true;toon.material.detail=1;toon.transform.position={-1.5f,0,0};scene.Add(toon);}
+         SceneObject toon=object;toon.material.characterType=4;toon.material.outline=.003f;toon.material.toonFace=true;toon.material.toonHair=true;toon.material.detail=1;toon.material.toonFaceSdf=true;toon.material.heightTexture=Texture::CreateCheckerboard(device,context);toon.material.faceCenter={-1.5f,0,0,.5f};toon.transform.position={-1.5f,0,0};scene.Add(toon);}
         Camera camera;
         const float clear[4] = {0, 0, 0, 1};
         pipeline.SetGpuProfiling(true);
