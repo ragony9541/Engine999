@@ -1,4 +1,5 @@
 #include "Cloth.h"
+#include "ClothGpu.h"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -20,6 +21,9 @@ void Validate(const ClothSettings& s){
   throw std::invalid_argument("Invalid cloth settings.");
 }
 }
+ClothSolver::ClothSolver()=default;ClothSolver::~ClothSolver()=default;ClothSolver::ClothSolver(ClothSolver&&) noexcept=default;ClothSolver& ClothSolver::operator=(ClothSolver&&) noexcept=default;
+void ClothSolver::SetGpuDevice(ID3D12Device* device){ClothGpu::SetDevice(device);}
+bool ClothSolver::GpuAvailable(){return ClothGpu::Available();}
 void ClothSolver::Build(const std::vector<Vec>& positions,const std::vector<std::uint32_t>& triangles,const std::vector<float>& strength,const ClothSettings& settings){
  Validate(settings);const size_t count=positions.size();
  if(count<3||count>1000000||triangles.empty()||triangles.size()%3||(!strength.empty()&&strength.size()!=count))throw std::invalid_argument("Cloth needs at least one triangle and one strength per particle.");
@@ -36,7 +40,8 @@ void ClothSolver::Build(const std::vector<Vec>& positions,const std::vector<std:
  if(m_Stretch.empty())throw std::invalid_argument("Cloth has no edges.");
  // Rest neighbours (one and two edges away) never self-collide.
  {std::vector<std::vector<std::uint32_t>> direct(count);for(auto& l:m_Stretch){direct[l.a].push_back(l.b);direct[l.b].push_back(l.a);}m_Neighbours.assign(count,{});for(size_t i=0;i<count;++i){auto& n=m_Neighbours[i];for(auto a:direct[i]){n.push_back(a);for(auto b:direct[a])n.push_back(b);}std::sort(n.begin(),n.end());n.erase(std::unique(n.begin(),n.end()),n.end());}}
- m_Grab=-1;
+ m_Grab=-1;m_Gpu.reset();
+ if(m_WantGpu&&count>=m_GpuMinimum&&ClothGpu::Available()){try{std::vector<ClothGpu::LinkData> stretch,bend;for(auto& l:m_Stretch)stretch.push_back({l.a,l.b,l.rest,0});for(auto& l:m_Bend)bend.push_back({l.a,l.b,l.rest,1});m_Gpu=std::make_unique<ClothGpu>(m_X,m_InverseMass,m_Strength,std::move(stretch),std::move(bend),m_Triangles,m_Neighbours);}catch(const std::exception&){m_Gpu.reset();}}
 }
 void ClothSolver::SetSettings(const ClothSettings& settings){Validate(settings);m_Settings=settings;}
 void ClothSolver::SetTargets(const std::vector<Vec>& targets){
@@ -55,11 +60,13 @@ int ClothSolver::Pick(const Vec& origin,const Vec& direction,float radius)const{
   if(d<bestDistance-1e-6f||(d<=bestDistance+1e-6f&&t<bestDepth)){if(d<=radius){best=int(i);bestDistance=d;bestDepth=t;}}}
  return best;
 }
-void ClothSolver::Reset(){m_X=m_Target;m_Previous=m_X;m_V.assign(m_X.size(),{0,0,0});}
+void ClothSolver::Reset(){m_X=m_Target;m_Previous=m_X;m_V.assign(m_X.size(),{0,0,0});if(m_Gpu){try{m_Gpu->Teleport(m_X);}catch(const std::exception&){m_Gpu.reset();}}}
 float ClothSolver::MaxStrain()const{float worst=0;for(auto& l:m_Stretch)worst=std::max(worst,Length(Sub(m_X[l.a],m_X[l.b]))/l.rest);return worst;}
 void ClothSolver::Step(float seconds){
  if(!std::isfinite(seconds)||seconds<0||seconds>1)throw std::invalid_argument("Cloth step must be 0..1 s.");
  if(seconds==0||m_X.empty())return;
+ // GPU: the whole step there; on failure this cloth continues on the CPU from the last positions, at rest.
+ if(m_Gpu){try{m_Gpu->Step(seconds,m_Settings,m_Target,m_TargetNormal,m_Capsules,m_Boxes,m_Grab,m_GrabPoint,m_X);return;}catch(const std::exception&){m_Gpu.reset();m_Previous=m_X;m_V.assign(m_X.size(),{0,0,0});}}
  const float dt=seconds/float(m_Settings.substeps);const bool windy=m_Settings.wind[0]!=0||m_Settings.wind[1]!=0||m_Settings.wind[2]!=0;
  for(unsigned s=0;s<m_Settings.substeps;++s){
   // Kinematic particles move to their targets this substep (interpolated would need two poses; the solver substeps are short).
@@ -92,6 +99,8 @@ void ClothSolver::Solve(float dt){
   for(auto& capsule:m_Capsules){const Vec ab=Sub(capsule.b,capsule.a);const float ab2=Dot(ab,ab);float t=ab2>1e-12f?std::clamp(Dot(Sub(x,capsule.a),ab)/ab2,0.f,1.f):0.f;const Vec closest=Add(capsule.a,Mul(ab,t));Vec d=Sub(x,closest);float length=Length(d);const float reach=capsule.radius+thickness;if(length>=reach)continue;
    Vec n=length>1e-7f?Mul(d,1/length):Vec{0,1,0};x=Add(closest,Mul(n,reach));Vec moved=Sub(x,m_Previous[i]);Vec tangential=Sub(moved,Mul(n,Dot(moved,n)));x=Sub(x,Mul(tangential,friction));}
   if(m_Settings.surfaceDepth>0&&i<m_TargetNormal.size()&&int(i)!=m_Grab){const Vec& nt=m_TargetNormal[i];const float d=Dot(Sub(x,m_Target[i]),nt);if(d<-m_Settings.surfaceDepth)x=Add(x,Mul(nt,-m_Settings.surfaceDepth-d));}
+  for(auto& box:m_Boxes){const Vec local=Sub(x,box.center);float best=1e30f;int axis=-1;float side=1;bool inside=true;for(int a=0;a<3;++a){const float p=Dot(local,box.axes[a]),room=box.half[a]+thickness-std::abs(p);if(room<=0){inside=false;break;}if(room<best){best=room;axis=a;side=p<0?-1.f:1.f;}}
+   if(!inside||axis<0)continue;const Vec n=Mul(box.axes[axis],side);x=Add(x,Mul(n,best));Vec moved=Sub(x,m_Previous[i]);Vec tangential=Sub(moved,Mul(n,Dot(moved,n)));x=Sub(x,Mul(tangential,friction));}
   if(m_Contact){Vec n;float depth=0;if(m_Contact(x,thickness,n,depth)&&depth>0&&Finite(n)){x=Add(x,Mul(n,depth));Vec moved=Sub(x,m_Previous[i]);Vec tangential=Sub(moved,Mul(n,Dot(moved,n)));x=Sub(x,Mul(tangential,friction));}}
   if(m_Settings.ground&&x[1]<m_Settings.groundHeight+thickness){x[1]=m_Settings.groundHeight+thickness;Vec moved=Sub(x,m_Previous[i]);x[0]-=moved[0]*friction;x[2]-=moved[2]*friction;}}
 }

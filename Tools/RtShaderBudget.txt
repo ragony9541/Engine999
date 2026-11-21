@@ -55,3 +55,5 @@ PureRtNeural.cso 1000909
 PureRtLightGrid.cso 9320
 # 2026-11-22: RT toon outline pass (render resolution, before DLSS), current + 5%.
 PureRtToonOutline.cso 7825
+# 2026-11-22: GPU cloth solver (built with the DXR shaders, not ray tracing), current + 5%.
+ClothCompute.cso 20186

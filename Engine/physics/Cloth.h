@@ -2,7 +2,9 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <vector>
+struct ID3D12Device;
 namespace e999 {
 // Cloth (P5): position-based (XPBD) cloth on the CPU, in world space, metres and seconds.
 // Each particle may be attached to a target (the skinned / animated position of that vertex) with a strength 0..1:
@@ -30,8 +32,18 @@ struct ClothSettings {
  float surfaceDepth=0;bool flipSurface=false;
 };
 struct ClothCapsule {std::array<float,3> a{},b{};float radius=.05f;};
+// Oriented box collider: centre, three unit axes, half extents along them.
+struct ClothBox {std::array<float,3> center{};std::array<std::array<float,3>,3> axes{{{1,0,0},{0,1,0},{0,0,1}}};std::array<float,3> half{.5f,.5f,.5f};};
+class ClothGpu;
 class ClothSolver {
 public:
+ ClothSolver();~ClothSolver();ClothSolver(ClothSolver&&) noexcept;ClothSolver& operator=(ClothSolver&&) noexcept;
+ // GPU solver (ClothGpu): the engine sets its D3D12 device once; SetGpu(true) before Build runs this cloth there when the
+ // device and shader are available (otherwise, or after a GPU failure, it stays on the CPU). ContactQuery shapes are not
+ // evaluated on the GPU: pass boxes with SetBoxes. OnGpu: this cloth currently runs on the GPU.
+ static void SetGpuDevice(ID3D12Device* device);static bool GpuAvailable();
+ // Below minimumParticles the CPU is faster (measured: 4096 particles 1.7 ms CPU vs 4 ms GPU; 16384: 7.3 ms vs 3 ms).
+ void SetGpu(bool enabled,size_t minimumParticles=8192){m_WantGpu=enabled;m_GpuMinimum=minimumParticles;}bool OnGpu()const{return m_Gpu!=nullptr;}
  // triangles index positions; strength per particle (empty = all free). Throws on invalid input.
  void Build(const std::vector<std::array<float,3>>& positions,const std::vector<std::uint32_t>& triangles,const std::vector<float>& strength={},const ClothSettings& settings={});
  void SetSettings(const ClothSettings& settings);
@@ -40,6 +52,8 @@ public:
  void SetTargets(const std::vector<std::array<float,3>>& targets);
  // Colliders for the next steps (capsules include spheres: a == b).
  void SetColliders(std::vector<ClothCapsule> capsules){m_Capsules=std::move(capsules);}
+ // Oriented boxes (both solvers; on the CPU they are in addition to ContactQuery).
+ void SetBoxes(std::vector<ClothBox> boxes){m_Boxes=std::move(boxes);}
  // Any other shape (boxes, convex hulls, triangle meshes): given a particle and the collision radius, returns true with
  // the unit push-out direction and depth when it penetrates. Empty = none.
  using ContactQuery=std::function<bool(const std::array<float,3>& point,float radius,std::array<float,3>& normal,float& depth)>;
@@ -66,7 +80,7 @@ private:
  std::vector<std::array<float,3>> m_X,m_Previous,m_V,m_Rest,m_Target;std::vector<float> m_Strength,m_InverseMass;
  std::vector<Link> m_Stretch,m_Bend;std::vector<ClothCapsule> m_Capsules;std::vector<std::uint32_t> m_Triangles;std::vector<std::array<float,3>> m_WindAcceleration;ContactQuery m_Contact;std::vector<std::vector<std::uint32_t>> m_Neighbours;std::vector<std::array<float,3>> m_TargetNormal;
  void SelfCollide();
- int m_Grab=-1;std::array<float,3> m_GrabPoint{};
+ int m_Grab=-1;std::array<float,3> m_GrabPoint{};std::vector<ClothBox> m_Boxes;bool m_WantGpu=false;size_t m_GpuMinimum=8192;std::unique_ptr<ClothGpu> m_Gpu;
  void Solve(float dt);
 };
 }

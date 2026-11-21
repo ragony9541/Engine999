@@ -122,6 +122,7 @@ add_library(EngineRuntime STATIC
     Engine/physics/PhysicsWorld.h
     Engine/physics/PhysicsWorld.cpp
     Engine/physics/Cloth.cpp
+    Engine/physics/ClothGpu.cpp
     Engine/authoring/ProjectDocument.h
     Engine/authoring/ProjectDocument.cpp
     Engine/scripting/RubyRunner.h
@@ -391,6 +392,8 @@ if(E999_DXC)
     e999_dxr_shader(-I "${E999_NTC_HEADERS}" -I "${E999_RTXDI_INCLUDE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/NRD-4.17.3/Shaders" -nologo -T cs_6_5 -E EmissiveCacheMain "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/PureRt.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/PureRtEmissiveCache.cso")
     e999_dxr_shader(-I "${E999_NTC_HEADERS}" -I "${E999_RTXDI_INCLUDE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/NRD-4.17.3/Shaders" -nologo -T cs_6_5 -E LightGridMain "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/PureRt.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/PureRtLightGrid.cso")
     e999_dxr_shader(-I "${E999_NTC_HEADERS}" -I "${E999_RTXDI_INCLUDE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/NRD-4.17.3/Shaders" -nologo -T cs_6_5 -E ToonOutlineMain "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/PureRt.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/PureRtToonOutline.cso")
+    # GPU cloth solver (Engine/physics/ClothGpu.cpp); built with the DXR shaders for DXC, not a ray tracing shader.
+    e999_dxr_shader(-nologo -T cs_6_0 -E ClothMain "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/ClothCompute.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/ClothCompute.cso")
     e999_dxr_shader(-I "${E999_NTC_HEADERS}" -I "${E999_RTXDI_INCLUDE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/NRD-4.17.3/Shaders" -nologo -T cs_6_5 -E DenoiseMain "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/PureRt.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/PureRtDenoise.cso")
     e999_dxr_shader(-I "${E999_NTC_HEADERS}" -I "${E999_RTXDI_INCLUDE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/NRD-4.17.3/Shaders" -nologo -T cs_6_5 -E BloomMain "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/PureRt.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/PureRtBloom.cso")
     e999_dxr_shader(-nologo -T cs_6_5 -E Main "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/RtSkin.hlsl" -Fo "$<TARGET_FILE_DIR:Engine>/Shaders/RtSkin.cso")

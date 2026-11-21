@@ -42,6 +42,7 @@
 #include "Engine/renderer/scene/SkyImage.h"
 #include "Engine/renderer/D3D12/D3D12LightBaker.h"
 #include "Engine/renderer/resources/HdrImage.h"
+#include "Engine/physics/Cloth.h"
 #include <algorithm>
 #include <stdexcept>
 #include <string>
@@ -75,6 +76,7 @@ namespace e999
         if(d3dDebug){Microsoft::WRL::ComPtr<ID3D12Debug> debug;if(SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))debug->EnableDebugLayer();}
         if(!host.renderDevice)ownedDevice=std::make_unique<D3D12Device>(control.renderer==RendererMode::RayTracing||host.previewOnly,neuralDevice);auto& device=host.renderDevice?*host.renderDevice:*ownedDevice;
         if(d3dDebug){Microsoft::WRL::ComPtr<ID3D12InfoQueue1> queue;DWORD cookie=0;if(SUCCEEDED(device.GetDevice()->QueryInterface(IID_PPV_ARGS(&queue))))queue->RegisterMessageCallback([](D3D12_MESSAGE_CATEGORY,D3D12_MESSAGE_SEVERITY severity,D3D12_MESSAGE_ID id,LPCSTR text,void*){if(severity<=D3D12_MESSAGE_SEVERITY_WARNING)std::cerr<<"[D3D12 "<<(severity<=D3D12_MESSAGE_SEVERITY_ERROR?"error":"warning")<<" "<<int(id)<<"] "<<text<<std::endl;},D3D12_MESSAGE_CALLBACK_FLAG_NONE,nullptr,&cookie);}
+        struct ClothDeviceScope{~ClothDeviceScope(){ClothSolver::SetGpuDevice(nullptr);}} clothDevice;ClothSolver::SetGpuDevice(device.GetDevice()); // GPU cloth uses this device
         const auto physicsAdapter=device.GetDevice()->GetAdapterLuid();physics.SetAdapterLuid((std::uint64_t(std::uint32_t(physicsAdapter.HighPart))<<32)|physicsAdapter.LowPart); status.rtSupported=device.GetRaytracingTier()>=D3D12_RAYTRACING_TIER_1_1;
 
         D3D12SwapChain swapChain(
