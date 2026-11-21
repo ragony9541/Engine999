@@ -262,6 +262,7 @@ Inspector는 **선택한 물체의 종류에 맞는 항목만** 표시합니다.
 | Ruby script | 객체 Ruby 파일 연결. None은 연결 없음 |
 | GPU rigid body | 물리 없음 / Static / Dynamic / Kinematic |
 | Mass / Friction / Restitution | 질량 / 마찰 / 반발 |
+| Collision layer / Trigger | 충돌 레이어 0..31 / 충돌 없이 들어옴·나감만 알리는 트리거 (스크립트의 `physics.body` 옵션이 있으면 그 값이 우선) |
 | Enabled | 조명·카메라 활성화 |
 | Casts shadow | 조명 그림자 사용 여부 |
 | Intensity / Range | 조명 밝기 / 범위 |
@@ -671,7 +672,7 @@ Save all과 실행 전 저장에도 초안 처리가 포함됩니다. 적용 전
 
 ### 물리와 충돌
 
-Inspector의 Body에서 None / Static / Dynamic / Kinematic을 선택합니다. Static은 바닥·벽, Dynamic은 힘과 중력을 받는 물체, Kinematic은 스크립트로 움직이는 장치에 사용합니다. Mass/Friction/Restitution을 조절합니다.
+Inspector의 Body에서 None / Static / Dynamic / Kinematic을 선택합니다. Static은 바닥·벽, Dynamic은 힘과 중력을 받는 물체, Kinematic은 스크립트로 움직이는 장치에 사용합니다. Mass/Friction/Restitution을 조절합니다. Collision layer와 Trigger도 여기서 고르며 프로젝트에 저장됩니다(어떤 레이어끼리 부딪힐지는 스크립트 `physics.collide_layers`).
 
 일반 모델은 경계 상자 충돌을 기본으로 사용합니다. 정밀 정적 지형은 Ruby에서 `physics.body(entity.id, type: :static)` 다음 `physics.mesh(entity.id)`로 삼각형 충돌을 연결합니다. 정적 모델만 지원하며 동적 모델에는 상자·구·캡슐 같은 대리 형상을 사용합니다.
 

@@ -50,6 +50,10 @@ static void Features(PhysicsWorld::Backend backend){
  {auto s=make();BodyOptions floor;floor.layer=1;BodyOptions cube;cube.layer=2;s.bodyOptions[1]=floor;s.bodyOptions[2]=cube;s.layerMasks[1]&=~(1u<<2);s.layerMasks[2]&=~(1u<<1);PhysicsWorld world;world.SetBackend(backend);run(world,s,180);Require(s.objects[1].position[1]<-2,"Non-colliding layers must pass through.");
   s.queries.push_back({1,0,{0,5,0},{0,-1,0},10,0,~(1u<<1)});world.Step(s,0);Require(s.queryResults.size()==1&&s.queryResults[0].id!=1,"A ray layer mask must skip the floor layer.");
   s.layerMasks.fill(~0u);s.physicsCommands.push_back({PhysicsCommand::Kind::Teleport,2,{0,3,0}});run(world,s,240);Require(s.objects[1].position[1]>.4f&&s.objects[1].position[1]<.65f,"Re-enabled layers must collide again.");}
+ // Inspector layer / trigger (project format 12): a trigger floor lets the cube fall through, and the fields survive save / load.
+ {auto s=make();s.objects[0].trigger=true;s.objects[0].physicsLayer=5;PhysicsWorld world;world.SetBackend(backend);run(world,s,180);Require(s.objects[1].position[1]<-2,"An Inspector trigger must not collide.");
+  auto folder=std::filesystem::temp_directory_path()/(L"EngineLayers-"+std::to_wstring(GetCurrentProcessId()));std::filesystem::create_directories(folder);ProjectDocument document;document.session=make();document.session.playing=false;document.session.objects[0].trigger=true;document.session.objects[0].physicsLayer=5;document.Save(folder/"Layers.e999project");
+  ProjectDocument loaded;loaded.Load(folder/"Layers.e999project");std::error_code ignored;std::filesystem::remove_all(folder,ignored);Require(loaded.session.objects[0].trigger&&loaded.session.objects[0].physicsLayer==5&&!loaded.session.objects[1].trigger,"Layer / trigger must survive save and load.");}
  std::cout<<"  layers ok\n"<<std::flush;
  // Position / rotation locks, damping, time scale and overlap.
  {auto s=make();BodyOptions locked;locked.lockPosition={true,false,true};locked.lockRotation={true,true,true};s.bodyOptions[2]=locked;PhysicsWorld world;world.SetBackend(backend);s.physicsCommands.push_back({PhysicsCommand::Kind::Velocity,2,{3,0,3}});run(world,s,120);

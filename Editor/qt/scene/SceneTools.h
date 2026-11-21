@@ -7,7 +7,7 @@
 #include <utility>
 #include <functional>
 #include <optional>
-class QWidget;class QTreeWidget;class QLineEdit;class QDoubleSpinBox;class QComboBox;class QCheckBox;class QLabel;class QPushButton;
+class QWidget;class QTreeWidget;class QLineEdit;class QDoubleSpinBox;class QComboBox;class QCheckBox;class QSpinBox;class QLabel;class QPushButton;
 namespace e999 {
 class SceneTools:public QObject {
 public:
@@ -26,7 +26,7 @@ private:
  void Guard(const std::function<void()>&);void Selected();void Commit();void AssetSelected();void Assign(int);void Rename();void Delete();void CreateTerrain();void CreateGraph();void OpenGraph(const QString&);
  ProjectDocument& m_Project;QWidget* m_HierarchyHost;QWidget* m_InspectorHost;QWidget* m_AssetsHost;
  QTreeWidget* m_Objects=nullptr;QTreeWidget* m_Assets=nullptr;QLineEdit* m_Filter=nullptr;QLineEdit* m_Name=nullptr;QLabel* m_Id=nullptr;QLabel* m_AssetInfo=nullptr;QLabel* m_Thumbnail=nullptr;QLabel* m_Mode=nullptr;
- QDoubleSpinBox* m_Position[3]{};QDoubleSpinBox* m_Rotation[3]{};QDoubleSpinBox* m_Scale[3]{};QDoubleSpinBox* m_Color[3]{};QDoubleSpinBox* m_Roughness=nullptr;QDoubleSpinBox* m_Metallic=nullptr;QDoubleSpinBox* m_Mass=nullptr;QDoubleSpinBox* m_Friction=nullptr;QDoubleSpinBox* m_Restitution=nullptr;
+ QDoubleSpinBox* m_Position[3]{};QDoubleSpinBox* m_Rotation[3]{};QDoubleSpinBox* m_Scale[3]{};QDoubleSpinBox* m_Color[3]{};QDoubleSpinBox* m_Roughness=nullptr;QDoubleSpinBox* m_Metallic=nullptr;QDoubleSpinBox* m_Mass=nullptr;QDoubleSpinBox* m_Friction=nullptr;QDoubleSpinBox* m_Restitution=nullptr;QSpinBox* m_Layer=nullptr;QCheckBox* m_Trigger=nullptr;
  QCheckBox* m_DefaultLights=nullptr;QCheckBox* m_Enabled=nullptr;QCheckBox* m_Shadow=nullptr;QCheckBox* m_Primary=nullptr;QDoubleSpinBox* m_Intensity=nullptr;QDoubleSpinBox* m_Range=nullptr;QDoubleSpinBox* m_Inner=nullptr;QDoubleSpinBox* m_Outer=nullptr;QDoubleSpinBox* m_Fov=nullptr;
  QComboBox* m_Parent=nullptr;QComboBox* m_Body=nullptr;QComboBox* m_Script=nullptr;QComboBox* m_Model=nullptr;QComboBox* m_Maps[5]{};QDoubleSpinBox* m_HeightScale=nullptr;QComboBox* m_Graph=nullptr;QPushButton* m_EditGraph=nullptr;QCheckBox* m_Override=nullptr;
  QDoubleSpinBox* m_Emissive[3]{};QDoubleSpinBox* m_NormalStrength=nullptr;QDoubleSpinBox* m_AlphaCutoff=nullptr;QDoubleSpinBox* m_UvScale[2]{};QComboBox* m_AlphaMode=nullptr;QCheckBox* m_DoubleSided=nullptr;QCheckBox* m_MeshShadow=nullptr;
