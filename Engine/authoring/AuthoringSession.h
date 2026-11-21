@@ -34,7 +34,9 @@ struct PhysicsOverlapResult {std::uint64_t token=0;std::vector<std::uint64_t> id
 // pulls away and snaps back). Bodies with capsule / sphere colliders and the ground push the cloth out.
 struct ClothRequest {
  unsigned part=0;float pin=.05f,pinStrength=1,strength=0,maxStretch=1.2f,stretchCompliance=1e-6f,bendCompliance=1e-3f,damping=.02f,thickness=.01f,friction=.3f;bool ground=true;
- bool operator==(const ClothRequest& o)const{return part==o.part&&pin==o.pin&&pinStrength==o.pinStrength&&strength==o.strength&&maxStretch==o.maxStretch&&stretchCompliance==o.stretchCompliance&&bendCompliance==o.bendCompliance&&damping==o.damping&&thickness==o.thickness&&friction==o.friction&&ground==o.ground;}
+ // Skinned models: capsules around named bones (bone to its first child, radius in metres) that push the cloth out.
+ std::vector<std::pair<std::string,float>> bones;
+ bool operator==(const ClothRequest& o)const{return part==o.part&&pin==o.pin&&pinStrength==o.pinStrength&&strength==o.strength&&maxStretch==o.maxStretch&&stretchCompliance==o.stretchCompliance&&bendCompliance==o.bendCompliance&&damping==o.damping&&thickness==o.thickness&&friction==o.friction&&ground==o.ground&&bones==o.bones;}
  bool operator!=(const ClothRequest& o)const{return !(*this==o);}
 };
 // Joints (P2) between two bodies (second = 0: the world). anchor and axis are in world space at creation.
@@ -58,7 +60,9 @@ struct VehicleRequest {
 };
 struct VehicleInput {float throttle=0,steer=0,brake=0;};
 // Grab (kind 0: the particle nearest point within radius), drag (1: move the grab to point), release (2).
-struct ClothGrab {unsigned kind=0;std::uint64_t id=0;std::array<float,3> point{};float radius=.2f;};
+// kind 0 grab the particle nearest point, 1 drag to point, 2 release, 3 grab the particle nearest the ray point + t direction,
+// 4 drag along that ray at the grabbed depth (mouse grabs: the engine fills the cursor ray).
+struct ClothGrab {unsigned kind=0;std::uint64_t id=0;std::array<float,3> point{};float radius=.2f;std::array<float,3> direction{0,0,1};};
 // Navigation (B-3): scripts bake a navmesh from the static colliders and ask for paths.
 struct NavBuild {std::uint64_t token=0;float radius=.4f,height=1.8f,climb=.4f,slope=45,cell=.2f;};
 struct NavBuildResult {std::uint64_t token=0;bool ok=false;unsigned polygons=0,triangles=0;std::string error;};

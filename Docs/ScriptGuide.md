@@ -278,7 +278,8 @@ end
 | 폭발, 물에 뜨기, 바람 | `physics.explode(center, radius:, impulse:)`, `physics.water(height:)`, `physics.wind = [x, y, z]` |
 | 자동차 | `physics.vehicle(id, wheels: [...])`, 매 프레임 `physics.drive(id, throttle:, steer:, brake:)` |
 | 세게 맞으면 부서지는 물체 | `physics.breakable(id, prefab: '조각.e999prefab', impulse: 15)`, `on_break` |
-| 커튼, 깃발 같은 천 | `cloth.attach(id, pin: 0.02)`, `cloth.grab` / `drag` / `release` (RT에서 보임) |
+| 커튼, 깃발 같은 천 | `cloth.attach(id, pin: 0.02)`, `cloth.grab` / `drag` / `release` |
+| 캐릭터 옷(스타킹)을 마우스로 잡아 늘리기 | `cloth.attach(id, part:, strength: 0.4, bones: {...})`, `cloth.grab_mouse` / `drag_mouse` / `release` |
 | 적의 길찾기 | `nav.build`, `nav.path`, `nav.walk` |
 
 `:dynamic` 물체의 위치는 물리가 정합니다. 옮기려면 `entity.position`을 바꾸지 말고 `physics.teleport`나 `physics.move`를 쓰세요.

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <set>
 #include <stdexcept>
 namespace e999 {
 void AuthoredScene::AdvanceAnimations(AuthoringSession& session,double dt,PhysicsWorld* physics){
@@ -31,6 +32,9 @@ void AuthoredScene::AdvanceAnimations(AuthoringSession& session,double dt,Physic
   if(!request->ragdoll){pose->pelvisOffset+=std::clamp((feet?pelvis:0)-pose->pelvisOffset,-float(dt)*.8f,float(dt)*.8f);if(!constraints.empty()&&std::abs(pose->pelvisOffset)>.00001f){XMFLOAT3 offset;XMStoreFloat3(&offset,XMVector3TransformNormal(XMVectorSet(0,pose->pelvisOffset,0,0),inverse));pose->currentLocal[0][0]+=offset.x;pose->currentLocal[0][1]+=offset.y;pose->currentLocal[0][2]+=offset.z;pose->Rebuild();}for(auto& ik:constraints)pose->SolveIK(ik);}
   if(physics){XMFLOAT4X4 matrix;XMStoreFloat4x4(&matrix,world);physics->Character(m_Bindings[i].id,*pose,*request,matrix);}request->seek=-1;
  }
+ // Skinned cloth targets: every model node with a cloth request hands its animated pose to physics (cloth parts drop
+ // their own skeleton, another part of the same model keeps the shared pose).
+ if(physics&&!session.clothRequests.empty()){std::set<std::uint64_t> sent;for(size_t i=0;i<m_Bindings.size();++i){const auto id=m_Bindings[i].id;auto& object=m_Scene.ObjectAt(i);if(!object.skeleton||sent.count(id)||!session.clothRequests.count(id))continue;sent.insert(id);physics->ClothPose(id,*object.skeleton);}}
 }
 // Authored material values: primitives always, models only with "Override imported material";
 // otherwise the imported part material is restored (an override can be switched off again).

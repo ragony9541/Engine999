@@ -590,7 +590,7 @@ end
 
 ### 천 (cloth)
 
-모델 노드의 파트 하나를 XPBD 천으로 시뮬레이션한다. 커튼, 깃발, 테이블보처럼 정적이거나 스크립트로 움직이는 모델에 쓴다.
+모델 노드의 파트 하나를 XPBD 천으로 시뮬레이션한다. 커튼, 깃발, 테이블보처럼 정적이거나 스크립트로 움직이는 모델, 그리고 스킨 캐릭터의 옷 파트에 쓴다.
 
 ```ruby
 def start
@@ -619,7 +619,23 @@ end
 
 - 충돌: 캡슐 콜라이더(`character`), 구 모델(Sphere), 바닥, 그리고 상자·볼록 껍질·정적 삼각형 메시(PhysX 침투 질의)와 충돌한다. 트리거와 천을 붙인 물체 자신은 제외한다. 천끼리·자기 자신과의 충돌은 없다.
 - 렌더링: RT는 시뮬레이션한 파트를 그리고 BLAS를 매 프레임 갱신한다. Raster도 시뮬레이션한 정점(위치와 노멀)을 그리고 그림자도 따라간다. Raster의 모션 벡터는 물체 움직임만 반영한다(천 자체의 흔들림은 TAA 재투영에 들어가지 않는다).
-- 스킨 캐릭터(뼈가 있는 모델)에는 아직 붙일 수 없다(다음 단계: 스킨 메시에 붙이기, 뼈 캡슐 충돌).
+- 스킨 캐릭터(뼈가 있는 모델)에도 붙는다. 이때 고정·`strength`의 목표는 애니메이션된(스키닝된) 정점 위치라서 천이 몸을 따라 움직이고, 당겼다 놓으면 몸 쪽으로 돌아간다. 옷을 천으로 쓰려면 Blender에서 그 옷(스타킹 등)을 별도 메시로 분리해 내보내야 한다(파트 하나가 통째로 천이 된다). 천 파트는 스키닝 대신 시뮬레이션 결과로 그려진다.
+- `bones: { 'LeftUpperLeg' => 0.06, 'LeftLowerLeg' => 0.05 }`: 뼈에서 첫 자식 뼈까지 반지름(m) 캡슐을 만들어 천을 밀어낸다(다리에 감긴 천이 다리를 뚫지 않게). 반지름은 피부보다 살짝 작게 둔다.
+- 마우스로 잡기: `cloth.grab_mouse(id, radius: 0.05)`가 게임 커서 아래 광선에서 가장 가까운 입자를 잡고, `cloth.drag_mouse(id)`가 같은 깊이에서 커서를 따라 끈다. `cloth.release(id)`로 놓는다. 임의 광선은 `cloth.grab_ray(id, origin, direction, radius:)` / `cloth.drag_ray(id, origin, direction)`.
+
+```ruby
+# 스타킹: 다리에 붙어 있다가 마우스로 잡아 늘리면 원뿔처럼 늘어나고, 놓으면 다리로 돌아간다.
+def start
+  @girl = find('Girl')
+  cloth.attach(@girl.id, part: 3, pin: 0, strength: 0.4, max_stretch: 3, bones: { 'LeftUpperLeg' => 0.055, 'LeftLowerLeg' => 0.045 })
+end
+
+def update(dt)
+  cloth.grab_mouse(@girl.id) if input.pressed?(:mouse_left)
+  cloth.drag_mouse(@girl.id) if input.down?(:mouse_left)
+  cloth.release(@girl.id) unless input.down?(:mouse_left)
+end
+```
 - 천은 최대 64개, 파트당 정점 200,000개까지다. CPU에서 풀기 때문에 정점 수천 개 단위를 권장한다.
 
 `on_collision(other_id)` (객체 스크립트)와 `on_collision(a,b)` (Engine.rb)는 접촉 시작 콜백이다. 접촉 정보·접촉 끝·트리거는 위 "충돌·트리거 콜백과 overlap"을 본다. 캐릭터 D6 joint·GPU ragdoll은 SkeletalAnimation.md를 참조한다.

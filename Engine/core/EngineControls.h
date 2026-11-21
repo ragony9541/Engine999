@@ -59,6 +59,8 @@ struct EngineControls {
  float bakedExposure=1.5f;
  // Editor preview: full raster effects (true) or the old fast basic-lighting preview.
  bool fullPreview=true;std::array<float,2> cursorCanvas{-1,-1};
+ // World ray under the game cursor (origin, unit direction) from the game camera; valid only while the cursor is inside.
+ std::array<float,6> cursorRay{};bool cursorRayValid=false;
  // XInput pads polled by the application; rumble (low, high 0..1) is set by scripts.
  std::array<GamepadState,GamepadInput::MaxPads> gamepads{};std::array<std::array<float,2>,GamepadInput::MaxPads> rumble{};
  std::uint64_t viewCamera=0;bool cameraScriptOwned=false;float gameFov=0;
