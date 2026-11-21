@@ -16,6 +16,8 @@ public:
  void ClothPose(std::uint64_t id,const SkeletonPose& pose);
  struct ClothBones {std::vector<DirectX::XMFLOAT4X4> skin;std::vector<DirectX::XMFLOAT3> joints;};
  unsigned ActorCount()const;unsigned StepCount()const;
+ // Contact pairs of the last step, joints, cloth particles (and those solved on the GPU).
+ struct Stats {unsigned contacts=0,joints=0,clothParticles=0,clothGpuParticles=0;};Stats Statistics()const;
  bool UsesGpu()const;void SetAdapterLuid(std::uint64_t luid);
  void SetBackend(Backend);
 private:struct Impl;std::unique_ptr<Impl> m_Impl;std::map<std::uint64_t,ClothBones> m_ClothPoses;std::uint64_t m_AdapterLuid=0;bool m_HasAdapter=false;Backend m_Backend=Backend::Automatic;

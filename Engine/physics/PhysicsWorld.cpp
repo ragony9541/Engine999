@@ -225,13 +225,14 @@ struct PhysicsWorld::Impl : PxSimulationEventCallback {
   }
  }
  ~Impl(){for(auto& pair:joints)pair.second.joint->release();for(auto& pair:particles)pair.second.Release();for(auto& pair:rigs)pair.second.Clear();for(auto& pair:actors)pair.second.actor->release();if(scene)scene->release();if(dispatcher)dispatcher->release();/* the shared CUDA context stays */}
+ unsigned touchingPairs=0; // shape pairs in contact now (touch found - lost), the stats contact count
  void onWake(PxActor**,PxU32)override{}void onSleep(PxActor**,PxU32)override{}void onAdvance(const PxRigidBody*const*,const PxTransform*,const PxU32)override{}
  // A character's ragdoll bones share its id, so enter / exit are counted per (trigger, other id) pair.
  void onTrigger(PxTriggerPair* pairs,PxU32 count)override{for(PxU32 i=0;i<count;++i){const auto& pair=pairs[i];if(pair.flags&(PxTriggerPairFlag::eREMOVED_SHAPE_TRIGGER|PxTriggerPairFlag::eREMOVED_SHAPE_OTHER))continue;const auto trigger=BodyId(pair.triggerActor),other=BodyId(pair.otherActor);if(trigger==other)continue;auto& touches=triggerTouches[{trigger,other}];
   if(pair.status==PxPairFlag::eNOTIFY_TOUCH_FOUND){if(touches++==0&&events.size()<1024)events.push_back({PhysicsEvent::Kind::TriggerEnter,trigger,other});}
   else if(pair.status==PxPairFlag::eNOTIFY_TOUCH_LOST&&touches>0){if(--touches==0){triggerTouches.erase({trigger,other});if(events.size()<1024)events.push_back({PhysicsEvent::Kind::TriggerExit,trigger,other});}}}}
  void onContact(const PxContactPairHeader& header,const PxContactPair* pairs,PxU32 count)override{if(header.flags&(PxContactPairHeaderFlag::eREMOVED_ACTOR_0|PxContactPairHeaderFlag::eREMOVED_ACTOR_1))return;const auto first=BodyId(header.actors[0]),second=BodyId(header.actors[1]);bool began=false,ended=false;
-  for(PxU32 i=0;i<count;++i){const auto& pair=pairs[i];
+  for(PxU32 i=0;i<count;++i){const auto& pair=pairs[i];if(pair.events&PxPairFlag::eNOTIFY_TOUCH_FOUND)++touchingPairs;if((pair.events&PxPairFlag::eNOTIFY_TOUCH_LOST)&&touchingPairs>0)--touchingPairs;
    if((pair.events&PxPairFlag::eNOTIFY_TOUCH_FOUND)&&!began){began=true;PhysicsCollision contact{first,second};PxContactPairPoint points[16];const PxU32 found=pair.contactCount?pair.extractContacts(points,16):0;PxVec3 impulse(0);for(PxU32 k=0;k<found;++k)impulse+=points[k].impulse;
     if(found){contact.point={points[0].position.x,points[0].position.y,points[0].position.z};contact.normal={points[0].normal.x,points[0].normal.y,points[0].normal.z};}contact.impulse=impulse.magnitude();if(contacts.size()<1024)contacts.push_back(contact);}
    if((pair.events&PxPairFlag::eNOTIFY_TOUCH_LOST)&&!ended){ended=true;if(events.size()<1024)events.push_back({PhysicsEvent::Kind::ContactEnd,first,second});}}}
@@ -440,6 +441,7 @@ void PhysicsWorld::Reset(){m_Impl.reset();}
 bool PhysicsWorld::UsesGpu()const{return m_Impl&&m_Impl->Gpu();}
 void PhysicsWorld::SetAdapterLuid(std::uint64_t luid){if(m_Impl)throw std::runtime_error("Set the physics GPU before creating bodies.");m_AdapterLuid=luid;m_HasAdapter=true;}
 unsigned PhysicsWorld::ActorCount()const{return m_Impl?unsigned(m_Impl->actors.size()+[&]{size_t count=0;for(auto& pair:m_Impl->rigs)count+=pair.second.bodies.size();return count;}()):0;}unsigned PhysicsWorld::StepCount()const{return m_Impl?m_Impl->steps:0;}
+PhysicsWorld::Stats PhysicsWorld::Statistics()const{Stats s;if(!m_Impl)return s;s.contacts=m_Impl->touchingPairs;for(auto& [id,j]:m_Impl->joints)s.joints+=j.joint?1:0;for(auto& pair:m_Impl->rigs)s.joints+=unsigned(pair.second.joints.size());for(auto& [id,c]:m_Impl->cloths){s.clothParticles+=unsigned(c.solver.Particles());if(c.solver.OnGpu())s.clothGpuParticles+=unsigned(c.solver.Particles());}return s;}
 std::array<float,3> PhysicsWorld::ResolveCamera(const std::array<float,3>& target,const std::array<float,3>& eye,float radius,std::uint64_t ignore)const {
  if(!m_Impl)return eye;auto direction=Vector(eye)-Vector(target);float distance=direction.magnitude();if(distance<.001f)return eye;direction/=distance;auto found=m_Impl->actors.find(ignore);GroundFilter filter(found==m_Impl->actors.end()?nullptr:found->second.actor,ignore);PxQueryFilterData query(PxQueryFlag::eSTATIC|PxQueryFlag::eDYNAMIC|PxQueryFlag::ePREFILTER);PxSweepBuffer hit;PxTransform start(Vector(target));if(m_Impl->scene->sweep(PxSphereGeometry(radius),start,direction,distance,hit,PxHitFlag::eDEFAULT,query,&filter)&&hit.hasBlock){auto position=start.p+direction*std::min(distance,std::max(.02f,hit.block.distance-.03f));return {position.x,position.y,position.z};}return eye;
 }

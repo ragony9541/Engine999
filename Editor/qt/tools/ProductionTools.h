@@ -15,7 +15,7 @@ public:
 private:
  struct SampleRow {double frame=0,gpu=0,presented=0;std::array<double,12> passes{};};
  std::deque<SampleRow> m_Samples;std::array<double,12> m_Baseline{};bool m_HasBaseline=false,m_Mode=false;
- unsigned m_Width=0,m_Height=0;RendererMode m_Renderer=RendererMode::Raster;QString m_Memory;
+ unsigned m_Width=0,m_Height=0;RendererMode m_Renderer=RendererMode::Raster;QString m_Memory,m_Physics;
  QTreeWidget* m_Tree=nullptr;QLabel* m_Summary=nullptr;QCheckBox* m_Record=nullptr;QWidget* m_Graph=nullptr;bool m_OwnProfiling=false;
  std::uint64_t m_Frame=0,m_LastPresented=0,m_RefreshTime=0;unsigned m_Warmup=0;
  void Refresh();

@@ -744,7 +744,7 @@ Ruby의 `ui.panel / label / button / progress`로 HUD와 메뉴를 만듭니다.
 
 ## 21. 성능 분석
 
-**View → Performance analysis**에서 Record를 켭니다. **Preview와 Run 모두 기록**하며 최종 게임 동작은 Run으로 측정하세요. 첫 30프레임과 Run의 Pause 프레임을 제외하고 최근 최대 1800프레임을 보관합니다.
+**View → Performance analysis**에서 Record를 켭니다. **Preview와 Run 모두 기록**하며 최종 게임 동작은 Run으로 측정하세요. 첫 30프레임과 Run의 Pause 프레임을 제외하고 최근 최대 1800프레임을 보관합니다. 요약 끝 줄에는 물리 통계가 나옵니다: 물리 한 step 시간(ms), body 수(GPU/CPU), 지금 맞닿아 있는 shape 쌍 수, joint 수, cloth 입자 수(그중 GPU에서 계산하는 수).
 
 | 표시/버튼 | 의미 |
 |---|---|
