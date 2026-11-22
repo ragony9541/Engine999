@@ -22,7 +22,7 @@ struct Source {const char* id;const char* scene;bool assets;};
 // scene means the document is generated (Empty / Starter / Gallery).
 const Source Sources[]={{"empty","",false},{"starter","",false},{"gallery","",false},{"movement","Assets/GameplayDemo/GameplayDemo.e999project",false},
  {"character","Assets/SkeletalDemo/Skeletal.e999project",true},{"gameplay","Assets/GameplayAdvancedDemo/Gameplay.e999project",true},
- {"systems","Assets/GameSystemsDemo/GameSystems.e999project",true},{"physics","Assets/PhysicsShowcase/PhysicsShowcase.e999project",true},{"anime","Assets/CharacterPhysicsDemo/CharacterPhysics.e999project",true},{"rt","Assets/RtDlssDemo/Gallery.e999project",false}};
+ {"systems","Assets/GameSystemsDemo/GameSystems.e999project",true},{"physics","Assets/PhysicsShowcase/PhysicsShowcase.e999project",true},{"rt","Assets/RtDlssDemo/Gallery.e999project",false}};
 std::filesystem::path Path(const QString& text){return std::filesystem::path(text.toStdWString());}
 QString Text(const std::filesystem::path& path){return QString::fromStdWString(path.wstring());}
 bool ValidName(const QString& name){return !name.trimmed().isEmpty()&&name==name.trimmed()&&!name.contains(QRegularExpression(R"([<>:"/\\|?*\x00-\x1f])"))&&!name.endsWith('.')&&name.size()<=64;}
@@ -34,11 +34,10 @@ const std::vector<ProjectTemplate>& ProjectTemplates(){
   {"starter","Starter","Ground, a cube rotated by Scripts/Spin.rb and a metal sphere."},
   {"gallery","Graphics gallery","The built-in graphics showcase scene."},
   {"movement","Movement","WASD movement, jump and a following camera."},
-  {"character","Third-person character","Skeletal character with idle / walk / run / jump animation."},
+  {"character","Third-person character","VRoid character with idle / walk / run / jump, toon look, spring-bone hair, stocking cloth, hit reactions and ragdoll."},
   {"gameplay","Advanced gameplay","Orbit camera, combat, dialogue, quest and checkpoint."},
   {"systems","Game systems","GPU capsule, stairs, camera collision, audio, UI and door animation."},
   {"physics","Physics showcase","Rope, soft ball, runtime fracture, flag in the wind, car / tank / motorcycle."},
-  {"anime","Anime character physics","VRoid character: toon look, pullable stocking cloth, spring-bone hair / bust / sleeves, hit reactions, soft ball."},
   {"rt","Ray tracing / DLSS","Standalone RT and DLSS 4.5 test scene."}};
  return templates;}
 QString DefaultProjectLocation(){QSettings settings;const auto last=settings.value("projects/location").toString();if(!last.isEmpty()&&QDir(last).exists())return QDir::toNativeSeparators(last);

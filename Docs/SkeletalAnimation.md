@@ -1,6 +1,8 @@
 # 뼈 애니메이션·GPU 스키닝
 
-Editor의 **File → New skeletal character test project...**에서 빈 폴더를 고른다. Run: WASD 이동, Shift 달리기, Space 점프. Idle/Walk/Run/Jump 클립이 이동·접지 상태에 따라 전환된다. 1~4 키는 해당 클립을 고정해서 확인하고 0 키는 자동 전환으로 돌아온다. R은 GPU 래그돌 ON/OFF다. 눈 깜빡임·간단한 입 모양·머리카락/옷 뼈 체인·발 접지를 함께 확인한다. 마네킹은 직접 생성한 기능 검증용 모델이며 최종 게임 캐릭터가 아니다. 원본 `Assets/SkeletalDemo/Mannequin.glb`와 생성기 `Tools/GenerateSkeletonFixture.py`도 제공한다.
+Editor의 **File → New skeletal character test project...**에서 빈 폴더를 고른다. Run: WASD 이동, Shift 달리기, Space 점프. Idle/Walk/Run/Jump 클립이 이동·접지 상태에 따라 전환된다. 1~4 키는 해당 클립을 고정해서 확인하고 0 키는 자동 전환으로 돌아온다. R은 GPU 래그돌 ON/OFF다. 눈 깜빡임·간단한 입 모양·머리카락/옷 뼈 체인·발 접지를 함께 확인한다. 캐릭터는 VRoid 모델(`Tools/VrmToGlb.py --stocking`)이고, 클립은 마네킹(`Assets/SkeletalDemo/Mannequin.glb`, 생성기 `Tools/GenerateSkeletonFixture.py`)의 것을 `Tools/RetargetGlb.py`로 옮겼다. toon 재질, 머리카락·가슴·소매 spring bone, 스타킹 천(마우스 왼쪽을 누른 채 끌기), H/J/K hit reaction, 옆의 말랑한 공(soft body)도 들어 있다(`Scripts/Player.rb`).
+
+**애니메이션 옮기기(retarget)**: `python Tools/RetargetGlb.py 원본.glb 대상.glb 결과.glb --map mannequin-vrm --match-facing --root-offset 0 -0.78 0 --pose J_Bip_L_UpperArm z -72 --pose J_Bip_R_UpperArm z 72` 뒤 결과를 E999Converter로 변환한다. 두 rig가 비슷한 기본 자세(T-pose끼리)여야 하고, 뼈마다 기본 자세에서 바뀐 회전(world 기준)을 대상 뼈에 그대로 적용한다. `--map`은 내장 `mannequin-vrm`이나 `{"원본 뼈": "대상 뼈", "left_arm": [원본, 대상], "right_arm": [원본, 대상]}` JSON 파일이다. `--match-facing`은 대상을 원본이 보는 방향으로 돌리고, `--root-offset`은 모델 원점을 옮긴다(capsule 중심을 엉덩이에 맞출 때). `--pose 뼈 축 각도`는 모든 클립에서 그 뼈(와 아래 뼈)를 world 축으로 더 돌린다(원본 클립이 팔을 든 T-pose일 때 팔 내리기). 엉덩이 이동(translation)은 옮기지 않는다(제자리 클립).
 
 ## 모델 준비 / 가져오기
 
@@ -139,7 +141,6 @@ skeletal.hit(entity.id, 'Head', [0, 0, 4], seconds: 0.6)           # 맞은 부�
 - `follow` 0..1: 각 뼈 몸체를 애니메이션 위치로 끌어당긴다. 크면 밀려도 서 있고, 작으면 쓰러진다.
 - `bones:` 그 뼈와 자식 뼈만 물리로 움직이고 나머지는 계속 애니메이션한다. 캐릭터 capsule도 그대로라 걸으면서 맞은 팔만 흔들린다.
 - `skeletal.hit(id, bone, impulse, limb: nil, seconds: 0.6, drive: 0.5)`: 그 부위(또는 `limb`)를 부분 ragdoll로 만들고 충격을 준 뒤 `seconds`가 지나면 끈다. 여러 부위를 연달아 때리면(머리 다음 팔) 맞은 부위가 모두 물리로 남고 각자 시간이 끝나면 하나씩 애니메이션으로 돌아간다. 부분 ragdoll 중에도 나머지 몸의 IK(`skeletal.ik`)는 그대로 적용되고, 맞은 부위의 motor도 IK 자세를 목표로 당긴다.
-- 예제: New project…의 **Anime character physics** 템플릿(VRoid 캐릭터). toon 재질, 마우스로 당기는 스타킹 천, 머리카락·가슴·소매 spring bone, 1/2/3 키 hit reaction, 애니메이션 없는 T-pose 모델의 팔을 IK로 내리는 방법이 `Scripts/Engine.rb`에 있다.
 ragdoll은 weighted bones 주변의 box proxy와 제한된 joint를 자동 생성한다. 기본 캐릭터 body의 simulation을 끄고 뼈를 물리 결과로 변형한다. OFF에서는 body를 다시 켜고 물리 자세를 애니메이션으로 섞어 복귀한다. 120Hz 고정 물리/프레임 보간을 사용한다. 이제 안전한 바닥/겹침 검사 후 캡슐 재배치, 자동 복귀 요청과 bone별 joint limit / impulse를 제공한다. 실제 GetUp 애니메이션 클립은 모델 제작 시 준비한다. 음원 RMS 입 움직임·시간 지정 viseme와 자세한 사용법은 Docs/Gameplay.md를 참고한다. chain/ragdoll 전환·Stop·객체 삭제 시 native physics body/joint를 해제한다.
 
 ## 피부 / 눈 / 머리카락 재질
