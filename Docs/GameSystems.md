@@ -402,7 +402,7 @@ end
 
 ## GPU 물리·충돌
 
-예제: `Assets/PhysicsShowcase/PhysicsShowcase.e999project`를 열고 Run하면 기둥에 매달린 밧줄, 말랑한 공, 떨어진 쇠공에 실행 중 조각나는 상자, 바람에 날리는 깃발, 엔진·변속기 자동차·탱크·오토바이가 한 장면에서 움직인다(스크립트는 `Scripts/Engine.rb`).
+예제: New project…에서 **Physics showcase** 템플릿을 고르거나(설치 폴더의 `Assets/PhysicsShowcase/PhysicsShowcase.e999project`는 읽기 전용이라 템플릿으로 복사해 쓰는 것을 권장) Run하면 기둥에 매달린 밧줄, 말랑한 공, 떨어진 쇠공에 실행 중 조각나는 상자, 바람에 날리는 깃발, 엔진·변속기 자동차·탱크·오토바이가 한 장면에서 움직인다(스크립트는 `Scripts/Engine.rb`).
 
 ```ruby
 def start
