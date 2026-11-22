@@ -18,4 +18,10 @@ need(skeletal.commands.last[0]=='MORPH'&&skeletal.commands.last[3]>0.9,'Blink en
 flag=false;machine=StudioMotionMachine.new(skeletal,1,states:{idle:{clip:'Idle'},walk:{clip:'Walk'}},initial: :idle)
 machine.transition(:idle,:walk) { flag };machine.update;need(machine.state==:idle,'Unmet transition fired');flag=true;machine.update;need(machine.state==:walk,'State transition did not fire')
 begin;skeletal.secondary(1,'bad',bones:['A']);raise 'Invalid chain accepted';rescue RuntimeError=>e;raise if e.message=='Invalid chain accepted';end
-puts 'Character Ruby morph / materials / IK / GPU physics protocol / blend tree / loop events / blink / state transitions passed.'
+# Two hits in a row keep both limbs physical; each limb returns on its own time, then the ragdoll ends.
+limbs=->{ c=skeletal.commands.reverse.find { |x| x[0]=='RAGDOLL' }; c }
+skeletal.hit(1,'Head',[0,0,5],seconds:0.5);skeletal.hit(1,'Hand_L',[0,5,0],limb:'UpperArm_L',seconds:1)
+need(limbs.().include?('Head')&&limbs.().include?('UpperArm_L'),'Second hit dropped the first limb')
+skeletal.hit_tick(0.6);need(!limbs.().include?('Head')&&limbs.().include?('UpperArm_L'),'Expired limb stayed physical')
+skeletal.hit_tick(0.5);need(limbs.()[2]==0,'Ragdoll did not end after the last hit')
+puts 'Character Ruby morph / materials / IK / GPU physics protocol / blend tree / loop events / blink / state transitions / combined hits passed.'

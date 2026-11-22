@@ -40,7 +40,7 @@
 
 배포 ZIP을 받았다면 전체 압축을 풀고 `EngineStudio/Editor.exe`를 실행합니다. 실행 파일만 따로 빼서 실행하지 마세요. 옆에 있는 엔진 리소스·Qt·Ruby·셰이더·런타임 파일도 필요합니다. 개발과 공유에는 Release 에디터를 사용합니다.
 
-시작하면 Engine999 로고 화면이 잠깐 표시된 뒤 프로젝트 선택 창이 열립니다. 여기서 새 프로젝트를 만들거나 기존 `.e999project`를 엽니다. **New project…**는 프로젝트 이름·위치(기본 `문서\Engine999 Projects`)·템플릿(Empty scene, Starter, Graphics gallery, Movement, Third-person character, Advanced gameplay, Game systems, Physics showcase, Ray tracing / DLSS)을 고르면 `위치\이름\이름.e999project` 폴더를 자동으로 만듭니다. 임시 테스트로 시작했다면 실제 작업 전에 **Save all**로 저장하세요(같은 이름·위치 창이 열림). 창 제목에 `Temporary`가 있으면 아직 임시 프로젝트입니다.
+시작하면 Engine999 로고 화면이 잠깐 표시된 뒤 프로젝트 선택 창이 열립니다. 여기서 새 프로젝트를 만들거나 기존 `.e999project`를 엽니다. **New project…**는 프로젝트 이름·위치(기본 `문서\Engine999 Projects`)·템플릿(Empty scene, Starter, Graphics gallery, Movement, Third-person character, Advanced gameplay, Game systems, Physics showcase, Anime character physics, Ray tracing / DLSS)을 고르면 `위치\이름\이름.e999project` 폴더를 자동으로 만듭니다. 임시 테스트로 시작했다면 실제 작업 전에 **Save all**로 저장하세요(같은 이름·위치 창이 열림). 창 제목에 `Temporary`가 있으면 아직 임시 프로젝트입니다.
 
 로고 화면은 에디터 옆 `Assets/Editor/Splash.png`가 있으면 그 그림을 씁니다(`Editor.exe --save-splash 파일.png`로 기본 그림을 저장해 편집할 수 있음). 에디터는 콘솔 창 없이 실행되며 엔진·에디터 메시지는 `%LOCALAPPDATA%\Engine999\Studio\Logs\Engine999-<시각>.log`에 세션마다 기록합니다(최근 20개 유지). 프로젝트 선택 창의 **Open log folder** 또는 **File → Open log folder**로 엽니다.
 

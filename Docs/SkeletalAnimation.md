@@ -138,7 +138,8 @@ skeletal.hit(entity.id, 'Head', [0, 0, 4], seconds: 0.6)           # 맞은 부�
 - `drive` 0..1: 관절 motor가 지금 재생 중인 애니메이션 자세로 당긴다(0 = 힘 빠진 ragdoll).
 - `follow` 0..1: 각 뼈 몸체를 애니메이션 위치로 끌어당긴다. 크면 밀려도 서 있고, 작으면 쓰러진다.
 - `bones:` 그 뼈와 자식 뼈만 물리로 움직이고 나머지는 계속 애니메이션한다. 캐릭터 capsule도 그대로라 걸으면서 맞은 팔만 흔들린다.
-- `skeletal.hit(id, bone, impulse, limb: nil, seconds: 0.6, drive: 0.5)`: 그 부위(또는 `limb`)를 부분 ragdoll로 만들고 충격을 준 뒤 `seconds`가 지나면 끈다.
+- `skeletal.hit(id, bone, impulse, limb: nil, seconds: 0.6, drive: 0.5)`: 그 부위(또는 `limb`)를 부분 ragdoll로 만들고 충격을 준 뒤 `seconds`가 지나면 끈다. 여러 부위를 연달아 때리면(머리 다음 팔) 맞은 부위가 모두 물리로 남고 각자 시간이 끝나면 하나씩 애니메이션으로 돌아간다. 부분 ragdoll 중에도 나머지 몸의 IK(`skeletal.ik`)는 그대로 적용되고, 맞은 부위의 motor도 IK 자세를 목표로 당긴다.
+- 예제: New project…의 **Anime character physics** 템플릿(VRoid 캐릭터). toon 재질, 마우스로 당기는 스타킹 천, 머리카락·가슴·소매 spring bone, 1/2/3 키 hit reaction, 애니메이션 없는 T-pose 모델의 팔을 IK로 내리는 방법이 `Scripts/Engine.rb`에 있다.
 ragdoll은 weighted bones 주변의 box proxy와 제한된 joint를 자동 생성한다. 기본 캐릭터 body의 simulation을 끄고 뼈를 물리 결과로 변형한다. OFF에서는 body를 다시 켜고 물리 자세를 애니메이션으로 섞어 복귀한다. 120Hz 고정 물리/프레임 보간을 사용한다. 이제 안전한 바닥/겹침 검사 후 캡슐 재배치, 자동 복귀 요청과 bone별 joint limit / impulse를 제공한다. 실제 GetUp 애니메이션 클립은 모델 제작 시 준비한다. 음원 RMS 입 움직임·시간 지정 viseme와 자세한 사용법은 Docs/Gameplay.md를 참고한다. chain/ragdoll 전환·Stop·객체 삭제 시 native physics body/joint를 해제한다.
 
 ## 피부 / 눈 / 머리카락 재질
