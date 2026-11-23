@@ -92,6 +92,10 @@ private:
  ClothSettings m_Settings;
  std::vector<std::array<float,3>> m_X,m_Previous,m_V,m_Rest,m_Target;std::vector<float> m_Strength,m_InverseMass;
  std::vector<Link> m_Stretch,m_Bend;std::vector<ClothCapsule> m_Capsules;std::vector<std::uint32_t> m_Triangles;std::vector<std::array<float,3>> m_WindAcceleration;ContactQuery m_Contact;std::vector<std::vector<std::uint32_t>> m_Neighbours;std::vector<std::array<float,3>> m_TargetNormal;
+ // Self collision grid reused every substep: (cell key, particle) sorted by key then particle.
+ std::vector<std::pair<std::uint64_t,std::uint32_t>> m_SelfCells;
+ // Point colliders (other cloths' particles) binned once per SetPointColliders; reach < 0 = rebuild.
+ std::vector<std::pair<std::uint64_t,std::uint32_t>> m_PointCells;float m_PointCellsReach=-1;std::array<float,3> m_PointMin{},m_PointMax{};
  void SelfCollide();void PreserveVolume(float dt);void CollidePoints();void Tear();float m_RestVolume=0;
  std::vector<std::array<float,3>> m_Points;float m_PointRadius=0;std::vector<std::uint32_t> m_TornTriangles;std::vector<std::vector<std::uint32_t>> m_EdgeTriangles;std::vector<std::pair<std::uint32_t,std::uint32_t>> m_BendEdges;
  int m_Grab=-1;std::array<float,3> m_GrabPoint{};std::vector<ClothBox> m_Boxes;bool m_WantGpu=false;size_t m_GpuMinimum=8192;std::unique_ptr<ClothGpu> m_Gpu;

@@ -1135,7 +1135,7 @@ namespace e999
             change.Transition.StateAfter = after;
             list->ResourceBarrier(1, &change);
         };
-        const bool gpuTiming=m_GpuProfiling || (m_DynamicProbeEnabled && m_DynamicProbeFrameBudget>0);
+        const bool gpuTiming=m_GpuProfiling || m_AutoTiming || (m_DynamicProbeEnabled && m_DynamicProbeFrameBudget>0);
         if (gpuTiming && !m_TimestampHeap)
         {
             D3D12_QUERY_HEAP_DESC query{};

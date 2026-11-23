@@ -38,6 +38,8 @@ struct EngineControls {
  bool rtNeuralShading=false;
  bool wind=true, transmission=true, normalMaps=true, localShadows=true, pointLight=true, flashlight=true;
  bool gpuProfiling=false, aoDebug=false, motionDebug=false, cascadeDebug=false;
+ // graphics.auto_quality / graphics.target_fps (Run only, see AutoQuality.h): lower quality while the GPU misses the target.
+ bool autoQuality=false;float targetFps=60;
  unsigned aoSamples=16, ssrSteps=48;
  unsigned renderWidth=1920,renderHeight=1080; // 0 x 0 = follow the window / viewport (graphics.resolution = :window)
  bool preserveAspect=true;
@@ -89,6 +91,8 @@ struct EngineStatus {
  unsigned vramUsageMiB=0,vramBudgetMiB=0;std::size_t texturesReduced=0;
  float rasterBloomStrength=0;
  unsigned width=0,height=0,renderWidth=0,renderHeight=0;
+ // graphics.auto_quality: current level (0 = script settings .. 5) and the render scale it applies.
+ unsigned autoQualityLevel=0;float renderScale=1;
  double frameMilliseconds=0,gpuMilliseconds=0;std::array<double,12> gpuPassMilliseconds{};bool gpuTimingValid=false;
     bool rtSupported=false, paused=false;
  std::array<float,3> cameraPosition{};std::array<float,16> viewProjection{};std::array<float,3> cameraForward{},cameraUp{};float cameraFov=45;

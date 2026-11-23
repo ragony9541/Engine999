@@ -546,6 +546,23 @@ Engine.rb의 직접적인 그래픽 설정을 저장하면 미리보기가 다�
 | environment / sun | 환경과 태양 설정 |
 | vsync | 수직 동기화 |
 | renderer / resolution / width / height | 렌더 경로·해상도 |
+| auto_quality / target_fps | Run에서 GPU가 목표 FPS(20..240, 기본 60)를 못 맞추면 품질을 자동으로 낮춤 (아래 참고) |
+
+### 자동 품질 (auto_quality)
+
+`graphics.auto_quality = true`(새 프로젝트 기본값)이면 Run 중에 GPU 프레임 시간을 재서, `graphics.target_fps`보다 10% 넘게 느린 상태가 1.5초 이어질 때 품질을 한 단계 낮춥니다. 목표의 65% 이하로 빠른 상태가 6초 이어지면 한 단계 다시 올립니다. 스크립트에 적은 값보다 높아지지는 않으며, 올린 직후 10초 안에 다시 느려지면 그 단계에 머뭅니다. 단계가 바뀌면 상태 줄과 세션 로그에 `Auto quality level N`이 남습니다.
+
+| 단계 | RT | Raster |
+|---|---|---|
+| 1 | DLSS Balanced (DLSS가 없으면 렌더 해상도 85%) | SSR 48 단계, AO 16 샘플, 절반 해상도 안개, 동적 프로브 끔 |
+| 2 | DLSS Performance (70%) | 렌더 해상도 85% |
+| 3 | bounces 최대 2, ReSTIR PT·advanced volume 끔 | SSR·태양/로컬 산란 끔 |
+| 4 | DLSS Ultra Performance (50%) | 렌더 해상도 70% |
+| 5 | bounces 1, ReSTIR GI·moving GI spatial 끔 | 렌더 해상도 60%, AO·투과 끔 |
+
+- RTX 20 / 30 시리즈, 다른 회사 GPU, DLSS가 없는 GPU의 RT는 1단계에서 시작합니다.
+- CPU가 병목일 때(GPU 시간이 프레임 시간보다 한참 짧을 때)는 화질을 낮춰도 빨라지지 않으므로 낮추지 않습니다.
+- 에디터 미리보기에는 적용되지 않습니다. 기존 프로젝트는 이 줄이 없으면 꺼진 상태(false)로 동작합니다.
 
 이것들은 범용 Inspector 항목이 아니라 스크립트 설정입니다. RT는 래스터의 GTAO·SSR·TAA 결과를 빛 계산 입력으로 사용하지 않습니다. 재질의 투명도 등 모델 데이터도 해당 렌더러 지원 범위에 맞춰 준비해야 합니다.
 

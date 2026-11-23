@@ -230,16 +230,18 @@ static void CpuFallback(){
  capsule.physicsCommands.push_back({PhysicsCommand::Kind::Move,2,{2,0,0}});
  for(int i=0;i<30;++i)capsuleWorld.Step(capsule,1.0/120);
  Require(capsule.objects[1].position[0]>.15f,"CPU character movement failed.");
- auto unavailable=Scene();PhysicsWorld automatic;automatic.SetAdapterLuid(0xffffffffffffffffull);
+ auto unavailable=Scene();PhysicsWorld automatic;automatic.SetBackend(PhysicsWorld::Backend::GpuPreferred);automatic.SetAdapterLuid(0xffffffffffffffffull);
  for(int i=0;i<240;++i)automatic.Step(unavailable,1.0/120);
- Require(!automatic.UsesGpu()&&automatic.StepCount()==240&&unavailable.objects[1].position[1]<.65f,"Automatic CPU fallback failed.");
+ Require(!automatic.UsesGpu()&&automatic.StepCount()==240&&unavailable.objects[1].position[1]<.65f,"GPU-preferred CPU fallback failed.");
+ // Automatic: a small scene (fewer than GpuBodyThreshold bodies, no particle fluids) runs on the CPU even with a CUDA GPU.
+ {auto few=Scene();PhysicsWorld adaptive;for(int i=0;i<240;++i)adaptive.Step(few,1.0/120);Require(!adaptive.UsesGpu()&&adaptive.StepCount()==240&&few.objects[1].position[1]<.65f,"Automatic small scene did not use CPU dynamics.");}
  world.Reset();Require(world.ActorCount()==0&&!world.UsesGpu(),"CPU reset failed.");
  std::cout<<"CPU PhysX gravity/contact/query/impulse/capsule/movement and automatic adapter fallback passed.\n";
 }
 int main(int argc,char** argv){try{
  if(argc>1&&std::string(argv[1])=="--cpu-only"){CpuFallback();return 0;}
  auto paused=Scene();paused.playing=false;PhysicsWorld preview;preview.Step(paused,1);Require(preview.ActorCount()==0&&paused.objects[1].position[1]==4,"Preview simulated physics.");
- auto scene=Scene();PhysicsWorld world;for(int i=0;i<240;++i)world.Step(scene,1.0/120);Require(world.UsesGpu(),"PhysX GPU dynamics/broadphase not active.");Require(world.ActorCount()==2&&world.StepCount()==240,"Actor/fixed-step counts failed.");Require(scene.objects[1].position[1]>.4f&&scene.objects[1].position[1]<.65f,"Body did not rest on floor.");Require(!scene.collisions.empty(),"Collision events missing.");
+ auto scene=Scene();PhysicsWorld world;world.SetBackend(PhysicsWorld::Backend::GpuPreferred);for(int i=0;i<240;++i)world.Step(scene,1.0/120);Require(world.UsesGpu(),"PhysX GPU dynamics/broadphase not active.");Require(world.ActorCount()==2&&world.StepCount()==240,"Actor/fixed-step counts failed.");Require(scene.objects[1].position[1]>.4f&&scene.objects[1].position[1]<.65f,"Body did not rest on floor.");Require(!scene.collisions.empty(),"Collision events missing.");
  scene.queries.push_back({1,2,{0,2,0},{0,-1,0},5,0});scene.queries.push_back({2,0,{0,2,0},{0,-1,0},5,.1f});world.Step(scene,0);Require(scene.queryResults.size()==2&&scene.queryResults[0].id==1&&scene.queryResults[1].id==2,"Ray / sphere cast nearest hit or self exclusion failed.");scene.queryResults.clear();
  scene.physicsCommands.push_back({PhysicsCommand::Kind::Move,2,{2,0,0}});for(int i=0;i<30;++i)world.Step(scene,1.0/120);Require(scene.objects[1].position[0]>.15f,"Character horizontal movement failed.");scene.physicsCommands.push_back({PhysicsCommand::Kind::Jump,2,{0,5,0}});for(int i=0;i<20;++i)world.Step(scene,1.0/120);Require(scene.objects[1].position[1]>1,"Grounded jump failed.");auto height=scene.objects[1].position[1];scene.physicsCommands.push_back({PhysicsCommand::Kind::Jump,2,{0,50,0}});for(int i=0;i<5;++i)world.Step(scene,1.0/120);Require(scene.objects[1].position[1]<height+1,"Air jump was accepted.");for(int i=0;i<150;++i)world.Step(scene,1.0/120);
  scene.physicsCommands.push_back({PhysicsCommand::Kind::Impulse,2,{0,5,0}});for(int i=0;i<30;++i)world.Step(scene,1.0/120);Require(scene.objects[1].position[1]>1,"Impulse failed.");

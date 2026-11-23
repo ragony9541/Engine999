@@ -63,6 +63,8 @@ namespace e999
         bool IsHalfFog() const { return m_HalfFog; }
         void SetGpuProfiling(bool enabled);
         bool IsGpuProfiling() const { return m_GpuProfiling; }
+        // Pass timestamps without the profiling log (graphics.auto_quality reads GetGpuTimes).
+        void SetAutoTiming(bool enabled) { m_AutoTiming = enabled; }
         void CompleteGpuProfile();
         const std::array<double,12>& GetGpuTimes() const { return m_GpuTimes; }
         void SetLocalVolumetricEnabled(bool enabled) { m_LocalVolumetricEnabled = enabled; ResetTaaHistory(); }
@@ -179,7 +181,7 @@ namespace e999
         Microsoft::WRL::ComPtr<ID3D12Resource> m_HalfFogTexture;
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_HalfFogRtv;
         Microsoft::WRL::ComPtr<ID3D12PipelineState> m_FogHalfState, m_FogComposeState;
-        bool m_GpuProfiling = false, m_ProfilePending = false;
+        bool m_GpuProfiling = false, m_ProfilePending = false, m_AutoTiming = false;
         float m_DynamicProbeFrameBudget=0;
         bool m_DepthPrepassReuse=true;
         bool m_FogBlending=true;

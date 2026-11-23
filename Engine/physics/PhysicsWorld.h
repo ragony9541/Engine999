@@ -4,7 +4,9 @@
 namespace e999 {
 class PhysicsWorld {
 public:
- enum class Backend {Automatic,GpuOnly,CpuOnly};
+ // Automatic: GPU dynamics when the scene starts with GpuBodyThreshold+ physics bodies or particle fluids, else CPU.
+ // GpuPreferred: GPU whenever CUDA works, CPU fallback (the former Automatic). GpuOnly fails without the GPU.
+ enum class Backend {Automatic,GpuOnly,CpuOnly,GpuPreferred};static constexpr long GpuBodyThreshold=500;
  PhysicsWorld();~PhysicsWorld();
  PhysicsWorld(const PhysicsWorld&)=delete;PhysicsWorld& operator=(const PhysicsWorld&)=delete;
  void Step(AuthoringSession&,double seconds);void Reset();

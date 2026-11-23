@@ -3,6 +3,8 @@
 //core
 #include "Application.h"
 #include "Engine/renderer/D3D12/D3D12Dlss.h"
+#include "Engine/renderer/D3D12/D3D12Omm.h"
+#include "AutoQuality.h"
 #include <numeric>
 #include "Engine/physics/PhysicsWorld.h"
 #include "Engine/fluid/FluidSimulation.h"
@@ -236,8 +238,12 @@ namespace e999
         auto backBufferDescription = swapChain.GetCurrentBackBuffer()->GetDesc();
         mark("scene assets");
         // renderWidth/Height 0 (graphics.resolution = :window) follow the back buffer: the window or editor viewport.
-        auto requestedSize=[&control](UINT outputWidth,UINT outputHeight){const bool window=control.renderWidth==0||control.renderHeight==0;
-            return std::pair<UINT,UINT>{std::clamp(window?outputWidth:UINT(control.renderWidth),64u,7680u),std::clamp(window?outputHeight:UINT(control.renderHeight),64u,4320u)};};
+        // graphics.auto_quality (Run only): user = the script's values for the fields the controller lowers,
+        // written = what the controller last stored in control (a different value later means the script changed it).
+        AutoQuality autoQuality;AutoQualityFields autoUser,autoWritten;bool autoActive=false,autoDirty=false,autoForce=false;std::uint64_t autoRevision=0;float autoScale=1;
+        auto requestedSize=[&control,&autoScale](UINT outputWidth,UINT outputHeight){const bool window=control.renderWidth==0||control.renderHeight==0;
+            const UINT w=window?outputWidth:UINT(control.renderWidth),h=window?outputHeight:UINT(control.renderHeight);
+            return std::pair<UINT,UINT>{std::clamp(UINT(w*autoScale+.5f),64u,7680u),std::clamp(UINT(h*autoScale+.5f),64u,4320u)};};
         const auto initialSize=requestedSize(UINT(backBufferDescription.Width),backBufferDescription.Height);UINT renderWidth=initialSize.first,renderHeight=initialSize.second;
         D3D12DisplayScaler display(device);display.Resize(renderWidth,renderHeight,static_cast<UINT>(backBufferDescription.Width),backBufferDescription.Height);
         std::unique_ptr<D3D12Pipeline> pipeline;
@@ -408,15 +414,21 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
 
         const float clearColor[4] = { 0.08f, 0.18f, 0.35f, 1.0f };
 
+        // E999_FRAME_PROFILE=1: average CPU milliseconds per main-loop section, printed every 2 s.
+        struct FrameProfile{bool on=[]{wchar_t v[4]{};return GetEnvironmentVariableW(L"E999_FRAME_PROFILE",v,4)>0&&v[0]!=L'0';}();std::array<double,10> sum{};unsigned frames=0;std::chrono::steady_clock::time_point last=std::chrono::steady_clock::now(),start=last;
+         void Mark(int i){if(!on)return;const auto now=std::chrono::steady_clock::now();sum[size_t(i)]+=std::chrono::duration<double,std::milli>(now-last).count();last=now;}
+         void End(){if(!on)return;++frames;const auto now=std::chrono::steady_clock::now();if(now-start<std::chrono::seconds(2))return;static const char* names[10]={"events","script","physics","scene","settings","animation","prepare","record","present","status"};
+          std::cout<<"[frame profile] "<<frames<<" frames:";for(size_t i=0;i<sum.size();++i)std::cout<<' '<<names[i]<<' '<<sum[i]/frames;std::cout<<" ms\n";sum={};frames=0;start=now;}} profile;
         while (m_Running)
         {
             Input::BeginFrame();
 
-            window.PollEvents();
+            window.PollEvents();profile.Mark(0);
             if(!host.escapeQuits && Input::IsKeyPressed(VK_ESCAPE) && host.escape) host.escape();
             status.paused=control.paused;
             bool dlssFrameBegun=false;if(device.Dlss()&&!host.previewOnly&&control.renderer==RendererMode::RayTracing){device.Dlss()->Begin(unsigned(status.frames));dlssFrameBegun=true;}
             if(host.update) host.update(status);
+            profile.Mark(1);
 
             if (!control.running || window.ShouldClose() || (host.escapeQuits && Input::IsKeyDown(VK_ESCAPE)))
             {
@@ -449,10 +461,22 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             }
 
             if(host.authoring&&!host.previewOnly){const auto physicsStart=std::chrono::steady_clock::now();physics.Step(*host.authoring,control.paused?(control.step?1.0/60:0):std::clamp(Time::DeltaTime(),0.0,.1));status.physicsMilliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-physicsStart).count();}status.physicsGpu=physics.UsesGpu();status.physicsActors=physics.ActorCount();{const auto stats=physics.Statistics();status.physicsContacts=stats.contacts;status.physicsJoints=stats.joints;status.clothParticles=stats.clothParticles;status.clothGpuParticles=stats.clothGpuParticles;}
+            profile.Mark(2);
             bool authoredDirty=false,authoredRebuilt=false; // rebuilt: meshes/textures changed (RT Prepare); dirty also covers moves
             if(host.authoring&&failedAuthoredRevision!=host.authoring->revision){try{authoredDirty=authoredBuilder.Update(device,commandContext,*host.authoring,cubeMesh,sphereMesh);authoredRebuilt=authoredDirty&&authoredBuilder.LastUpdateRebuilt();if(authoredStructure!=host.authoring->structure){/* Play starts textured: wait for the first scene's streamed textures. Editing keeps streaming. */if(!host.previewOnly&&authoredStructure==0&&authoredBuilder.FlushTextures(device,commandContext))authoredDirty=authoredRebuilt=true;if(pipeline)pipeline->ResetTaaHistory();authoredStructure=host.authoring->structure;}}catch(const std::exception& error){if(!host.previewOnly)throw;failedAuthoredRevision=host.authoring->revision;status.message=std::string("Asset error: ")+error.what();}}
+            profile.Mark(3);
             if(control.focusSelection&&host.authoring){DirectX::XMFLOAT3 center;float radius=0;if(authoredBuilder.Bounds(host.authoring->selected,center,radius)){const auto forward=camera.GetForward();float distance=radius*3.f+1;camera.LookAt({center.x-forward.x*distance,center.y-forward.y*distance,center.z-forward.z*distance},center);if(pipeline)pipeline->ResetTaaHistory();}control.focusSelection=false;}
             if(host.authoring&&!host.previewOnly&&rtMode&&authored.GetObjects().empty())throw std::runtime_error("Standalone RT scene has no traceable geometry. Stop Run and add a mesh.");
+            {const bool wanted=!host.previewOnly&&control.autoQuality;const bool rtPath=control.renderer==RendererMode::RayTracing&&status.rtSupported&&!runRtFailed;
+             // DLSS SR is the resolution lever when it can run (hair reconstruction needs DLSS off).
+             const bool dlssLever=device.Dlss()&&device.Dlss()->SuperResolutionSupported()&&!(control.rtHairReconstruction&&control.rtNativeHair);
+             if(wanted&&!autoActive){autoActive=true;autoUser=autoWritten=AutoQualityFields::From(control);autoRevision=control.revision;
+              // Start one level down on RT without DLSS or on GPUs before Ada (no opacity micromaps: RTX 20 / 30, other vendors).
+              static const bool ada=D3D12Omm::Supported(device.GetDevice());autoQuality.Reset(rtPath&&(!dlssLever||!ada)?1:0);autoDirty=true;}
+             if(wanted&&control.revision!=autoRevision){autoUser.Merge(control,autoWritten);autoRevision=control.revision;autoDirty=true;}
+             if(wanted&&autoDirty){float scale=1;const auto next=ReduceQuality(autoUser,autoQuality.Level(),rtPath,dlssLever,scale);next.To(control);autoWritten=next;autoScale=scale;autoDirty=false;autoForce=true;}
+             if(!wanted&&autoActive){autoUser.Merge(control,autoWritten);autoUser.To(control);autoActive=false;autoScale=1;autoForce=true;}
+             status.autoQualityLevel=autoActive?unsigned(autoQuality.Level()):0;status.renderScale=autoScale;}
             const auto requested=requestedSize(width,height);const UINT requestedWidth=requested.first,requestedHeight=requested.second;
             if(renderWidth!=requestedWidth||renderHeight!=requestedHeight) {
                 commandContext.WaitForGpu(); display.Resize(requestedWidth,requestedHeight,width,height);
@@ -473,8 +497,9 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             const bool desiredRt=control.renderer==RendererMode::RayTracing&&status.rtSupported&&!runRtFailed&&(!host.previewOnly||(previewReady&&!previewBlocked));
             if(host.previewOnly&&control.renderer==RendererMode::RayTracing&&!previewReady)status.message=std::string("RT preview unavailable (")+(previewBlockReason?previewBlockReason:status.rtSupported?"this preview scene":"no DXR 1.1 GPU")+"); basic editing preview active. Run still uses RT.";
             if(!host.previewOnly&&control.renderer==RendererMode::RayTracing&&!status.rtSupported)status.message="This GPU does not support DXR 1.1 ray tracing; running with the raster renderer.";
-            if(applied!=control.revision||desiredRt!=rtMode)
+            if(applied!=control.revision||desiredRt!=rtMode||autoForce)
             {
+                autoForce=false;
                 if(selected!=control.scene)
                 {
                     commandContext.WaitForGpu();
@@ -568,7 +593,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                     pipeline->SetVolumetricEnabled(false);pipeline->SetLocalVolumetricEnabled(false);pipeline->SetDynamicProbeEnabled(false);pipeline->SetLocalReflectionEnabled(false);
                     pipeline->SetAutoExposureEnabled(false);pipeline->SetWindEnabled(false);pipeline->SetSubsurfaceEnabled(false);
                 }
-                pipeline->SetGpuProfiling(control.gpuProfiling); pipeline->SetCascadeDebug(control.cascadeDebug);
+                pipeline->SetGpuProfiling(control.gpuProfiling); pipeline->SetAutoTiming(autoActive); pipeline->SetCascadeDebug(control.cascadeDebug);
                 }
                 for(const auto id:{greenId,blueId}) scene.ObjectAt(id).material.normalStrength=control.normalMaps?control.normalStrength:0.f;
                 scene.LightAt(pointLightId).enabled=control.pointLight;
@@ -578,9 +603,11 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                 applied=control.revision; status.appliedRevision=applied;
             }
             if(control.resetCamera) { camera=Camera(); if(host.authoring) camera.LookAt({6,4,-7},{0,1,0});else if(galleryMode) SetGalleryCamera(camera); control.resetCamera=false; if(pipeline)pipeline->ResetTaaHistory(); }
+            profile.Mark(4);
             const float deltaTime = control.paused ? (control.step ? 1.f/60 : 0.f) : std::clamp(static_cast<float>(Time::DeltaTime()), 0.0f, 0.1f);
             control.step=false; status.simulationSeconds+=deltaTime;if(host.authoring)authoredBuilder.AdvanceAnimations(*host.authoring,host.previewOnly?std::clamp(Time::DeltaTime(),0.0,.1):deltaTime,host.previewOnly?nullptr:&physics);
             if(host.authoring)authoredBuilder.Update(device,commandContext,*host.authoring,cubeMesh,sphereMesh);
+            profile.Mark(5);
             if(pipeline){pipeline->SetExposureDeltaTime(deltaTime);pipeline->AdvanceWind(deltaTime);}if(rtRenderer)rtRenderer->AdvanceWind(deltaTime);
             if(host.authoring&&!control.cameraScriptOwned){const AuthoringObject* chosen=nullptr;for(auto& node:host.authoring->objects)if(node.primitive==6&&node.enabled&&(host.previewOnly?node.id==control.viewCamera:node.primaryCamera)){chosen=&node;break;}if(chosen){auto world=hierarchy::World(host.authoring->objects,chosen->id);DirectX::XMFLOAT4X4 matrix;DirectX::XMStoreFloat4x4(&matrix,world);DirectX::XMFLOAT3 forward;DirectX::XMStoreFloat3(&forward,DirectX::XMVector3Normalize(DirectX::XMVector3TransformNormal(DirectX::XMVectorSet(0,0,1,0),world)));DirectX::XMFLOAT3 up;DirectX::XMStoreFloat3(&up,DirectX::XMVector3Normalize(DirectX::XMVector3TransformNormal(DirectX::XMVectorSet(0,1,0,0),world)));camera.LookDirection({matrix._41,matrix._42,matrix._43},forward,up);control.gameCamera=true;float fov=control.gameFov>0?control.gameFov:chosen->cameraFov;if(camera.GetFov()!=fov){camera.SetFov(fov);if(pipeline)pipeline->ResetTaaHistory();}}else control.gameCamera=false;}if(control.gameFov>0&&camera.GetFov()!=control.gameFov){camera.SetFov(control.gameFov);if(pipeline)pipeline->ResetTaaHistory();}
             if(host.authoring&&!host.previewOnly&&control.gameFov==0)for(auto& node:host.authoring->objects)if(node.primitive==6&&node.primaryCamera&&node.enabled){if(camera.GetFov()!=node.cameraFov){camera.SetFov(node.cameraFov);if(pipeline)pipeline->ResetTaaHistory();}break;}
@@ -668,6 +695,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             if(host.previewOnly&&host.overlay){auto snapshot=status;snapshot.width=width;snapshot.height=height;snapshot.renderWidth=renderWidth;snapshot.renderHeight=renderHeight;snapshot.preserveAspect=control.preserveAspect;snapshot.cameraPosition={eye.x,eye.y,eye.z};snapshot.cameraForward={facing.x,facing.y,facing.z};auto up=camera.GetUp();snapshot.cameraUp={up.x,up.y,up.z};snapshot.cameraFov=camera.GetFov();for(int a=0;a<4;++a)for(int b=0;b<4;++b)snapshot.viewProjection[a*4+b]=viewProjection.m[a][b];snapshot.selectedBoundsId=0;snapshot.selectedGizmoAxesValid=false;if(host.authoring&&host.authoring->selected){DirectX::XMFLOAT3 center;float radius;if(authoredBuilder.Bounds(host.authoring->selected,center,radius)){snapshot.selectedBoundsId=host.authoring->selected;snapshot.selectedBoundsRevision=host.authoring->revision;snapshot.selectedBoundsCenter={center.x,center.y,center.z};snapshot.selectedGizmoAxesValid=authoredBuilder.GizmoAxes(host.authoring->selected,snapshot.selectedGizmoAxes);}}display.SetOverlay(host.overlay(snapshot));}
             if(host.authoring&&!host.previewOnly)gameUi.Prepare(control.gameUi,width,height,host.authoring->assetRoot,control.uiFonts);else gameUi.Prepare({},0,0,{},{});
             if(rtMode&&device.Dlss()&&!dlssFrameBegun)device.Dlss()->Begin(unsigned(status.frames));
+            profile.Mark(6);
             if(rtMode)
             {
                 /* Moved nodes, material values and lights are refit/uploaded by Record every frame. A full Prepare waits for the GPU and drops RT history (ReSTIR reuse, accumulation, NRC training), so it runs only for new meshes or textures. */if(rtRenderer->Source()!=&activeScene || authoredRebuilt || rtRenderer->NeedsPrepare(activeScene)) rtRenderer->Prepare(device,commandContext,activeScene);
@@ -679,7 +707,9 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                 clearColor, *pipeline, activeScene, viewProjection, camera.GetPosition(), true,&display,swapChain.GetCurrentBackBuffer()
             );
             if(fluid)fluid->Submitted();
+            profile.Mark(7);
             if(device.Dlss()&&rtMode)device.Dlss()->Present(false);swapChain.Present();if(device.Dlss()&&rtMode)device.Dlss()->Present(true);
+            profile.Mark(8);
             if(!rtMode){status.rtNtcTextures=0;status.rtNtcFrames=0;status.rtHairReconstructionActive=false;status.rtHairResolveDispatches=0;status.rtNativeHairSegments=0;status.rtOmmActive=false;status.rtOpacityMicromaps=0;status.rtSerDispatches=0;status.rtNrcFrames=0;status.rtGiMotionSpatialDispatches=0;status.rtSharcActive=false;status.rtSharcDispatches=status.rtSharcResets=0;status.rtNrdDispatches=status.rtPtDispatches=status.rtRegirDispatches=0;status.rtMegaClusters=0;status.dlssInputWidth=status.dlssInputHeight=status.dlssActiveQuality=0;}if(rtMode&&rtRenderer){status.rtNtcTextures=rtRenderer->NtcTextures();status.rtNtcFrames=rtRenderer->NtcFrames();status.rtHairReconstructionActive=rtRenderer->HairReconstructionActive();status.rtHairResolveDispatches=status.rtHairReconstructionActive?rtRenderer->HairResolveDispatches():0;status.rtNativeHairSegments=rtRenderer->NativeHairSegments();status.rtOmmActive=rtRenderer->OmmEnabled()&&rtRenderer->GetDispatchCount()>0;status.rtOpacityMicromaps=rtRenderer->OpacityMicromaps();status.rtSerDispatches=rtRenderer->SerDispatches();status.rtNrcFrames=rtRenderer->NrcFrames();status.rtGiMotionSpatialDispatches=rtRenderer->GiMotionSpatialDispatchCount();status.rtSharcActive=rtRenderer->SharcEnabled()&&control.rtGi&&control.rtBounces>1;status.rtSharcDispatches=rtRenderer->SharcDispatchCount();status.rtSharcResets=rtRenderer->SharcResetCount();status.rtNrdDispatches=rtRenderer->NrdDispatchCount();status.rtPtDispatches=rtRenderer->ReStirPtDispatchCount();status.rtRegirDispatches=rtRenderer->ReGirDispatchCount();status.rtMegaClusters=rtRenderer->MegaGeometryClusters();status.rtNeuralShadingActive=rtRenderer->NeuralShadingEnabled();status.dlssInputWidth=rtRenderer->InputWidth();status.dlssInputHeight=rtRenderer->InputHeight();status.dlssActiveQuality=rtRenderer->DlssQuality();}if(device.Dlss()){auto* dlss=device.Dlss();status.dlssSupported=dlss->SuperResolutionSupported();status.frameGenerationSupported=dlss->GenerationSupported();status.dlssMaxMultiplier=dlss->MaxMultiplier();status.dlssActiveMultiplier=dlss->ActiveMultiplier();status.dlssPresentedFrames=dlss->PresentedFrames();status.dlssMessage=dlss->Message();}
             if(host.authoring&&!host.previewOnly){control.audioListener={eye.x,eye.y,eye.z};control.audioRight={facing.z/horizontal,0,-facing.x/horizontal};audio.Update(host.authoring->assetRoot,control.audioCommands,control.audioListener,control.audioRight,control.paused,&control.audioFinished,&control.audioMeters,[&](const std::array<float,3>& from,const std::array<float,3>& to){const auto hit=physics.ResolveCamera(from,to,.05f,0);float d=0;for(int i=0;i<3;++i)d+=(hit[i]-to[i])*(hit[i]-to[i]);return d>.0625f;});status.audioVoices=audio.Voices();status.gameUiNodes=gameUi.Count();}
             ++status.frames; status.width=width; status.height=height;
@@ -693,7 +723,12 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             if(rtMode){status.gpuPassMilliseconds={};const auto& sections=rtRenderer->GetPassMilliseconds();std::copy(sections.begin(),sections.end(),status.gpuPassMilliseconds.begin());}else status.gpuPassMilliseconds=pipeline->GetGpuTimes();
             status.gpuMilliseconds=rtMode?rtRenderer->GetGpuMilliseconds():std::accumulate(status.gpuPassMilliseconds.begin(),status.gpuPassMilliseconds.end(),0.0);
             status.gpuTimingValid=control.gpuProfiling&&status.gpuMilliseconds>0;
+            static const bool autoLog=[]{wchar_t v[4]{};return GetEnvironmentVariableW(L"E999_AUTO_QUALITY_LOG",v,4)>0&&v[0]!=L'0';}();
+            if(autoLog&&autoActive){static unsigned logged=0;if(autoQuality.Evaluations()!=logged){logged=autoQuality.Evaluations();std::cout<<"[auto quality] level "<<autoQuality.Level()<<" gpu "<<autoQuality.LastGpu()<<" ms frame "<<autoQuality.LastFrame()<<" ms render "<<renderWidth<<"x"<<renderHeight<<" dlss "<<control.dlssQuality<<"\n";}}
+            if(autoActive&&!control.paused&&autoQuality.Update(Time::DeltaTime(),status.gpuMilliseconds,status.frameMilliseconds,1000.0/std::clamp(double(control.targetFps),20.0,240.0))){
+                autoDirty=true;status.message="Auto quality level "+std::to_string(autoQuality.Level())+" (GPU "+std::to_string(int(status.gpuMilliseconds*10+.5)/10.0).substr(0,5)+" ms, target "+std::to_string(int(control.targetFps))+" fps).";Log::Info(status.message.c_str());}
             if(host.frameReady)host.frameReady(status);
+            profile.Mark(9);profile.End();
         }
 
         commandContext.WaitForGpu();if(device.Dlss()){device.Dlss()->DisableGeneration();device.Dlss()->FreeSuperResolution();}

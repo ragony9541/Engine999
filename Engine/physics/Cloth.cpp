@@ -108,12 +108,16 @@ void ClothSolver::Solve(float dt){
   if(m_Settings.ground&&x[1]<m_Settings.groundHeight+thickness){x[1]=m_Settings.groundHeight+thickness;Vec moved=Sub(x,m_Previous[i]);x[0]-=moved[0]*friction;x[2]-=moved[2]*friction;}}
 }
 void ClothSolver::SelfCollide(){
- const float d=m_Settings.selfDistance,d2=d*d;const float inverse=1/d;std::unordered_map<std::uint64_t,std::vector<std::uint32_t>> cells;cells.reserve(m_X.size());
+ const float d=m_Settings.selfDistance,d2=d*d;const float inverse=1/d;
  auto key=[](long long x,long long y,long long z){return (std::uint64_t(x&0x1fffff)<<42)|(std::uint64_t(y&0x1fffff)<<21)|std::uint64_t(z&0x1fffff);};
- for(std::uint32_t i=0;i<m_X.size();++i)cells[key((long long)std::floor(m_X[i][0]*inverse),(long long)std::floor(m_X[i][1]*inverse),(long long)std::floor(m_X[i][2]*inverse))].push_back(i);
+ // Cells are binned once per substep into a reused sorted array (no per-substep hash map allocations); inside a cell the
+ // particles stay in ascending order, so corrections are applied in the same order as with the former hash map.
+ auto& cells=m_SelfCells;cells.resize(m_X.size());
+ for(std::uint32_t i=0;i<m_X.size();++i)cells[i]={key((long long)std::floor(m_X[i][0]*inverse),(long long)std::floor(m_X[i][1]*inverse),(long long)std::floor(m_X[i][2]*inverse)),i};
+ std::sort(cells.begin(),cells.end());
  for(std::uint32_t i=0;i<m_X.size();++i){const long long cx=(long long)std::floor(m_X[i][0]*inverse),cy=(long long)std::floor(m_X[i][1]*inverse),cz=(long long)std::floor(m_X[i][2]*inverse);
-  for(long long x=cx-1;x<=cx+1;++x)for(long long y=cy-1;y<=cy+1;++y)for(long long z=cz-1;z<=cz+1;++z){auto found=cells.find(key(x,y,z));if(found==cells.end())continue;
-   for(auto j:found->second){if(j<=i)continue;const float wi=m_InverseMass[i],wj=m_InverseMass[j],w=wi+wj;if(w==0)continue;Vec delta=Sub(m_X[i],m_X[j]);const float length2=Dot(delta,delta);if(length2>=d2||length2<1e-14f)continue;
+  for(long long x=cx-1;x<=cx+1;++x)for(long long y=cy-1;y<=cy+1;++y)for(long long z=cz-1;z<=cz+1;++z){const auto k=key(x,y,z);
+   for(auto it=std::lower_bound(cells.begin(),cells.end(),std::pair<std::uint64_t,std::uint32_t>{k,0});it!=cells.end()&&it->first==k;++it){const auto j=it->second;if(j<=i)continue;const float wi=m_InverseMass[i],wj=m_InverseMass[j],w=wi+wj;if(w==0)continue;Vec delta=Sub(m_X[i],m_X[j]);const float length2=Dot(delta,delta);if(length2>=d2||length2<1e-14f)continue;
     if(std::binary_search(m_Neighbours[i].begin(),m_Neighbours[i].end(),j))continue;const float length=std::sqrt(length2);const Vec n=Mul(delta,1/length);const float c=d-length;m_X[i]=Add(m_X[i],Mul(n,c*wi/w));m_X[j]=Sub(m_X[j],Mul(n,c*wj/w));}}}
 }
 // XPBD volume constraint C = V - pressure x V0 over the closed, outward-wound triangle mesh (gradient of V at a vertex = the
@@ -131,16 +135,23 @@ void ClothSolver::PreserveVolume(float dt){
 void ClothSolver::DropGpu(){if(!m_Gpu)return;m_Gpu.reset();m_Previous=m_X;m_V.assign(m_X.size(),{0,0,0});}
 void ClothSolver::SetPointColliders(std::vector<Vec> points,float radius){
  if(!std::isfinite(radius)||radius<0||radius>1)throw std::invalid_argument("Cloth point collider radius must be 0..1 m.");
- m_Points=std::move(points);m_PointRadius=radius;if(!m_Points.empty())DropGpu();
+ m_Points=std::move(points);m_PointRadius=radius;m_PointCellsReach=-1;if(!m_Points.empty())DropGpu();
 }
 // Other cloths' particles: hashed in cells of the contact distance; each particle is pushed out of the nearest ones.
 void ClothSolver::CollidePoints(){
- const float reach=m_PointRadius+m_Settings.thickness;if(reach<=0)return;const float inverse=1/reach;std::unordered_map<std::uint64_t,std::vector<std::uint32_t>> cells;cells.reserve(m_Points.size());
+ const float reach=m_PointRadius+m_Settings.thickness;if(reach<=0)return;const float inverse=1/reach;
  auto key=[](long long x,long long y,long long z){return (std::uint64_t(x&0x1fffff)<<42)|(std::uint64_t(y&0x1fffff)<<21)|std::uint64_t(z&0x1fffff);};
- for(std::uint32_t j=0;j<m_Points.size();++j)cells[key((long long)std::floor(m_Points[j][0]*inverse),(long long)std::floor(m_Points[j][1]*inverse),(long long)std::floor(m_Points[j][2]*inverse))].push_back(j);
- for(size_t i=0;i<m_X.size();++i){if(m_InverseMass[i]==0||int(i)==m_Grab)continue;Vec& x=m_X[i];const long long cx=(long long)std::floor(x[0]*inverse),cy=(long long)std::floor(x[1]*inverse),cz=(long long)std::floor(x[2]*inverse);
-  for(long long a=cx-1;a<=cx+1;++a)for(long long b=cy-1;b<=cy+1;++b)for(long long c=cz-1;c<=cz+1;++c){auto found=cells.find(key(a,b,c));if(found==cells.end())continue;
-   for(auto j:found->second){const Vec d=Sub(x,m_Points[j]);const float l2=Dot(d,d);if(l2>=reach*reach||l2<1e-14f)continue;const float l=std::sqrt(l2);const Vec n=Mul(d,1/l);x=Add(m_Points[j],Mul(n,reach));const Vec moved=Sub(x,m_Previous[i]);x=Sub(x,Mul(Sub(moved,Mul(n,Dot(moved,n))),m_Settings.friction));}}}
+ // The points do not move during a Step: their sorted cells and bounds are built once per SetPointColliders (not every
+ // substep), and a particle outside the points' bounds (+ reach) skips the cell lookups. Same contacts, same order.
+ if(m_PointCellsReach!=reach){m_PointCellsReach=reach;m_PointCells.resize(m_Points.size());m_PointMin={1e30f,1e30f,1e30f};m_PointMax={-1e30f,-1e30f,-1e30f};
+  for(std::uint32_t j=0;j<m_Points.size();++j){m_PointCells[j]={key((long long)std::floor(m_Points[j][0]*inverse),(long long)std::floor(m_Points[j][1]*inverse),(long long)std::floor(m_Points[j][2]*inverse)),j};for(int k=0;k<3;++k){m_PointMin[k]=std::min(m_PointMin[k],m_Points[j][k]-reach);m_PointMax[k]=std::max(m_PointMax[k],m_Points[j][k]+reach);}}
+  std::sort(m_PointCells.begin(),m_PointCells.end());}
+ const auto& cells=m_PointCells;
+ for(size_t i=0;i<m_X.size();++i){if(m_InverseMass[i]==0||int(i)==m_Grab)continue;Vec& x=m_X[i];
+  if(x[0]<m_PointMin[0]||x[1]<m_PointMin[1]||x[2]<m_PointMin[2]||x[0]>m_PointMax[0]||x[1]>m_PointMax[1]||x[2]>m_PointMax[2])continue;
+  const long long cx=(long long)std::floor(x[0]*inverse),cy=(long long)std::floor(x[1]*inverse),cz=(long long)std::floor(x[2]*inverse);
+  for(long long a=cx-1;a<=cx+1;++a)for(long long b=cy-1;b<=cy+1;++b)for(long long c=cz-1;c<=cz+1;++c){const auto k=key(a,b,c);
+   for(auto it=std::lower_bound(cells.begin(),cells.end(),std::pair<std::uint64_t,std::uint32_t>{k,0});it!=cells.end()&&it->first==k;++it){const auto j=it->second;const Vec d=Sub(x,m_Points[j]);const float l2=Dot(d,d);if(l2>=reach*reach||l2<1e-14f)continue;const float l=std::sqrt(l2);const Vec n=Mul(d,1/l);x=Add(m_Points[j],Mul(n,reach));const Vec moved=Sub(x,m_Previous[i]);x=Sub(x,Mul(Sub(moved,Mul(n,Dot(moved,n))),m_Settings.friction));}}}
 }
 // Tearing: an over-stretched edge loses its stretch link (and bend links through it stay; the cloth parts once the strain limit
 // no longer holds it). The triangles on that edge are reported as torn (the renderer drops them).
