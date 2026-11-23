@@ -15,7 +15,7 @@ def configure_graphics
   graphics.preserve_aspect = true # 창에 맞출 때 화면 비율 유지.
   graphics.vsync = false # true면 수직 동기화.
   graphics.gpu_profiling = false # true면 GPU 패스 시간 수집 (분석용).
-  graphics.auto_quality = true # Run에서만. GPU가 target_fps를 못 맞추면 품질을 한 단계씩 낮추고, 여유가 6초 이어지면 다시 올림(이 스크립트 값보다 높아지지 않음). RT: DLSS 단계(DLSS 없으면 렌더 해상도 85/70/50%) → bounces 2·ReSTIR PT 끔 → bounces 1·ReSTIR GI 끔. Raster: SSR/AO 샘플 축소 → 해상도 85% → SSR·산란 끔 → 70% → 60%·AO 끔. RTX 20/30·타사 GPU의 RT는 한 단계 낮춰 시작. CPU가 느린 경우(GPU 여유)는 낮추지 않음. false = 항상 아래 값 그대로.
+  graphics.auto_quality = true # GPU 사양(hardware tier high/mid/low/integrated)에 맞는 단계에서 시작. 에디터 미리보기는 해상도만 100~50% 조절. Run에서는 GPU가 target_fps를 못 맞추면 품질을 한 단계씩 낮추고, 여유가 6초 이어지면 다시 올림(이 스크립트 값보다 높아지지 않음). RT: DLSS 단계(DLSS 없으면 렌더 해상도 85/70/50%) → bounces 2·ReSTIR PT 끔 → bounces 1·ReSTIR GI 끔. Raster: SSR/AO 샘플 축소 → 해상도 85% → SSR·산란 끔 → 70% → 60%·AO 끔. RT 시작 단계: high 0, mid(RTX 20/30·타사) 1, low(6 GiB 미만) 3, integrated 5. Raster: 0/0/1/2. CPU가 느린 경우(GPU 여유)는 낮추지 않음. false = 항상 아래 값 그대로.
   graphics.target_fps = 60 # 20..240. auto_quality가 맞추려는 프레임 수. vsync를 켰다면 모니터 주사율 이하로.
 
   # ==================== Raster ====================

@@ -1,9 +1,10 @@
 #pragma once
 #include "EngineControls.h"
 #include <algorithm>
+#include <cstdint>
 #include <vector>
 namespace e999 {
-// graphics.auto_quality (Run only): when the GPU misses graphics.target_fps the engine lowers quality one
+// graphics.auto_quality: in Run (and exported games) when the GPU misses graphics.target_fps the engine lowers quality one
 // level at a time, and raises it again after sustained headroom. Level 0 is the script's own settings;
 // the controller never goes above them. Levels (cumulative):
 //  RT      1 DLSS balanced (or 85% render scale without DLSS)  2 DLSS performance (70%)
@@ -13,6 +14,7 @@ namespace e999 {
 //          3 SSR and light scattering off                                  4 70% render scale
 //          5 60% render scale, AO and transmission off
 // Only GPU-bound frames lower quality (a CPU-bound game is not helped by fewer pixels).
+// In the editor preview only the render scale changes (PreviewScale), so editing settings stay exact.
 struct AutoQualityFields {
  unsigned dlssQuality=0,rtBounces=3,ssrSteps=48,aoSamples=16;
  bool rtReStirPt=false,rtReStirGi=false,rtAdvancedVolume=false,rtGiMotionSpatial=true;
@@ -57,6 +59,28 @@ inline AutoQualityFields ReduceQuality(const AutoQualityFields& user,int level,b
   if(level>=5){scale=.6f;f.gtao=false;f.ao=false;f.transmission=false;}
  }
  return f;}
+// Hardware tier of the GPU the engine runs on (read once at startup; it only picks the level auto quality
+// starts from, the controller then moves by measurement):
+//  0 High        Ada or newer (opacity micromaps) with >= 10 GiB    RT 0, raster 0
+//  1 Mid         other discrete GPUs with >= 6 GiB (RTX 20/30, Radeon, Arc)   RT 1, raster 0
+//  2 Low         discrete GPUs with less than 6 GiB (GTX 16, RTX 3050 4 GB)    RT 3, raster 1
+//  3 Integrated  shared-memory GPUs (Intel / AMD integrated graphics) or < 2 GiB   RT 5, raster 2
+// RT without DLSS Super Resolution starts at level 1 or lower.
+struct HardwareProfile { std::uint64_t dedicatedBytes=0; bool uma=false, ada=false; };
+inline int HardwareTier(const HardwareProfile& h){
+ constexpr std::uint64_t GiB=1ull<<30;
+ if(h.uma||h.dedicatedBytes<2*GiB)return 3;
+ if(h.dedicatedBytes<6*GiB)return 2;
+ if(!h.ada||h.dedicatedBytes<10*GiB)return 1;
+ return 0;}
+inline const char* HardwareTierName(int tier){static const char* names[]{"high","mid","low","integrated"};return names[std::clamp(tier,0,3)];}
+inline int StartLevel(int tier,bool rt,bool dlss){
+ tier=std::clamp(tier,0,3);
+ if(rt){static constexpr int levels[]{0,1,3,5};return std::max(levels[tier],dlss?0:1);}
+ static constexpr int levels[]{0,0,1,2};return levels[tier];}
+// Editor preview (no game running): only the render scale moves, the scene's settings are never touched.
+inline int PreviewStartLevel(int tier){static constexpr int levels[]{0,0,1,2};return levels[std::clamp(tier,0,3)];}
+inline float PreviewScale(int level){static constexpr float scales[]{1.f,.85f,.7f,.6f,.5f,.5f};return scales[std::clamp(level,0,5)];}
 class AutoQuality {
 public:
  static constexpr int MaxLevel=5;

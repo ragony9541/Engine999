@@ -253,7 +253,7 @@ def configure_graphics
 end
 ```
 
-`graphics.auto_quality = true`이면 Run 중 GPU가 `target_fps`를 못 맞출 때 DLSS 단계나 렌더 해상도, bounces, SSR 같은 비싼 옵션을 한 단계씩 낮추고, 여유가 생기면 다시 올립니다. 스크립트에 적은 값보다 높아지지는 않습니다. 단계별 내용은 에디터 사용 설명서의 "자동 품질"을 보세요.
+`graphics.auto_quality = true`이면 Run 중 GPU가 `target_fps`를 못 맞출 때 DLSS 단계나 렌더 해상도, bounces, SSR 같은 비싼 옵션을 한 단계씩 낮추고, 여유가 생기면 다시 올립니다. 스크립트에 적은 값보다 높아지지는 않습니다. 시작 단계는 GPU 사양(hardware tier: high / mid / low / integrated)으로 정하고, 에디터 미리보기에서는 해상도만 조절합니다. 단계별 내용은 에디터 사용 설명서의 "자동 품질"을 보세요.
 
 Raster와 RT는 설정이 따로 저장됩니다. 새 프로젝트의 `Scripts/Engine.rb`에는 쓸 수 있는 옵션이 전부 한 줄씩 값과 함께 들어 있고(기본값은 Ultra 품질), 줄 끝 주석에 범위가 적혀 있습니다. `#`으로 시작하는 줄은 적용되지 않습니다. 품질 묶음을 한 줄로 고르는 `graphics.preset = :high`(`:ultra` / `:high` / `:medium` / `:low`)도 쓸 수 있으며, 그 줄보다 **아래**에 쓴 줄이 우선합니다.
 

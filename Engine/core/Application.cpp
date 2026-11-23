@@ -240,6 +240,10 @@ namespace e999
         // renderWidth/Height 0 (graphics.resolution = :window) follow the back buffer: the window or editor viewport.
         // graphics.auto_quality (Run only): user = the script's values for the fields the controller lowers,
         // written = what the controller last stored in control (a different value later means the script changed it).
+        // Opacity micromap caps mark Ada and newer (RTX 40 / 50); RTX 20 / 30 and other vendors lack them.
+        const int hardwareTier=HardwareTier({device.Adapter().dedicatedBytes,device.Adapter().uma,D3D12Omm::Supported(device.GetDevice())});
+        Log::Info((std::string("Hardware tier: ")+HardwareTierName(hardwareTier)+" ("+std::to_string(device.Adapter().dedicatedBytes>>20)+" MiB dedicated"+(device.Adapter().uma?", integrated":"")+").").c_str());
+        auto previewFrameStart=std::chrono::steady_clock::now();
         AutoQuality autoQuality;AutoQualityFields autoUser,autoWritten;bool autoActive=false,autoDirty=false,autoForce=false;std::uint64_t autoRevision=0;float autoScale=1;
         auto requestedSize=[&control,&autoScale](UINT outputWidth,UINT outputHeight){const bool window=control.renderWidth==0||control.renderHeight==0;
             const UINT w=window?outputWidth:UINT(control.renderWidth),h=window?outputHeight:UINT(control.renderHeight);
@@ -467,16 +471,17 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             profile.Mark(3);
             if(control.focusSelection&&host.authoring){DirectX::XMFLOAT3 center;float radius=0;if(authoredBuilder.Bounds(host.authoring->selected,center,radius)){const auto forward=camera.GetForward();float distance=radius*3.f+1;camera.LookAt({center.x-forward.x*distance,center.y-forward.y*distance,center.z-forward.z*distance},center);if(pipeline)pipeline->ResetTaaHistory();}control.focusSelection=false;}
             if(host.authoring&&!host.previewOnly&&rtMode&&authored.GetObjects().empty())throw std::runtime_error("Standalone RT scene has no traceable geometry. Stop Run and add a mesh.");
-            {const bool wanted=!host.previewOnly&&control.autoQuality;const bool rtPath=control.renderer==RendererMode::RayTracing&&status.rtSupported&&!runRtFailed;
+            {const bool wanted=control.autoQuality,preview=host.previewOnly;const bool rtPath=control.renderer==RendererMode::RayTracing&&status.rtSupported&&!runRtFailed;
              // DLSS SR is the resolution lever when it can run (hair reconstruction needs DLSS off).
-             const bool dlssLever=device.Dlss()&&device.Dlss()->SuperResolutionSupported()&&!(control.rtHairReconstruction&&control.rtNativeHair);
+             const bool dlssLever=!preview&&device.Dlss()&&device.Dlss()->SuperResolutionSupported()&&!(control.rtHairReconstruction&&control.rtNativeHair);
              if(wanted&&!autoActive){autoActive=true;autoUser=autoWritten=AutoQualityFields::From(control);autoRevision=control.revision;
-              // Start one level down on RT without DLSS or on GPUs before Ada (no opacity micromaps: RTX 20 / 30, other vendors).
-              static const bool ada=D3D12Omm::Supported(device.GetDevice());autoQuality.Reset(rtPath&&(!dlssLever||!ada)?1:0);autoDirty=true;}
-             if(wanted&&control.revision!=autoRevision){autoUser.Merge(control,autoWritten);autoRevision=control.revision;autoDirty=true;}
-             if(wanted&&autoDirty){float scale=1;const auto next=ReduceQuality(autoUser,autoQuality.Level(),rtPath,dlssLever,scale);next.To(control);autoWritten=next;autoScale=scale;autoDirty=false;autoForce=true;}
-             if(!wanted&&autoActive){autoUser.Merge(control,autoWritten);autoUser.To(control);autoActive=false;autoScale=1;autoForce=true;}
-             status.autoQualityLevel=autoActive?unsigned(autoQuality.Level()):0;status.renderScale=autoScale;}
+              // The hardware tier picks the starting level (integrated graphics start low); measurement moves it from there.
+              autoQuality.Reset(preview?PreviewStartLevel(hardwareTier):StartLevel(hardwareTier,rtPath,dlssLever));autoDirty=true;}
+             // The editor preview only scales its resolution; it never rewrites the scene's graphics settings.
+             if(wanted&&!preview&&control.revision!=autoRevision){autoUser.Merge(control,autoWritten);autoRevision=control.revision;autoDirty=true;}
+             if(wanted&&autoDirty){float scale=PreviewScale(autoQuality.Level());if(!preview){const auto next=ReduceQuality(autoUser,autoQuality.Level(),rtPath,dlssLever,scale);next.To(control);autoWritten=next;}autoScale=scale;autoDirty=false;autoForce=true;}
+             if(!wanted&&autoActive){if(!preview){autoUser.Merge(control,autoWritten);autoUser.To(control);}autoActive=false;autoScale=1;autoForce=true;}
+             status.autoQualityLevel=autoActive?unsigned(autoQuality.Level()):0;status.renderScale=autoScale;status.hardwareTier=unsigned(hardwareTier);}
             const auto requested=requestedSize(width,height);const UINT requestedWidth=requested.first,requestedHeight=requested.second;
             if(renderWidth!=requestedWidth||renderHeight!=requestedHeight) {
                 commandContext.WaitForGpu(); display.Resize(requestedWidth,requestedHeight,width,height);
@@ -729,6 +734,15 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                 autoDirty=true;status.message="Auto quality level "+std::to_string(autoQuality.Level())+" (GPU "+std::to_string(int(status.gpuMilliseconds*10+.5)/10.0).substr(0,5)+" ms, target "+std::to_string(int(control.targetFps))+" fps).";Log::Info(status.message.c_str());}
             if(host.frameReady)host.frameReady(status);
             profile.Mark(9);profile.End();
+            // Editor preview cap: the preview has no vsync, so uncapped it kept a weak GPU (and laptop fans) at 100%.
+            // 120 fps while an Engine999 window is in front, 30 behind other apps; validation runs (E999_BACKGROUND) stay uncapped.
+            if(host.previewOnly&&!BackgroundMode()){DWORD owner=0;if(const HWND front=GetForegroundWindow())GetWindowThreadProcessId(front,&owner);
+             status.previewFpsCap=owner==GetCurrentProcessId()?120u:30u;const auto until=previewFrameStart+std::chrono::microseconds(1000000/status.previewFpsCap);
+             // High-resolution waitable timer: plain Sleep rounds up to the 15.6 ms system tick.
+             static const HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
+             for(auto now=std::chrono::steady_clock::now();now<until;now=std::chrono::steady_clock::now()){const auto left=std::chrono::duration_cast<std::chrono::microseconds>(until-now).count();
+              if(left>1500){LARGE_INTEGER due{};due.QuadPart=-LONGLONG(left-1000)*10;if(timer&&SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE))WaitForSingleObject(timer,INFINITE);else Sleep(1);}else SwitchToThread();}}
+            previewFrameStart=std::chrono::steady_clock::now();
         }
 
         commandContext.WaitForGpu();if(device.Dlss()){device.Dlss()->DisableGeneration();device.Dlss()->FreeSuperResolution();}

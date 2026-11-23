@@ -45,5 +45,14 @@ int main(){try{
  q.Reset(0);Run(q,6,0,30,target);Need(q.Level()>=1,"frame-time fallback did not lower quality");
  // Upper bound.
  q.Reset(5);Need(Run(q,6,40,40,target)==0&&q.Level()==5,"went past the last level");
- std::puts("Auto quality ladder, hysteresis, CPU-bound guard, merge and oscillation guard passed.");return 0;
+ // Hardware tiers: RTX 5090 / 4070 high, RTX 2080 Ti / 3090 / Radeon mid, 4 GB cards low, integrated graphics last.
+ constexpr std::uint64_t GiB=1ull<<30;
+ Need(HardwareTier({32*GiB,false,true})==0&&HardwareTier({12*GiB,false,true})==0,"Ada tier");
+ Need(HardwareTier({11*GiB,false,false})==1&&HardwareTier({24*GiB,false,false})==1&&HardwareTier({8*GiB,false,true})==1,"mid tier");
+ Need(HardwareTier({4*GiB,false,false})==2,"low tier");
+ Need(HardwareTier({512ull<<20,true,false})==3&&HardwareTier({4*GiB,true,false})==3&&HardwareTier({1*GiB,false,false})==3,"integrated tier");
+ Need(StartLevel(0,true,true)==0&&StartLevel(0,true,false)==1&&StartLevel(1,true,true)==1&&StartLevel(2,true,true)==3&&StartLevel(3,true,true)==5,"RT start levels");
+ Need(StartLevel(0,false,true)==0&&StartLevel(1,false,false)==0&&StartLevel(2,false,false)==1&&StartLevel(3,false,false)==2,"raster start levels");
+ Need(PreviewStartLevel(3)==2&&PreviewScale(0)==1&&PreviewScale(2)==.7f&&PreviewScale(9)==.5f,"preview scale");
+ std::puts("Auto quality ladder, hysteresis, CPU-bound guard, merge, oscillation guard and hardware tiers passed.");return 0;
 }catch(const std::exception& e){std::printf("AutoQualityTests failed: %s\n",e.what());return 1;}}

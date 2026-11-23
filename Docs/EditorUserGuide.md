@@ -546,7 +546,7 @@ Engine.rb의 직접적인 그래픽 설정을 저장하면 미리보기가 다�
 | environment / sun | 환경과 태양 설정 |
 | vsync | 수직 동기화 |
 | renderer / resolution / width / height | 렌더 경로·해상도 |
-| auto_quality / target_fps | Run에서 GPU가 목표 FPS(20..240, 기본 60)를 못 맞추면 품질을 자동으로 낮춤 (아래 참고) |
+| auto_quality / target_fps | GPU 사양에 맞춰 시작하고, Run에서 GPU가 목표 FPS(20..240, 기본 60)를 못 맞추면 품질을 자동으로 낮춤. 에디터 미리보기는 해상도만 조절 (아래 참고) |
 
 ### 자동 품질 (auto_quality)
 
@@ -560,9 +560,22 @@ Engine.rb의 직접적인 그래픽 설정을 저장하면 미리보기가 다�
 | 4 | DLSS Ultra Performance (50%) | 렌더 해상도 70% |
 | 5 | bounces 1, ReSTIR GI·moving GI spatial 끔 | 렌더 해상도 60%, AO·투과 끔 |
 
-- RTX 20 / 30 시리즈, 다른 회사 GPU, DLSS가 없는 GPU의 RT는 1단계에서 시작합니다.
+- 시작 단계는 GPU 사양(hardware tier)으로 정합니다. 그 뒤로는 측정값에 따라 오르내립니다.
+
+| Hardware tier | 기준 | RT 시작 | Raster 시작 |
+|---|---|---|---|
+| high | RTX 40 / 50 (Ada 이후), 전용 메모리 10 GiB 이상 | 0 | 0 |
+| mid | 그 밖의 외장 GPU, 6 GiB 이상 (RTX 20 / 30, Radeon, Arc, RTX 4060) | 1 | 0 |
+| low | 외장 GPU, 6 GiB 미만 (GTX 16, RTX 3050 4 GB) | 3 | 1 |
+| integrated | Intel / AMD 내장 그래픽 또는 2 GiB 미만 | 5 | 2 |
+
+- DLSS가 없는 GPU의 RT는 최소 1단계에서 시작합니다.
 - CPU가 병목일 때(GPU 시간이 프레임 시간보다 한참 짧을 때)는 화질을 낮춰도 빨라지지 않으므로 낮추지 않습니다.
-- 에디터 미리보기에는 적용되지 않습니다. 기존 프로젝트는 이 줄이 없으면 꺼진 상태(false)로 동작합니다.
+- 에디터 미리보기에서는 장면 설정은 그대로 두고 미리보기 렌더 해상도만 조절합니다(100/85/70/60/50%). 미리보기 시작 단계는 high·mid 0, low 1, integrated 2입니다.
+- Performance 패널에 hardware tier, 현재 단계, render scale이 표시되고, 세션 로그 처음에 `Hardware tier: …` 줄이 남습니다.
+- 기존 프로젝트는 이 줄이 없으면 꺼진 상태(false)로 동작합니다.
+
+에디터 미리보기는 auto_quality와 상관없이 Engine999 창이 앞에 있을 때 120 fps, 다른 프로그램이 앞에 있을 때 30 fps로 제한됩니다(전에는 제한이 없어 약한 GPU나 노트북이 항상 100%로 돌았습니다). Run과 내보낸 게임은 이 제한을 받지 않습니다.
 
 이것들은 범용 Inspector 항목이 아니라 스크립트 설정입니다. RT는 래스터의 GTAO·SSR·TAA 결과를 빛 계산 입력으로 사용하지 않습니다. 재질의 투명도 등 모델 데이터도 해당 렌더러 지원 범위에 맞춰 준비해야 합니다.
 

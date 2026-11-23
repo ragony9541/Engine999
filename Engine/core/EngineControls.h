@@ -93,6 +93,8 @@ struct EngineStatus {
  unsigned width=0,height=0,renderWidth=0,renderHeight=0;
  // graphics.auto_quality: current level (0 = script settings .. 5) and the render scale it applies.
  unsigned autoQualityLevel=0;float renderScale=1;
+ // Hardware tier of the GPU (AutoQuality.h: 0 high, 1 mid, 2 low, 3 integrated) and the editor preview frame cap (0 = none).
+ unsigned hardwareTier=0,previewFpsCap=0;
  double frameMilliseconds=0,gpuMilliseconds=0;std::array<double,12> gpuPassMilliseconds{};bool gpuTimingValid=false;
     bool rtSupported=false, paused=false;
  std::array<float,3> cameraPosition{};std::array<float,16> viewProjection{};std::array<float,3> cameraForward{},cameraUp{};float cameraFov=45;

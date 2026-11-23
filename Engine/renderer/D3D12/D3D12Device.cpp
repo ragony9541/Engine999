@@ -69,6 +69,10 @@ namespace e999
         std::string memoryMessage="Dedicated video memory: "+std::to_string(memoryGiB)+" GiB";
         Log::Info(memoryMessage.c_str());
         Log::Info("D3D12 device created.");
+        m_AdapterInfo.vendorId=description.VendorId;m_AdapterInfo.deviceId=description.DeviceId;m_AdapterInfo.dedicatedBytes=description.DedicatedVideoMemory;
+        m_AdapterInfo.sharedBytes=description.SharedSystemMemory;if(converted>0)m_AdapterInfo.name=gpuName;
+        D3D12_FEATURE_DATA_ARCHITECTURE architecture{};
+        if(SUCCEEDED(m_Device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE,&architecture,sizeof(architecture))))m_AdapterInfo.uma=architecture.UMA!=FALSE;
         D3D12_FEATURE_DATA_D3D12_OPTIONS5 options{};
         if(SUCCEEDED(m_Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5,&options,sizeof(options))))m_RaytracingTier=options.RaytracingTier;
         Log::Info(m_RaytracingTier>=D3D12_RAYTRACING_TIER_1_1?"DXR tier 1.1 supported."
