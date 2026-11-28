@@ -429,7 +429,9 @@ namespace e999
             {
                 Require(p.type == cgltf_primitive_type_triangles && !p.has_draco_mesh_compression && p.targets_count <= MaxMorphTargets,
                     "Only uncompressed TRIANGLES and up to twelve morph targets per part are supported.");
-                Require(p.extensions_count == 0 && p.mappings_count == 0, "Primitive extensions/material variants are unsupported.");
+                Require(p.extensions_count == 0, "Primitive extensions are unsupported.");
+                // Material variants (CAD configurations / appearances): the default material is used.
+                if (p.mappings_count) result.warnings.push_back("Material variants were ignored; each part uses its default material.");
                 std::size_t count = 0;
                 for (cgltf_size i = 0; i < p.attributes_count; ++i)
                 {
@@ -686,8 +688,12 @@ namespace e999
           auto [found,added]=binds.emplace(skin.joints[j],m);if(!added)for(int k=0;k<16;++k)Require(std::abs(found->second[k]-m[k])<=1e-4f*std::max(1.f,std::abs(m[k])),"Import one skeleton per GLB (skins disagree on a joint's bind pose).");}}}
         Require(data->nodes_count <= 65536 && data->accessors_count <= 1000000, "GLB scene is too large.");
         for (cgltf_size i = 0; i < data->extensions_required_count; ++i)
+        {
+            Require(std::strcmp(data->extensions_required[i], "KHR_draco_mesh_compression") != 0,
+                "Draco-compressed GLB. Export again with Draco compression off (SOLIDWORKS: Tools > Options > System Options > Export > Extended Reality; Blender: glTF export > Compression).");
             Require(std::strcmp(data->extensions_required[i], "KHR_materials_ior") == 0 || std::strcmp(data->extensions_required[i], "KHR_texture_transform") == 0,
                 std::string("Unsupported required extension: ") + data->extensions_required[i]);
+        }
         for (cgltf_size i = 0; i < data->buffer_views_count; ++i)
             Require(!data->buffer_views[i].has_meshopt_compression, "Meshopt compression is unsupported.");
         Require(cgltf_validate(data.get()) == cgltf_result_success, "GLB structure/accessor validation failed.");
@@ -704,7 +710,7 @@ namespace e999
         { char* value = nullptr; size_t length = 0; if (_dupenv_s(&value, &length, "E999_CONVERT_HEIGHT") == 0 && value) { importer.heightMaps = value[0] != '0'; std::free(value); } } // =0: no parallax height maps
         {std::random_device random;fs::create_directories(output.parent_path());for(int i=0;i<32&&importer.spill.empty();++i){auto candidate=output.parent_path()/(".e999-spill-"+std::to_string(random()));if(fs::create_directory(candidate))importer.spill=candidate;}Require(!importer.spill.empty(),"Cannot create texture spill folder.");}
         struct Spill{fs::path path;~Spill(){std::error_code ignored;fs::remove_all(path,ignored);}} spill{importer.spill};
-        std::set<const cgltf_node*> seen; std::size_t zeroScaleObjects = 0;
+        std::set<const cgltf_node*> seen; std::size_t zeroScaleObjects = 0, lineParts = 0;
         std::function<void(const cgltf_node*, const XMMATRIX&, unsigned)> visit;
         visit = [&](const cgltf_node* node, const XMMATRIX& parent, unsigned depth)
         {
@@ -725,7 +731,9 @@ namespace e999
             if (hidden) ++zeroScaleObjects;
             if (node->mesh && !hidden)
                 for (cgltf_size i = 0; i < node->mesh->primitives_count; ++i)
-                    importer.Primitive(node->mesh->primitives[i], world,
+                    // CAD exports (SOLIDWORKS extended reality) can add edge lines and points: only triangles are geometry.
+                    if (node->mesh->primitives[i].type != cgltf_primitive_type_triangles) ++lineParts;
+                    else importer.Primitive(node->mesh->primitives[i], world,
                         std::string(node->name ? node->name : "Object") + "_" + std::to_string(i),node->skin,node);
             } catch (const std::exception& error) {
                 const std::string message = error.what();
@@ -748,6 +756,7 @@ namespace e999
         importer.result.materials = importer.asset.materials.size();
         importer.result.objects = importer.asset.objects.size();
         auto& warnings = importer.result.warnings;
+        if (lineParts) warnings.push_back(std::to_string(lineParts) + " line / point / strip parts (CAD edges) were skipped; only triangles are imported.");
         if (zeroScaleObjects) warnings.push_back(std::to_string(zeroScaleObjects) + " zero-scale (hidden) objects were skipped.");
         if (repairedVectors) warnings.push_back(std::to_string(repairedVectors) + " degenerate normals / tangents were replaced.");
         std::sort(warnings.begin(), warnings.end()); warnings.erase(std::unique(warnings.begin(), warnings.end()), warnings.end());

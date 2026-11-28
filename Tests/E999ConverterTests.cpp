@@ -128,6 +128,11 @@ int main(int argc, char** argv)
         {const auto hidden=e999::ConvertGlb(input,directory/"zeroscale.E999");Check(hidden.objects==1&&!hidden.warnings.empty(),"Zero-scale node was not skipped with a warning");}
         Glb(input,Replace(Replace(json,"\"scale\":[2,3,4]","\"scale\":[0,3,4]"),"\"scale\":[-2,3,4]","\"scale\":[0,3,4]"),bin);
         Reject([&]{e999::ConvertGlb(input,directory/"allhidden.E999");});
+        // CAD exports (SOLIDWORKS extended reality): edge LINES parts are skipped with a warning, Draco names the exporter setting.
+        Glb(input,Replace(json,"\"indices\":3,\"material\":0}]","\"indices\":3,\"material\":0},{\"attributes\":{\"POSITION\":0},\"mode\":1}]"),bin);
+        {const auto cad=e999::ConvertGlb(input,directory/"cadlines.E999");Check(cad.objects==2&&std::any_of(cad.warnings.begin(),cad.warnings.end(),[](auto& w){return w.find("CAD edges")!=std::string::npos;}),"CAD edge lines were not skipped with a warning");}
+        Glb(input,Replace(json,"\"asset\":{","\"extensionsUsed\":[\"KHR_draco_mesh_compression\"],\"extensionsRequired\":[\"KHR_draco_mesh_compression\"],\"asset\":{"),bin);
+        {bool named=false;try{e999::ConvertGlb(input,directory/"draco.E999");}catch(const std::exception& e){named=std::string(e.what()).find("Draco compression off")!=std::string::npos;}Check(named,"Draco GLB error does not explain the exporter setting");}
         bad(Replace(json,"\"children\":[1,2]","\"children\":[0,1,2]"),bin);
         bad(Replace(json,"\"TEXCOORD_0\":2","\"TEXCOORD_1\":2"),bin);
         bad(Replace(json,"\"componentType\":5123","\"componentType\":5126"),bin);
