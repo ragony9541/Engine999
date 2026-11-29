@@ -241,21 +241,25 @@ end
 
 `configure_graphics`에 값을 직접 씁니다. 에디터 미리보기가 코드를 실행하지 않고 읽기 때문에 변수, 조건문, 함수 호출은 미리보기에 반영되지 않습니다.
 
+그래픽 품질은 엔진이 정합니다. 스크립트에는 품질 preset 한 줄과 장면 분위기만 씁니다.
+
 ```ruby
 def configure_graphics
-  graphics.use_rt = true               # true = RT, false = Raster
-  graphics.resolution = :window        # 창/뷰포트 크기를 따름. 고정하려면 [2560, 1440]
-  graphics.rt.restir_di = true         # 기능마다 한 줄: true / false
-  graphics.rt.exposure = 1.5           # RT에서만 적용
-  graphics.raster.exposure = -0.3      # Raster에서만 적용
-  graphics.auto_quality = true         # Run 중 GPU가 느리면 품질 자동 조절
+  graphics.preset = :auto              # 권장: GPU에 맞춰 :ultra / :high / :medium / :low
   graphics.target_fps = 60             # auto_quality가 맞추는 FPS (20..240)
+  graphics.resolution = :window        # 창/뷰포트 크기를 따름. 고정하려면 [2560, 1440]
+  graphics.time_of_day = 18.0          # 장면 분위기: 하늘·시간은 Raster와 RT에 함께 적용
+  graphics.clouds = 0.3
+  graphics.rt.exposure = 0.5           # RT에서만 적용 (자동 노출 보정)
+  graphics.raster.exposure = -0.3      # Raster에서만 적용
 end
 ```
 
+`graphics.preset = :auto`는 RTX 40/50에서 `:ultra`(RT), RTX 20/30·Radeon·Arc에서 `:high`, 전용 메모리 6 GiB 미만에서 `:medium`, 내장 그래픽에서 `:low`를 고르고 `graphics.auto_quality`를 켭니다. 모든 preset은 Engine999 표준 그래픽 값을 먼저 적용하므로, 다른 줄이 없어도 화면이 완성되어 있습니다.
+
 `graphics.auto_quality = true`이면 Run 중 GPU가 `target_fps`를 못 맞출 때 DLSS 단계나 렌더 해상도, bounces, SSR 같은 비싼 옵션을 한 단계씩 낮추고, 여유가 생기면 다시 올립니다. 스크립트에 적은 값보다 높아지지는 않습니다. 시작 단계는 GPU 사양(hardware tier: high / mid / low / integrated)으로 정하고, 에디터 미리보기에서는 해상도만 조절합니다. 단계별 내용은 에디터 사용 설명서의 "자동 품질"을 보세요.
 
-Raster와 RT는 설정이 따로 저장됩니다. 새 프로젝트의 `Scripts/Engine.rb`에는 쓸 수 있는 옵션이 전부 한 줄씩 값과 함께 들어 있고(기본값은 Ultra 품질), 줄 끝 주석에 범위가 적혀 있습니다. `#`으로 시작하는 줄은 적용되지 않습니다. 품질 묶음을 한 줄로 고르는 `graphics.preset = :high`(`:ultra` / `:high` / `:medium` / `:low`)도 쓸 수 있으며, 그 줄보다 **아래**에 쓴 줄이 우선합니다.
+세부 옵션(`graphics.raster.ssr`, `graphics.rt.bounces` 등 약 140개)은 바꾸지 않는 것을 권장합니다. 꼭 필요하면 `Docs/GraphicsReference.md`에서 줄을 복사해 preset 줄 **아래**에 붙이세요. Raster와 RT 설정은 따로 저장되고, preset 줄보다 아래에 쓴 줄이 우선합니다.
 
 ### 이동과 물리
 

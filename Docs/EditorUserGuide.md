@@ -477,11 +477,14 @@ end
 
 ### 그래픽 프리셋
 
-새 프로젝트는 손대지 않아도 보기 좋은 화면에서 시작합니다. 물리 하늘과 태양이 켜져 있고(RT·Raster 모두), RT는 자동 노출(화면 밝기 히스토그램의 중간~밝은 부분을 재서 맞춤)과 약한 색 보정(대비·채도 1.1, 따뜻함 0.05)을 씁니다. 실내라서 하늘이 필요 없으면 `graphics.rt.sky = false`, 자동 노출 대신 직접 정하려면 `graphics.rt.auto_exposure = false`와 `graphics.rt.exposure`(EV)를 쓰세요. 기존 프로젝트의 `Engine.rb`는 바뀌지 않으므로, 같은 화면을 원하면 위 줄들을 새 템플릿 값으로 옮겨 적습니다.
+그래픽 품질은 엔진이 정합니다(Unity의 Quality 설정처럼 바꿀 수는 있지만, 직접 바꾸지 않는 것을 권장합니다). 새 프로젝트의 `configure_graphics`에는 `graphics.preset = :auto` 한 줄과 장면 분위기 몇 줄(물리 하늘·시각·태양 방향·위도·연무·구름·노출)만 있습니다.
 
-새 프로젝트의 `configure_graphics`는 기능마다 한 줄씩 값을 적어 둡니다(기본값은 `:ultra` 품질). `#`으로 시작하는 줄은 설명일 뿐 적용되지 않으므로, 기능을 바꾸려면 그 줄의 값을 바꿉니다. 품질 묶음을 한 번에 바꾸려면 Graphics 패널의 **Apply preset**을 누르세요. 선택한 프리셋 값이 각 줄에 그대로 써집니다.
-
-직접 `graphics.preset = :high` 같은 줄을 쓰는 방식도 계속 동작합니다. 이 줄은 옵션을 묶음 값으로 정하고, 그 **아래**에 적힌 줄이 다시 우선합니다. 그래서 줄마다 값이 적힌 새 템플릿에서는 프리셋 줄을 맨 위에 두면 아래 줄들이 모두 덮어쓰므로 효과가 없습니다. 노출·하늘·HDRI·안개 밀도·블룸 세기 같은 장면 분위기 값은 프리셋이 바꾸지 않습니다.
+- `:auto`(권장)는 이 PC의 GPU로 프리셋을 고릅니다: RTX 40/50(10 GiB 이상) `:ultra`, RTX 20/30·Radeon·Arc 등 `:high`, 전용 메모리 6 GiB 미만 `:medium`, 내장 그래픽 `:low`. `graphics.auto_quality`도 켭니다. 게임을 받은 사람의 PC에서 다시 고르므로, 같은 게임이 PC마다 알맞은 품질로 실행됩니다.
+- 모든 프리셋은 먼저 **Engine999 표준 그래픽**(옛 템플릿에 줄마다 적혀 있던 값: 물리 하늘, RT 자동 노출과 약한 색 보정, 안개, 블룸 등)을 적용하고 그 위에 품질 값을 씁니다. 그래서 다른 줄이 없어도 화면이 완성되어 있습니다.
+- 장면 분위기 줄 `graphics.sky / time_of_day / sun_azimuth / latitude / sky_haze / clouds`는 Raster와 RT에 함께 적용됩니다. 노출은 렌더러마다 다르므로 `graphics.raster.exposure`와 `graphics.rt.exposure`가 따로 있습니다.
+- 세부 옵션(약 140개)은 `Docs/GraphicsReference.md`에 표준 값·범위·켜는 법과 함께 있습니다. 바꿀 줄만 복사해 preset 줄 **아래**에 붙이면 우선합니다(위에 두면 preset이 덮어씀). auto_quality는 그 값보다 품질을 올리지 않습니다.
+- 예전 프로젝트처럼 모든 옵션이 한 줄씩 적힌 스크립트도 그대로 동작합니다. 기존 `Engine.rb`는 자동으로 바뀌지 않습니다.
+- 다른 사양의 PC를 흉내 내려면 환경 변수 `E999_FORCE_HARDWARE_TIER=0..3`(0 high, 1 mid, 2 low, 3 integrated)을 두고 에디터를 켜세요.
 
 | 프리셋 | 렌더러 | 조명 | 내용 |
 |---|---|---|---|
@@ -497,18 +500,19 @@ def configure_graphics
 end
 ```
 
-`graphics.rt` 그룹 값도 `:ultra` 외 프리셋에서 함께 정해지므로 RT로 바꿔 실행해도 같은 등급이 유지됩니다. 지원 값은 `:ultra`, `:high`, `:medium`, `:low`입니다.
+`graphics.rt` 그룹 값도 `:ultra` 외 프리셋에서 함께 정해지므로 RT로 바꿔 실행해도 같은 등급이 유지됩니다. 지원 값은 `:auto`, `:ultra`, `:high`, `:medium`, `:low`입니다.
 
 ### Graphics 패널
 
 **View → Graphics** 패널은 Viewport 옆에 붙어 있고 DLSS 패널과 같은 탭 묶음입니다. 값을 바꾸면 미리보기와 실행 중인 게임에 바로 적용되고 `Scripts/Engine.rb`에도 **바로 저장**됩니다. 체크박스는 누르는 순간, 숫자 칸은 **Enter**를 누르거나 칸을 벗어날 때 저장합니다(화살표·휠로 바꾸는 동안은 미리보기만 바뀜). 값이 그대로면 파일을 다시 쓰지 않습니다.
 
 - **Viewport preview**: 편집 미리보기를 프로젝트 렌더러 / 래스터 / RT로 바꿉니다(DLSS 패널의 같은 항목과 연동, Run과 Engine.rb는 바꾸지 않음).
-- **Preset / Apply preset**: 선택한 프리셋의 값을 Engine.rb `configure_graphics`의 옵션 줄과 `graphics.use_rt` 줄에 씁니다(실행 중이면 바로 다시 읽음). 활성 `graphics.preset` 줄이 있는 예전 스크립트는 그 줄만 바꿉니다.
+- **Quality / Apply**: Auto(권장)·Ultra·High·Medium·Low. Engine.rb의 `graphics.preset` 줄을 바꿉니다(실행 중이면 바로 다시 읽음). 아래 줄에 이 PC의 등급과 Auto가 고르는 품질이 보입니다. preset 줄이 없는 예전 스크립트에서 Ultra~Low는 그 값을 옵션 줄과 `graphics.use_rt` 줄에 쓰고, Auto는 preset 줄을 맨 위에 넣습니다(아래 옵션 줄이 계속 우선).
 - **Preview: Final quality**: 편집 미리보기를 게임과 같은 최종 품질로 그립니다.
-- Raster / Sky 항목: 반사·AO·블룸·안개·빛줄기·로컬 그림자·노출·환경광·태양광·물리 하늘(시각·태양 방향 0..360도·구름·연무)·HDRI. 물리 하늘은 두 렌더러가 함께 씁니다.
-- Ray tracing 항목: GI·반사 횟수(1..8)·ReSTIR DI/GI·SHaRC·Ray Reconstruction·NRD·누적·고급 유리·볼륨·자동 노출·RT 노출(-10..10 EV, 자동 노출이면 보정값)·태양/하늘 밝기(0..100). RT 미리보기나 RT Run에서 보입니다(편집 미리보기 렌더러는 DLSS 패널의 Viewport preview). **All RT / DLSS options…**는 나머지 모든 RT 옵션이 있는 DLSS 패널을 엽니다.
-- 저장 위치: Raster 항목은 `graphics.raster.*`, Ray tracing 항목은 `graphics.rt.*`, 물리 하늘·HDRI는 두 줄 모두, 블룸·안개는 지금 화면에 보이는 렌더러 쪽 줄에 씁니다. 줄이 없으면 `configure_graphics` 끝에 추가합니다. Probe spacing은 에디터 설정이라 파일에 쓰지 않습니다.
+- **Scene look**: 물리 하늘(시각·태양 방향 0..360도·구름·연무, 두 렌더러 공통)·Raster 노출·RT 노출(-10..10 EV, 자동 노출 보정값)·블룸 세기·안개 밀도·HDRI. 게임마다 정하는 값이라 자유롭게 바꿉니다.
+- **Baked lighting**: High·Medium·Low가 쓰는 구운 조명(Bake lighting 버튼, 구운 조명 노출, 프로브 간격).
+- **Advanced (not recommended)**: 기본으로 접혀 있습니다. 펼치면 경고와 함께 반사·AO·블룸/안개 켜기·빛줄기·로컬 그림자·환경광·태양광·구운 조명 사용, RT의 GI·반사 횟수(1..8)·ReSTIR DI/GI·SHaRC·Ray Reconstruction·NRD·누적·고급 유리·볼륨·자동 노출·태양/하늘 밝기(0..100)가 보입니다. preset 값을 모든 PC에서 덮어쓰므로 권장하지 않습니다. **All RT / DLSS options…**는 나머지 모든 RT 옵션이 있는 DLSS 패널을 엽니다.
+- 저장 위치: Raster 항목은 `graphics.raster.*`, Ray tracing 항목은 `graphics.rt.*`, 물리 하늘은 `graphics.time_of_day` 같은 공통 줄(없으면 두 렌더러 줄 모두), HDRI는 두 줄 모두, 블룸·안개는 지금 화면에 보이는 렌더러 쪽 줄에 씁니다. 줄이 없으면 `configure_graphics` 끝에 추가합니다. Probe spacing은 에디터 설정이라 파일에 쓰지 않습니다.
 
 ### 구운 조명(Baked lighting)
 

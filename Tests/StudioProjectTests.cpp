@@ -1,6 +1,7 @@
 #include "Editor/project/ProjectDocument.h"
 #include "Engine/authoring/Hierarchy.h"
 #include "Editor/scripting/RubyRunner.h"
+#include "Engine/core/HardwareProbe.h"
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -20,8 +21,11 @@ int main(){try{
  EngineControls preview;output.clear();ruby.Start(root,loaded.session,&preview,true);begin=GetTickCount64();while(!ruby.Ready()&&GetTickCount64()-begin<3000){if(!ruby.Tick(loaded.session,.1,output))throw std::runtime_error("Preview executed gameplay: "+output);Sleep(1);}if(!ruby.Ready()||preview.rtCharacter||preview.rtTextureFilter!=3||preview.rtGiPtTemporal||preview.rtGiMotionSpatial||!preview.rtSharc||preview.rtSharcScale!=128||!preview.rtNrd||!preview.rtAdvancedGlass||!preview.rtAdvancedVolume||!preview.rtDof||!preview.rtMotionBlur||!preview.rtReStirPt||!preview.rtReGir||!preview.rtMegaGeometry||std::abs(preview.rtGlassDispersion-.01f)>1e-6f||preview.rtFocusDistance!=8||preview.rtVolumeBounces!=3||!preview.rtReStirGi||preview.rtDenoise||preview.rtGi||preview.rtBounces!=5||!preview.ao||preview.exposure!=-.25f||preview.renderWidth!=2560||preview.renderHeight!=1440)throw std::runtime_error("Preview graphics parsing failed.");ruby.Stop();std::filesystem::remove(root/"Scripts/Engine.rb");
  // Exercise the actual grouped template through the child-process bridge in both modes.
  for(bool useRt:{false,true})for(bool previewOnly:{false,true}){
-  std::ifstream bundled(std::filesystem::path(executable).parent_path()/"Assets/Studio/Engine.rb");std::string text((std::istreambuf_iterator<char>(bundled)),{});if(text.empty())throw std::runtime_error("Bundled graphics template missing");
-  // Every option is its own line; the renderer switch picks the RT or Raster profile.
+  // The former full template (every option on its own line) is the reference block in Docs/GraphicsReference.md.
+  std::ifstream reference(std::filesystem::path(__FILE__).parent_path().parent_path()/"Docs/GraphicsReference.md",std::ios::binary);std::string doc((std::istreambuf_iterator<char>(reference)),{});
+  const auto from=doc.find("def configure_graphics"),to=doc.find("\n```",from);if(from==std::string::npos||to==std::string::npos)throw std::runtime_error("GraphicsReference.md full block missing");
+  std::string text=doc.substr(from,to-from)+"\n";
+  // The renderer switch picks the RT or Raster profile.
   auto selection=text.find("\n  graphics.use_rt = true ");if(selection==std::string::npos)throw std::runtime_error("Graphics template renderer line missing");text.replace(selection,25,useRt?"\n  graphics.use_rt = true ":"\n  graphics.use_rt = false");
   std::ofstream config(root/"Scripts/Engine.rb");config<<text;config.close();EngineControls actual;actual.bloom=false;actual.rtCharacter=false;actual.rtTextureFilter=3;actual.frameMultiplier=4;actual.dlssQuality=3;actual.halfFog=false;actual.rtExposure=2;output.clear();ruby.Start(root,roundtrip.session,&actual,previewOnly);begin=GetTickCount64();
   while(!ruby.Ready()&&GetTickCount64()-begin<4000){if(!ruby.Tick(roundtrip.session,0,output))throw std::runtime_error("Grouped graphics bridge failed: "+output);Sleep(1);}
@@ -30,6 +34,17 @@ int main(){try{
   else if(actual.halfFog||!actual.bakedLighting||actual.exposure!=-.3f||actual.bakedExposure!=1.5f||actual.aoSamples!=32||actual.ssrSteps!=72||actual.normalStrength!=.6f)throw std::runtime_error("Grouped Raster bridge failed");
   ruby.Stop();std::filesystem::remove(root/"Scripts/Engine.rb");
  }
+ // The bundled default script: graphics.preset = :auto follows the hardware tier (this PC, then a forced integrated tier).
+ for(const char* forced:{"","3"}){
+  SetEnvironmentVariableW(L"E999_FORCE_HARDWARE_TIER",*forced?L"3":nullptr);
+  std::filesystem::copy_file(std::filesystem::path(executable).parent_path()/"Assets/Studio/Engine.rb",root/"Scripts/Engine.rb",std::filesystem::copy_options::overwrite_existing);
+  EngineControls actual;output.clear();ruby.Start(root,roundtrip.session,&actual,true);begin=GetTickCount64();
+  while(!ruby.Ready()&&GetTickCount64()-begin<4000){if(!ruby.Tick(roundtrip.session,0,output))throw std::runtime_error("Default graphics script failed: "+output);Sleep(1);}
+  const int tier=e999::ProbeHardwareTier();const bool rt=tier==0;
+  if(!ruby.Ready()||!actual.autoQuality||actual.renderer!=(rt?RendererMode::RayTracing:RendererMode::Raster)||!actual.rtSky||actual.rtTimeOfDay!=10.f||(*forced&&(tier!=3||actual.gtao||actual.ssr||actual.exposure!=-.3f)))
+   throw std::runtime_error("Default script :auto preset did not follow the hardware tier");
+  ruby.Stop();std::filesystem::remove(root/"Scripts/Engine.rb");}
+ SetEnvironmentVariableW(L"E999_FORCE_HARDWARE_TIER",nullptr);
  {std::ofstream config(root/"Scripts/Engine.rb");config<<"def configure_graphics\n graphics.use_rt = false\n graphics.raster.bloom = false\n graphics.rt.bloom = true\n graphics.rt.exposure = 1.5\nend\n";}
  EngineControls overridePreview;output.clear();ruby.Start(root,roundtrip.session,&overridePreview,true,2);begin=GetTickCount64();while(!ruby.Ready()&&GetTickCount64()-begin<4000){if(!ruby.Tick(roundtrip.session,0,output))throw std::runtime_error(output);Sleep(1);}if(!ruby.Ready()||overridePreview.renderer!=RendererMode::Raster||!overridePreview.bloom||overridePreview.rtExposure!=1.5f)throw std::runtime_error("Preview override ignored grouped profile or changed Run renderer");ruby.Stop();std::filesystem::remove(root/"Scripts/Engine.rb");
  {std::ofstream spin(root/"Scripts/Spin.rb");spin<<"def update(dt)\nend\n";}

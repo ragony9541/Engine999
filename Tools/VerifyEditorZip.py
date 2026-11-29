@@ -27,7 +27,7 @@ manifest = {}
 PUBLIC_DOCS = {"Docs/ScriptGuide.md", "Docs/EditorUserGuide.md", "Docs/EditorSaving.md", "Docs/EditorWorkflow.md", "Docs/SceneEditing.md",
                "Docs/SceneLightingCamera.md", "Docs/SceneTransforms.md", "Docs/Gameplay.md", "Docs/GameSystems.md",
                "Docs/SkeletalAnimation.md", "Docs/ProductionTools.md", "Docs/Exporting.md", "Docs/E999Converter.md",
-               "Docs/AnatomicalEye.md", "Docs/GpuCompatibility.md"}
+               "Docs/AnatomicalEye.md", "Docs/GpuCompatibility.md", "Docs/GraphicsReference.md"}
 if (args.runtime / "omm-lib.dll").is_file():
     required.update({"omm-lib.dll", "omm.license.txt"})
 if (args.runtime / "libntc.dll").is_file():

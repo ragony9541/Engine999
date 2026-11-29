@@ -6,9 +6,14 @@ first=worker.index('class StudioGraphicsGroup');last=worker.index('class StudioP
 eval(worker[first...last],TOPLEVEL_BINDING,'Worker.rb')
 def need(ok,msg);raise msg unless ok;end
 template=File.read(root+'/Assets/Studio/Engine.rb',encoding:'UTF-8')
-# Every public graphics wire key must remain documented in the default script.
+# The default script is closed: one preset line plus the scene look. Every option lives in the reference doc,
+# whose block is the former full template (the engine's standard values).
+reference=File.read(root+'/Docs/GraphicsReference.md',encoding:'UTF-8')
+full=reference[/```ruby\r?\n(def configure_graphics\r?\n.*?\r?\nend)\r?\n```/m,1];need(full,'GraphicsReference.md lacks the full configure_graphics block')
+need(template.match?(/^  graphics\.preset = :auto /)&&!template.match?(/^\s*graphics\.use_rt\s*=/),'Template must use graphics.preset = :auto')
+need(template.scan(/^\s*graphics\./).size<=20,'Template must stay short (advanced options belong in Docs/GraphicsReference.md)')
 covered=[]
-template.scan(/^\s*(?:#\s*)?graphics\.(?:(raster|rt)\.)?(\w+)\s*=/).each do |scope,key|
+full.scan(/^\s*(?:#\s*)?graphics\.(?:(raster|rt)\.)?(\w+)\s*=/).each do |scope,key|
   key=key.to_sym
   if scope
     covered<<(scope=='rt' ? StudioGraphics::RT : StudioGraphics::RASTER).fetch(key)
@@ -16,24 +21,43 @@ template.scan(/^\s*(?:#\s*)?graphics\.(?:(raster|rt)\.)?(\w+)\s*=/).each do |sco
     covered.concat(key==:use_rt ? [:renderer] : key==:resolution ? [:width,:height] : [key])
   end
 end
-need((StudioGraphics::KEYS-covered).empty?,"Template lacks: #{StudioGraphics::KEYS-covered}")
+need((StudioGraphics::KEYS-covered).empty?,"GraphicsReference.md lacks: #{StudioGraphics::KEYS-covered}")
+# The standard values are exactly the reference lines (so a preset-only script looks like the old full template).
+{raster:StudioGraphics::STANDARD_RASTER,rt:StudioGraphics::STANDARD_RT}.each do |scope,standard|
+  lines=full.scan(/^\s*graphics\.#{scope}\.(\w+)\s*=\s*([^#\r\n]*?)\s*(?:#|\r?$)/).to_h { |k,v| [k.to_sym,PreviewGraphics.value(Ripper.sexp(v)[1][0])] }
+  need(lines==standard,"STANDARD_#{scope.upcase} differs from GraphicsReference.md: #{(lines.to_a-standard.to_a)+(standard.to_a-lines.to_a)}")
+end
 bridge=File.read(root+'/Engine/scripting/RubyRunner.cpp')
 StudioGraphics::KEYS.each { |key| need(bridge.include?('key=="'+key.to_s+'"'),"Bridge lacks #{key}") }
 app=File.read(root+'/Editor/qt/QtStudioApplication.cpp')
 comparison=app[app.index('static bool SameGraphics')...app.index('static bool SameGraphics')+12000]
 bridge.scan(/[bt]=&c\.(\w+)/).flatten.uniq.each { |field| need(comparison.include?("a.#{field}==b.#{field}"),"Preview sync lacks #{field}") }
-# Preview must match actual Ruby execution for both profiles without running game code.
-[false,true].each do |rt|
-  # Every option is an explicit line; the renderer switch alone selects the profile.
-  need(template.include?("\n  graphics.use_rt = true ")&&!template.match?(/^\s*graphics\.preset\s*=/),'Template must select options per line, not through an active preset')
-  script=template.sub("\n  graphics.use_rt = true ","\n  graphics.use_rt = #{rt} ");need(script!=template||rt,'Template renderer line missing')
+run_script=lambda do |script|
   runtime=StudioGraphics.new;context=Object.new;context.define_singleton_method(:graphics){runtime}
   context.instance_eval(script);context.send(:configure_graphics)
   Tempfile.create(['graphics','.rb']) do |f|
     f.write("raise 'game code must not run'\n"+script);f.flush
     preview=StudioGraphics.new;PreviewGraphics.load(f.path,preview)
-    need(preview.changes==runtime.changes,"Preview/runtime differ for #{rt}")
+    need(preview.changes==runtime.changes,'Preview/runtime differ')
   end
+  runtime
+end
+# :auto follows the hardware tier the engine publishes. A 5090 (tier 0) gets exactly the former full RT template,
+# a mid-tier PC the former template's Raster profile (high preset), weaker PCs medium / low.
+{'0'=>:ultra,'1'=>:high,'2'=>:medium,'3'=>:low,'x'=>:high}.each do |tier,name|
+  ENV['E999_HARDWARE_TIER']=tier;need(StudioGraphics.auto_preset==name,"Tier #{tier} did not pick #{name}")
+end
+[['0',true],['1',false]].each do |tier,rt|
+  ENV['E999_HARDWARE_TIER']=tier
+  closed=run_script.(template).drain;old=run_script.(full.sub(/^(  graphics\.use_rt = )true/){"#{$1}#{rt}"}).drain
+  need(closed[:auto_quality]==true&&closed==old,"Tier #{tier}: preset template differs from the full template: #{(closed.to_a-old.to_a)+(old.to_a-closed.to_a)}")
+end
+ENV['E999_HARDWARE_TIER']='3';low=run_script.(template).drain;need(low[:renderer]==:raster&&low[:gtao]==false&&low[:ssr]==false&&low[:exposure]==-0.3&&low[:rt_sky]==true,'Integrated tier did not get the low preset with the scene look')
+s=StudioGraphics.new;s.preset=:ultra;s.time_of_day=18.5;out=s.drain;need(out[:rt_time_of_day]==18.5,'graphics.time_of_day did not reach the RT profile');s.use_rt=false;need(s.drain[:rt_time_of_day]==18.5,'graphics.time_of_day did not reach the Raster profile')
+# Preview must match actual Ruby execution for both profiles without running game code (former full template).
+[false,true].each do |rt|
+  script=full.sub(/^(  graphics\.use_rt = )true/){"#{$1}#{rt}"};need(script!=full||rt,'Reference renderer line missing')
+  runtime=run_script.(script)
   output=runtime.drain
   need(output[:renderer]==(rt ? :rt : :raster),'Wrong renderer')
   need(output[:width]==0&&output[:height]==0,'Template resolution must follow the window')
@@ -67,9 +91,10 @@ f.use_rt=true;out=f.drain;need(out[:fluid]==true&&out[:fluid_cell_size]==0.02,'R
 rejected=false;begin;f.rt.fluid=1;rescue StandardError;rejected=true;end;need(rejected,'Non-boolean fluid switch accepted')
 # Presets: renderer, profile contents, later assignments override, invalid names rejected.
 p=StudioGraphics.new;p.preset=:ultra;out=p.drain;need(out[:renderer]==:rt&&out[:rt_restir_gi]==true&&out[:dlss_quality]==:quality&&out[:fluid_cell_size]==0.02,'Ultra preset wrong')
-p=StudioGraphics.new;p.preset=:high;p.raster.ssr=false;out=p.drain;need(out[:renderer]==:raster&&out[:gtao]==true&&out[:sun_scattering]==false&&out[:baked_lighting]==true&&out[:fluid]==false&&out[:ssr]==false&&!out.key?(:exposure),'High preset / override wrong')
+p=StudioGraphics.new;p.preset=:high;p.raster.ssr=false;out=p.drain;need(out[:renderer]==:raster&&out[:gtao]==true&&out[:sun_scattering]==false&&out[:baked_lighting]==true&&out[:fluid]==false&&out[:ssr]==false&&out[:exposure]==-0.3,'High preset / override wrong (presets apply the standard look)')
 p=StudioGraphics.new;p.preset=:low;out=p.drain;need(out[:gtao]==false&&out[:ssr]==false&&out[:local_shadows]==false,'Low preset wrong')
 StudioGraphics::PRESETS.each_value { |preset| [[:raster,StudioGraphics::RASTER],[:rt,StudioGraphics::RT]].each { |scope,map| preset[scope].each_key { |key| need(map.key?(key),"Preset key #{key} unknown") } } }
+ENV['E999_HARDWARE_TIER']='1';a=StudioGraphics.new;a.preset=:auto;need(a.preset==:auto&&a.drain[:auto_quality]==true,'Auto preset did not enable auto quality')
 rejected=false;begin;StudioGraphics.new.preset=:extreme;rescue StandardError;rejected=true;end;need(rejected,'Unknown preset accepted')
 # The editor's "Apply preset" writes per-line values from a table mirrored in GraphicsDock.cpp.
 dock=File.read(root+'/Editor/qt/tools/GraphicsDock.cpp',encoding:'UTF-8');table=dock[/GraphicsPresetTable=R"\((.*?)\)";/m,1];need(table,'GraphicsDock preset table missing')

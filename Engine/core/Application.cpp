@@ -5,6 +5,7 @@
 #include "Engine/renderer/D3D12/D3D12Dlss.h"
 #include "Engine/renderer/D3D12/D3D12Omm.h"
 #include "AutoQuality.h"
+#include "HardwareProbe.h"
 #include <numeric>
 #include "Engine/physics/PhysicsWorld.h"
 #include "Engine/fluid/FluidSimulation.h"
@@ -241,7 +242,8 @@ namespace e999
         // graphics.auto_quality (Run only): user = the script's values for the fields the controller lowers,
         // written = what the controller last stored in control (a different value later means the script changed it).
         // Opacity micromap caps mark Ada and newer (RTX 40 / 50); RTX 20 / 30 and other vendors lack them.
-        const int hardwareTier=HardwareTier({device.Adapter().dedicatedBytes,device.Adapter().uma,D3D12Omm::Supported(device.GetDevice())});
+        // E999_FORCE_HARDWARE_TIER=0..3 tries another class of PC (Ruby's :auto preset reads the same override).
+        const int hardwareTier=ForcedHardwareTier()>=0?ForcedHardwareTier():HardwareTier({device.Adapter().dedicatedBytes,device.Adapter().uma,D3D12Omm::Supported(device.GetDevice())});
         Log::Info((std::string("Hardware tier: ")+HardwareTierName(hardwareTier)+" ("+std::to_string(device.Adapter().dedicatedBytes>>20)+" MiB dedicated"+(device.Adapter().uma?", integrated":"")+").").c_str());
         auto previewFrameStart=std::chrono::steady_clock::now();
         AutoQuality autoQuality;AutoQualityFields autoUser,autoWritten;bool autoActive=false,autoDirty=false,autoForce=false;std::uint64_t autoRevision=0;float autoScale=1;

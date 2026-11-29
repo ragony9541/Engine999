@@ -71,12 +71,40 @@ class StudioGraphics
    medium:{renderer: :raster,raster:RASTER_BASE.merge(ao_samples:16,ssr_steps:48,half_fog:true),rt:RT_BASE.merge(bounces:2,restir_gi:false,sharc:true,fluid:false,dlss_quality: :balanced,advanced_glass:false)},
    low:{renderer: :raster,raster:RASTER_BASE.merge(gtao:false,ssr:false,ao_samples:16,ssr_steps:48,half_fog:true,transmission:false,local_shadows:false,bloom:false),rt:RT_BASE.merge(bounces:1,restir_gi:false,gi_pt_temporal:false,gi_motion_spatial:false,fluid:false,dlss_quality: :performance,advanced_glass:false,texture_filtering:false)}
   }.freeze
+  # Engine999 standard graphics: every option's engine-defined value (the look the default template had when
+  # it listed all ~140 lines; Docs/GraphicsReference.md documents each one). Every preset applies this first
+  # and then its quality values, so a project script only needs the preset and its scene look.
+  STANDARD_RASTER={ssao:false,gtao:true,ao_samples:32,ssr:true,ssr_steps:72,taa:true,bloom:true,bloom_strength:0.09,auto_exposure:false,exposure:-0.3,filmic:true,hdri:true,environment:3.0,sun:1.5,
+   hdri_map:'',hdri_intensity:1.0,hdri_rotation:0.0,baked_lighting:true,baked_exposure:1.5,sky:true,time_of_day:10.0,sun_azimuth:0.0,latitude:40.0,sky_haze:1.0,clouds:0.0,dynamic_probe:false,
+   fog:true,fog_density:0.0008,fog_start:6.0,half_fog:false,sun_scattering:false,local_scattering:false,decals:true,fluid:false,fluid_cell_size:0.01,fluid_emission:1.0,transparency:true,
+   transmission:true,wind:true,lod:true,culling:true,normal_maps:true,normal_strength:0.6,local_shadows:true,point_light:true,flashlight:true,ao_debug:false,motion_debug:false,cascade_debug:false}.freeze
+  STANDARD_RT={gi:true,bounces:3,accumulation:true,denoise:true,nrd:true,ray_reconstruction:true,restir_di:true,regir:false,restir_gi:true,restir_pt:false,gi_pt_temporal:true,gi_motion_spatial:true,
+   ser:false,omm:false,omm_level:6,nrc:false,nrc_bounds:1024.0,nrc_threshold:0.1,nrc_iterations:4,nrc_learning_rate:0.01,sharc:false,sharc_scale:64.0,mega_geometry:false,mega_geometry_error:1.0,
+   neural_shading:false,hair_reconstruction:false,native_hair:false,skin_random_walk:false,skin_mean_free_path:0.003,skin_anisotropy:0.0,skin_steps:128,character:true,texture_filtering:true,
+   texture_filter:1,ntc:false,ctf:false,dof:false,focus_distance:6.0,lens_radius:0.03,motion_blur:false,shutter_fraction:0.5,advanced_glass:true,glass_dispersion:0.0,fog:true,fog_density:0.0008,
+   fog_start:6.0,advanced_volume:false,volume_height_falloff:0.1,volume_noise:0.4,volume_anisotropy:0.3,volume_bounces:3,fluid:true,fluid_cell_size:0.02,fluid_emission:1.0,bloom:true,
+   bloom_strength:0.09,exposure:0.0,auto_exposure:true,auto_exposure_speed:1.5,color_grading:true,saturation:1.1,contrast:1.1,temperature:0.05,local_exposure:true,local_exposure_strength:0.4,
+   wind:true,sky:true,time_of_day:10.0,sun_azimuth:0.0,latitude:40.0,sun_intensity:1.0,sky_haze:1.0,sun_size:0.53,clouds:0.0,hdri_map:'',hdri_intensity:1.0,hdri_rotation:0.0,hdr:false,
+   hdr_paper_white:200.0,hdr_peak:1000.0,dlss:true,dlss_quality: :quality,transformer_model:true,frame_generation:false,frame_multiplier:2}.freeze
+  # graphics.preset = :auto: the preset for this PC's hardware tier (Engine/core/AutoQuality.h, published by the
+  # engine as E999_HARDWARE_TIER): RTX 40 / 50 -> :ultra (RT), RTX 20 / 30 and other discrete GPUs -> :high,
+  # under 6 GiB -> :medium, integrated graphics -> :low. It also turns graphics.auto_quality on.
+  AUTO_PRESETS=%i[ultra high medium low].freeze
+  def self.auto_preset
+    tier=ENV.fetch('E999_HARDWARE_TIER','1');AUTO_PRESETS.fetch(tier.match?(/\A[0-3]\z/) ? tier.to_i : 1)
+  end
   attr_reader :preset
   def preset=(name)
-    raise "graphics.preset must be #{PRESETS.keys.map(&:inspect).join(' / ')}" unless PRESETS.key?(name)
-    @preset=name;values=PRESETS.fetch(name);self.renderer=values[:renderer]
+    raise "graphics.preset must be :auto / #{PRESETS.keys.map(&:inspect).join(' / ')}" unless name==:auto || PRESETS.key?(name)
+    resolved=name==:auto ? StudioGraphics.auto_preset : name
+    @preset=name;values=PRESETS.fetch(resolved);self.renderer=values[:renderer];self.auto_quality=true if name==:auto
+    STANDARD_RASTER.each { |key,value| raster.assign(key,value) };STANDARD_RT.each { |key,value| rt.assign(key,value) }
     values[:raster].each { |key,value| raster.assign(key,value) };values[:rt].each { |key,value| rt.assign(key,value) }
   end
+  # Scene look shared by both renderers: graphics.sky / time_of_day / sun_azimuth / latitude / sky_haze / clouds
+  # set the Raster and RT lines together (the same as writing graphics.raster.x and graphics.rt.x).
+  SHARED_LOOK=%i[sky time_of_day sun_azimuth latitude sky_haze clouds].freeze
+  SHARED_LOOK.each { |key| define_method("#{key}=") { |value| raster.assign(key,value);rt.assign(key,value) } }
   # [w, h] fixes the internal render size; :window follows the game window / editor viewport (0 x 0 on the wire).
   def resolution=(size)
     if size==:window then self.width=0; self.height=0; return; end
