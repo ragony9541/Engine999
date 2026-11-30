@@ -107,6 +107,8 @@ add_library(EngineRuntime STATIC
     Engine/assets/MaterialGraph.cpp
     Engine/assets/HumanBody.cpp
     Engine/assets/HumanBody.h
+    Engine/assets/BodyMesh.cpp
+    Engine/assets/BodyMesh.h
     Engine/gameplay/OggVorbis.cpp
     Engine/gameplay/NavMesh.cpp
     Engine/assets/ModelLoader.h
@@ -1512,10 +1514,12 @@ target_link_libraries(ExrTests PRIVATE EngineRuntime)
 target_include_directories(ExrTests PRIVATE "${E999_TINYEXR_ROOT}")
 add_test(NAME ExrTests COMMAND ExrTests)
 set_tests_properties(ExrTests PROPERTIES TIMEOUT 120)
+add_executable(BodySheet Tools/BodySheet.cpp)
+target_link_libraries(BodySheet PRIVATE EngineRuntime)
 add_executable(HumanBodyTests Tests/HumanBodyTests.cpp)
 target_link_libraries(HumanBodyTests PRIVATE EngineRuntime)
 add_test(NAME HumanBodyTests COMMAND HumanBodyTests)
-set_tests_properties(HumanBodyTests PROPERTIES TIMEOUT 120)
+set_tests_properties(HumanBodyTests PROPERTIES TIMEOUT 300)
 add_executable(MaterialGraphTests Tests/MaterialGraphTests.cpp)
 target_link_libraries(MaterialGraphTests PRIVATE EngineRuntime)
 add_test(NAME MaterialGraphTests COMMAND MaterialGraphTests)

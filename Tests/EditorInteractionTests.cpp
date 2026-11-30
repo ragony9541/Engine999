@@ -13,6 +13,7 @@
 #include "Editor/qt/material/MaterialGraphEditor.h"
 #include "Editor/qt/character/CharacterCreator.h"
 #include <QSlider>
+#include <QTabWidget>
 #include <QListWidget>
 #include <QStackedWidget>
 #include <QTreeWidget>
@@ -67,9 +68,21 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
    auto* stature=creator.findChild<QSlider*>("characterSlider_stature");Require(stature,"Stature slider missing");stature->setValue(stature->maximum());
    Require(std::abs(creator.Body().Value("stature")-2.10f)<1e-4f&&creator.Dirty(),"Stature slider did not change the body");
    Require(!creator.Set("stature",5)&&std::abs(creator.Body().Value("stature")-2.10f)<1e-4f,"Out-of-range value was not refused");
-   Require(bones->topLevelItemCount()==1&&bones->topLevelItem(0)->text(0)=="pelvis","Skeleton tree not built");if(const char* capture=std::getenv("E999_CAPTURE_DIR")){creator.resize(1500,900);categories->setCurrentRow(0);creator.show();QApplication::processEvents();creator.grab().save(QString::fromUtf8(capture)+"/character-creator.png");}
-   Require(creator.Save()&&saves==1&&!creator.Dirty()&&std::abs(HumanBody::Load(file).Value("stature")-2.10f)<1e-4f,"Character save failed");
-   const auto model=creator.ExportModel();Require(!model.empty()&&std::filesystem::exists(model)&&E999File::Load(model).bones.size()==BuildSkeleton(creator.Body()).bones.size(),"Character model export failed");}}
+   Require(bones->topLevelItemCount()==1&&bones->topLevelItem(0)->text(0)=="pelvis","Skeleton tree not built");
+   // presets, parts slots, colours and the generated 3D preview
+   auto* presets=creator.findChild<QListWidget*>("characterPresets");auto* apply=creator.findChild<QPushButton*>("characterPresetApply");Require(presets&&apply&&presets->count()>=int(BodyPresets().size()),"Preset list missing");
+   presets->setCurrentRow(1);apply->click();Require(std::abs(creator.Body().Value("sex")-BodyPresets()[1].body.Value("sex"))<1e-5f&&creator.Body().name=="Hero","Preset did not apply (or renamed the body)");
+   auto* top=creator.findChild<QComboBox*>("characterSlot_top");Require(top,"Top slot missing");top->setCurrentIndex(top->findData(QString("top_tshirt")));
+   Require(std::any_of(creator.Body().parts.begin(),creator.Body().parts.end(),[](const BodyPart& p){return p.id=="top_tshirt";}),"Top slot did not add the part");
+   Require(creator.SetColor("iris",{.1f,.4f,.6f})&&creator.Body().Color("iris")[2]>.59f,"Iris colour not set");
+   const auto& preview=creator.Preview();Require(preview.triangles>8000&&preview.model.objects.size()>=6,"3D preview not generated");
+   Require(creator.SavePreset("Hero look")&&std::filesystem::exists(project.root/"Assets/Characters/Presets/Hero look.e999body"),"Preset save failed");
+   if(const char* capture=std::getenv("E999_CAPTURE_DIR")){creator.resize(1500,900);creator.show();categories->setCurrentRow(1);QApplication::processEvents();creator.grab().save(QString::fromUtf8(capture)+"/character-creator.png");
+    categories->setCurrentRow(0);if(auto* views=creator.findChild<QTabWidget*>("characterViews"))views->setCurrentIndex(1);QApplication::processEvents();creator.grab().save(QString::fromUtf8(capture)+"/character-creator-skeleton.png");}
+   Require(creator.Save()&&saves>=1&&!creator.Dirty()&&HumanBody::Load(file).parts==creator.Body().parts,"Character save failed");
+   const auto model=creator.ExportModel();Require(!model.empty()&&std::filesystem::exists(model),"Character model export failed");
+   const auto exported=E999File::Load(model);Require(exported.bones.size()==BuildSkeleton(creator.Body()).bones.size()&&exported.objects.size()>=6,"Exported character incomplete");
+   const auto glb=creator.ExportGlb();Require(!glb.empty()&&std::filesystem::file_size(glb)>100000&&glb.parent_path().filename()=="Blender","Blender export failed");}}
  // Audio source node: inspector clip / volume / bus, project format 11 round trip.
  {std::filesystem::create_directories(project.root/"Assets/Audio");{std::ofstream wav(project.root/"Assets/Audio/Tone.wav",std::ios::binary);wav<<"RIFF";}
   project.AddNode(8);tools.Sync(false,true);Require(project.Selected()->primitive==8&&project.Selected()->name=="Audio source","Audio source node not added");

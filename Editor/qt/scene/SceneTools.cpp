@@ -246,12 +246,12 @@ void SceneTools::OpenGraph(const QString& reference){
  // A saved graph counts as an asset change: the scene drops its bake cache and rebuilds.
  editor->saved=[this]{++m_Project.session.assets;m_Project.session.Changed(true);RefreshAssets();if(changed)changed(false);};editor->show();
 }
-// Character creator (stage 1): writes a standard body to Assets/Characters/<name>.e999body and opens the creator.
+// Character creator: writes a body starting from the idealised preset to Assets/Characters/<name>.e999body and opens the creator.
 void SceneTools::CreateBody(){
  if(m_Playing||m_Project.root.empty())return;bool ok=false;auto name=QInputDialog::getText(m_AssetsHost,"New character","Name",QLineEdit::Normal,"Character",&ok).trimmed();if(!ok||name.isEmpty())return;
  if(name.contains(QRegularExpression("[\\\\/:*?\"<>|]"))||name.startsWith('.'))throw std::runtime_error("Character name cannot contain path characters.");
  auto folder=m_Project.root/"Assets"/"Characters";std::filesystem::create_directories(folder);auto file=folder/std::filesystem::path((name+".e999body").toStdWString());
- if(std::filesystem::exists(file))throw std::runtime_error("A character with this name already exists.");HumanBody body;body.name=name.toStdString();body.Save(file);
+ if(std::filesystem::exists(file))throw std::runtime_error("A character with this name already exists.");HumanBody body=IdealBody();body.name=name.toStdString();body.Save(file);
  m_SelectedAsset="Assets/Characters/"+name+".e999body";++m_Project.session.assets;m_Project.session.Changed(true);RefreshAssets();if(changed)changed(false);OpenBody(m_SelectedAsset);
 }
 void SceneTools::OpenBody(const QString& reference){

@@ -1,5 +1,6 @@
 #include "HumanBody.h"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -48,8 +49,73 @@ const std::vector<BodyParameter>& BodyParameters() {
   {"foot", "Foot size", "Legs", "x", "Foot length (standard 0.152 H) and breadth.", .85f, 1.15f, 1},
   {"fingers", "Finger length", "Hands & feet", "x", "Phalanx lengths of the four fingers.", .90f, 1.10f, 1},
   {"thumb", "Thumb length", "Hands & feet", "x", "Thumb metacarpal and phalanges.", .90f, 1.10f, 1},
-  {"toes", "Toe length", "Hands & feet", "x", "Toe phalanx lengths.", .85f, 1.15f, 1}};
+  {"toes", "Toe length", "Hands & feet", "x", "Toe phalanx lengths.", .85f, 1.15f, 1},
+  // Soft tissue (stage 2): girths scale the generated body's cross-sections; sex / muscle / fat shape the whole figure.
+  {"sex", "Body type", "Proportions", "", "0 = feminine (narrower shoulders, wider hips, bust) .. 1 = masculine (broader shoulders and jaw, brow ridge).", 0, 1, .5f},
+  {"muscle", "Muscle", "Proportions", "", "Muscle definition: deltoids, chest, back, arms, thighs, calves.", 0, 1, .4f},
+  {"fat", "Body fat", "Proportions", "", "Subcutaneous fat: waist, belly, hips, thighs, upper arms.", 0, 1, .3f},
+  {"neckGirth", "Neck girth", "Torso", "x", "Neck circumference.", .85f, 1.25f, 1},
+  {"chest", "Chest girth", "Torso", "x", "Rib cage breadth and depth.", .85f, 1.2f, 1},
+  {"bust", "Bust", "Torso", "", "Breast volume (feminine body types).", 0, 1, .4f},
+  {"waist", "Waist", "Torso", "x", "Waist breadth and depth.", .8f, 1.3f, 1},
+  {"belly", "Belly", "Torso", "", "Lower abdomen fullness.", 0, 1, .2f},
+  {"glutes", "Glutes", "Torso", "x", "Buttock volume.", .8f, 1.3f, 1},
+  {"upperArm", "Upper arm girth", "Arms", "x", "Biceps / triceps cross-section.", .8f, 1.3f, 1},
+  {"forearmGirth", "Forearm girth", "Arms", "x", "Forearm cross-section.", .8f, 1.25f, 1},
+  {"thigh", "Thigh girth", "Legs", "x", "Thigh cross-section.", .8f, 1.3f, 1},
+  {"calf", "Calf girth", "Legs", "x", "Calf (gastrocnemius) cross-section.", .8f, 1.3f, 1},
+  // Face (craniofacial proportions after Farkas, Anthropometry of the Head and Face, 1994; 1 = average adult).
+  {"faceWidth", "Face width", "Face", "x", "Bizygomatic (cheekbone) breadth.", .9f, 1.1f, 1},
+  {"jaw", "Jaw width", "Face", "x", "Bigonial (jaw angle) breadth.", .85f, 1.2f, 1},
+  {"chin", "Chin length", "Face", "x", "Lower face height to the chin.", .85f, 1.2f, 1},
+  {"chinForward", "Chin projection", "Face", "", "-1 = receding .. 1 = prominent.", -1, 1, 0},
+  {"cheekbones", "Cheekbones", "Face", "", "Zygomatic prominence.", 0, 1, .5f},
+  {"brow", "Brow ridge", "Face", "", "Supraorbital ridge (larger on masculine faces).", 0, 1, .5f},
+  {"eyeSize", "Eye size", "Face", "x", "Eyeball and socket size (average eyeball 24 mm).", .85f, 1.2f, 1},
+  {"eyeSpacing", "Eye spacing", "Face", "x", "Interpupillary distance (average 0.037 H).", .92f, 1.08f, 1},
+  {"noseLength", "Nose length", "Face", "x", "Nasal bridge to tip.", .85f, 1.15f, 1},
+  {"noseWidth", "Nose width", "Face", "x", "Alar (nostril wing) breadth.", .8f, 1.25f, 1},
+  {"noseBridge", "Nose bridge", "Face", "", "Bridge and tip projection.", 0, 1, .5f},
+  {"lips", "Lip fullness", "Face", "x", "Vermilion height.", .7f, 1.4f, 1},
+  {"mouthWidth", "Mouth width", "Face", "x", "Cheilion to cheilion.", .9f, 1.12f, 1},
+  {"ears", "Ear size", "Face", "x", "Ear length.", .85f, 1.2f, 1},
+  // Materials (colours are separate slots).
+  {"skinTone", "Skin tone", "Materials", "", "0 = very light .. 1 = deep.", 0, 1, .2f},
+  {"undertone", "Undertone", "Materials", "", "-1 = cool / pink .. 1 = warm / olive.", -1, 1, .2f},
+  {"skinRoughness", "Skin roughness", "Materials", "", "Specular roughness of the skin.", .3f, .8f, .5f},
+  {"subsurface", "Subsurface", "Materials", "", "Light scattering under the skin.", 0, 1, .6f},
+  {"hairRoughness", "Hair roughness", "Materials", "", "Shine of the hair.", .2f, .8f, .4f}};
  return parameters;
+}
+const std::vector<BuiltInPart>& BodyBuiltInParts() {
+ static const std::vector<BuiltInPart> parts{
+  {"hair_buzz", "Buzz cut", "hair", {.06f, .05f, .045f}}, {"hair_short", "Short", "hair", {.06f, .05f, .045f}},
+  {"hair_bob", "Bob", "hair", {.06f, .05f, .045f}}, {"hair_long", "Long", "hair", {.06f, .05f, .045f}},
+  {"top_tank", "Tank top", "top", {.85f, .85f, .82f}}, {"top_tshirt", "T-shirt", "top", {.85f, .85f, .82f}}, {"top_longsleeve", "Long sleeve", "top", {.2f, .22f, .28f}},
+  {"bottom_shorts", "Shorts", "bottom", {.12f, .14f, .2f}}, {"bottom_pants", "Pants", "bottom", {.12f, .14f, .2f}},
+  {"shoes", "Shoes", "feet", {.1f, .09f, .08f}}, {"gloves", "Gloves", "hands", {.1f, .09f, .08f}}};
+ return parts;
+}
+const BuiltInPart* FindBuiltInPart(const std::string& id) {
+ for (auto& part : BodyBuiltInParts()) if (part.id == id) return &part;
+ return nullptr;
+}
+const std::vector<std::string>& BodyColorKeys() { static const std::vector<std::string> keys{"iris", "hair", "lips"}; return keys; }
+std::array<float, 3> DefaultBodyColor(const std::string& key) {
+ if (key == "iris") return {.28f, .17f, .1f};
+ if (key == "hair") return {.06f, .05f, .045f};
+ if (key == "lips") return {.72f, .42f, .42f};
+ Fail("unknown colour '" + key + "'");
+}
+std::array<float, 3> SkinColor(float tone, float undertone) {
+ // sRGB skin albedos from light to deep (approximate spectrophotometric skin colour), then linearised.
+ static const float palette[6][3] = {{.96f, .84f, .76f}, {.90f, .74f, .64f}, {.80f, .60f, .48f}, {.64f, .45f, .33f}, {.45f, .30f, .21f}, {.28f, .19f, .14f}};
+ const float f = std::clamp(tone, 0.f, 1.f) * 5; const int i = std::min(int(f), 4); const float w = f - float(i);
+ std::array<float, 3> srgb{}; for (int c = 0; c < 3; ++c) srgb[c] = palette[i][c] * (1 - w) + palette[i + 1][c] * w;
+ const float u = std::clamp(undertone, -1.f, 1.f); // warm: more yellow (less blue); cool: pinker (more red / blue, less green)
+ if (u > 0) { srgb[1] *= 1 + .025f * u; srgb[2] *= 1 - .12f * u; } else { srgb[0] *= 1 - .02f * u; srgb[1] *= 1 + .05f * u; srgb[2] *= 1 - .03f * u; }
+ std::array<float, 3> linear{}; for (int c = 0; c < 3; ++c) { const float s = std::clamp(srgb[c], 0.f, 1.f); linear[c] = s <= .04045f ? s / 12.92f : std::pow((s + .055f) / 1.055f, 2.4f); }
+ return linear;
 }
 const BodyParameter* FindBodyParameter(const std::string& key) {
  for (auto& parameter : BodyParameters()) if (parameter.key == key) return &parameter;
@@ -62,10 +128,27 @@ float HumanBody::Value(const std::string& key) const {
 void HumanBody::Set(const std::string& key, float value) {
  const auto* parameter = FindBodyParameter(key); if (!parameter) Fail("unknown value '" + key + "'");
  if (!std::isfinite(value) || value < parameter->minimum - 1e-6f || value > parameter->maximum + 1e-6f) {
-  std::ostringstream message; message << parameter->label << " must be " << parameter->minimum << ".." << parameter->maximum << (parameter->unit == "x" ? std::string() : " " + parameter->unit);
+  std::ostringstream message; message << parameter->label << " must be " << parameter->minimum << ".." << parameter->maximum << (parameter->unit == "x" || parameter->unit.empty() ? std::string() : " " + parameter->unit);
   Fail(message.str());
  }
  values[key] = std::clamp(value, parameter->minimum, parameter->maximum);
+}
+std::array<float, 3> HumanBody::Color(const std::string& key) const {
+ const auto fallback = DefaultBodyColor(key); const auto found = colors.find(key); return found == colors.end() ? fallback : found->second;
+}
+void HumanBody::SetColor(const std::string& key, std::array<float, 3> srgb) {
+ DefaultBodyColor(key); // throws for an unknown slot
+ for (float c : srgb) if (!std::isfinite(c) || c < 0 || c > 1) Fail("colour channels must be 0..1");
+ colors[key] = srgb;
+}
+namespace {
+bool SafeAssetPath(const std::string& path) {
+ if (path.empty() || path.size() > 260 || path.find("..") != std::string::npos || path.find_first_of("\r\n\":*?<>|") != std::string::npos || path[0] == '/' || path[0] == '\\') return false;
+ if (path.rfind("Assets/", 0) != 0) return false;
+ const auto dot = path.rfind('.'); if (dot == std::string::npos) return false;
+ std::string extension = path.substr(dot); for (auto& c : extension) c = char(std::tolower(static_cast<unsigned char>(c)));
+ return extension == ".e999";
+}
 }
 void HumanBody::Validate() const {
  if (name.empty() || name.size() > 128 || name.find_first_of("\r\n\"") != std::string::npos) Fail("name must be 1..128 characters without quotes or line breaks");
@@ -73,25 +156,96 @@ void HumanBody::Validate() const {
   const auto* parameter = FindBodyParameter(key); if (!parameter) Fail("unknown value '" + key + "'");
   if (!std::isfinite(value) || value < parameter->minimum - 1e-6f || value > parameter->maximum + 1e-6f) Fail(parameter->label + " is out of range");
  }
+ for (auto& [key, color] : colors) { DefaultBodyColor(key); for (float c : color) if (!std::isfinite(c) || c < 0 || c > 1) Fail("colour '" + key + "' is out of range"); }
+ if (parts.size() > 32) Fail("at most 32 parts");
+ std::vector<std::string> slots;
+ for (auto& part : parts) {
+  for (float c : part.color) if (!std::isfinite(c) || c < 0 || c > 1) Fail("part colour is out of range");
+  if (const auto* builtIn = FindBuiltInPart(part.id)) {
+   if (std::find(slots.begin(), slots.end(), builtIn->slot) != slots.end()) Fail("two built-in parts in the " + builtIn->slot + " slot");
+   slots.push_back(builtIn->slot);
+  } else if (part.id.rfind("file:", 0) != 0 || !SafeAssetPath(part.id.substr(5))) Fail("unknown part '" + part.id + "' (built-in id or file:Assets/...E999)");
+ }
+ if (!base.empty() && !SafeAssetPath(base)) Fail("base mesh must be a project path Assets/...E999");
 }
 std::string HumanBody::Serialize() const {
- Validate(); std::ostringstream out; out << "E999BODY " << Version << "\nname " << std::quoted(name) << '\n';
- for (auto& [key, value] : values) out << "value " << key << ' ' << std::setprecision(9) << value << '\n';
+ Validate(); std::ostringstream out; out << "E999BODY " << Version << "\nname " << std::quoted(name) << '\n' << std::setprecision(9);
+ for (auto& [key, value] : values) out << "value " << key << ' ' << value << '\n';
+ for (auto& [key, c] : colors) out << "color " << key << ' ' << c[0] << ' ' << c[1] << ' ' << c[2] << '\n';
+ for (auto& part : parts) out << "part " << std::quoted(part.id) << ' ' << part.color[0] << ' ' << part.color[1] << ' ' << part.color[2] << '\n';
+ if (!base.empty()) out << "base " << std::quoted(base) << '\n';
  return out.str();
 }
 HumanBody HumanBody::Parse(const std::string& text) {
  std::istringstream in(text); std::string magic; unsigned version = 0;
  if (!(in >> magic >> version) || magic != "E999BODY") Fail("not an E999BODY file");
- if (version != Version) Fail("unsupported version " + std::to_string(version));
+ if (version < 1 || version > Version) Fail("unsupported version " + std::to_string(version));
  HumanBody body; body.values.clear(); std::string line; std::getline(in, line);
  while (std::getline(in, line)) {
   if (!line.empty() && line.back() == '\r') line.pop_back(); if (line.empty()) continue;
   std::istringstream fields(line); std::string tag; fields >> tag;
   if (tag == "name") { if (!(fields >> std::quoted(body.name))) Fail("bad name line"); }
   else if (tag == "value") { std::string key; float value = 0; if (!(fields >> key >> value)) Fail("bad value line: " + line); body.Set(key, value); }
+  else if (tag == "color" && version >= 2) { std::string key; std::array<float, 3> c{}; if (!(fields >> key >> c[0] >> c[1] >> c[2])) Fail("bad color line: " + line); body.SetColor(key, c); }
+  else if (tag == "part" && version >= 2) { BodyPart part; if (!(fields >> std::quoted(part.id) >> part.color[0] >> part.color[1] >> part.color[2])) Fail("bad part line: " + line); body.parts.push_back(part); }
+  else if (tag == "base" && version >= 2) { if (!(fields >> std::quoted(body.base))) Fail("bad base line"); }
   else Fail("unknown line: " + line);
  }
  body.Validate(); return body;
+}
+const std::vector<BodyPreset>& BodyPresets() {
+ static const std::vector<BodyPreset> presets = [] {
+  auto make = [](const std::string& name, std::initializer_list<std::pair<const char*, float>> values, std::vector<std::string> parts) {
+   HumanBody body; body.name = name; for (auto& [key, value] : values) body.Set(key, value);
+   for (auto& id : parts) body.parts.push_back({id, FindBuiltInPart(id)->color});
+   return body;
+  };
+  std::vector<BodyPreset> list;
+  // Idealised looks: legs about 5% longer than average (Sorokowski et al. 2008), a slightly smaller head (about 7.6
+  // heads tall), waist-to-hip near 0.7 (feminine) and shoulder-to-waist near 1.5 (masculine).
+  list.push_back({"Ideal feminine", "Idealised feminine figure: long legs, waist-to-hip about 0.7, soft features.",
+                  make("Ideal feminine", {{"stature", 1.66f}, {"sex", .05f}, {"head", .95f}, {"legs", 1.05f}, {"shoulders", .94f}, {"hips", 1.04f}, {"waist", .86f}, {"bust", .55f}, {"glutes", 1.08f},
+                                          {"muscle", .3f}, {"fat", .32f}, {"neckGirth", .9f}, {"upperArm", .9f}, {"forearmGirth", .9f}, {"thigh", 1.0f}, {"calf", .95f}, {"chest", .95f}, {"belly", .1f},
+                                          {"jaw", .9f}, {"chin", .95f}, {"faceWidth", .96f}, {"eyeSize", 1.08f}, {"noseWidth", .9f}, {"noseLength", .95f}, {"lips", 1.15f}, {"brow", .15f}, {"cheekbones", .6f}, {"hand", .95f}, {"foot", .95f}},
+                       {"hair_long"})});
+  list.push_back({"Ideal masculine", "Idealised masculine figure: long legs, broad shoulders (shoulder-to-waist about 1.5), defined jaw.",
+                  make("Ideal masculine", {{"stature", 1.80f}, {"sex", .95f}, {"head", .95f}, {"legs", 1.05f}, {"shoulders", 1.1f}, {"hips", .95f}, {"waist", .94f}, {"chest", 1.1f}, {"bust", 0},
+                                           {"muscle", .62f}, {"fat", .18f}, {"neckGirth", 1.06f}, {"upperArm", 1.1f}, {"forearmGirth", 1.06f}, {"thigh", 1.05f}, {"calf", 1.05f}, {"belly", .05f},
+                                           {"jaw", 1.1f}, {"chin", 1.05f}, {"chinForward", .3f}, {"brow", .6f}, {"cheekbones", .6f}, {"noseBridge", .65f}},
+                       {"hair_short"})});
+  list.push_back({"Athletic masculine", "Very muscular build.",
+                  make("Athletic masculine", {{"stature", 1.82f}, {"sex", 1}, {"legs", 1.03f}, {"shoulders", 1.16f}, {"chest", 1.18f}, {"waist", .96f}, {"muscle", .9f}, {"fat", .12f}, {"neckGirth", 1.18f},
+                                              {"upperArm", 1.25f}, {"forearmGirth", 1.18f}, {"thigh", 1.18f}, {"calf", 1.15f}, {"glutes", 1.05f}, {"jaw", 1.15f}, {"brow", .7f}}, {"hair_buzz"})});
+  list.push_back({"Slim feminine", "Slender, petite build.",
+                  make("Slim feminine", {{"stature", 1.58f}, {"sex", 0}, {"head", .97f}, {"legs", 1.04f}, {"shoulders", .9f}, {"hips", .98f}, {"waist", .82f}, {"bust", .35f}, {"muscle", .2f}, {"fat", .2f},
+                                         {"neckGirth", .87f}, {"upperArm", .85f}, {"forearmGirth", .86f}, {"thigh", .9f}, {"calf", .9f}, {"jaw", .88f}, {"eyeSize", 1.1f}, {"brow", .1f}}, {"hair_bob"})});
+  list.push_back({"Stylized feminine (8 heads)", "Game-style exaggeration: 8 heads tall, very long legs.",
+                  make("Stylized feminine (8 heads)", {{"stature", 1.70f}, {"sex", 0}, {"head", .88f}, {"legs", 1.1f}, {"neck", 1.1f}, {"shoulders", .92f}, {"hips", 1.05f}, {"waist", .82f}, {"bust", .6f},
+                                                       {"muscle", .3f}, {"fat", .3f}, {"neckGirth", .88f}, {"jaw", .87f}, {"eyeSize", 1.15f}, {"lips", 1.2f}, {"brow", .1f}}, {"hair_long"})});
+  list.push_back({"Stylized masculine (8 heads)", "Game-style exaggeration: 8 heads tall, heroic shoulders.",
+                  make("Stylized masculine (8 heads)", {{"stature", 1.85f}, {"sex", 1}, {"head", .88f}, {"legs", 1.08f}, {"shoulders", 1.15f}, {"chest", 1.12f}, {"waist", .92f}, {"muscle", .7f}, {"fat", .15f},
+                                                        {"neckGirth", 1.1f}, {"upperArm", 1.12f}, {"thigh", 1.08f}, {"jaw", 1.12f}, {"brow", .65f}}, {"hair_short"})});
+  list.push_back({"Reference (average)", "Literature averages (Drillis & Contini, Winter, Farkas): a plausibility check, not a look.", make("Reference (average)", {}, {})});
+  return list;
+ }();
+ return presets;
+}
+HumanBody IdealBody() { return BodyPresets().front().body; }
+HumanBody BlendBodies(const HumanBody& a, const HumanBody& b, float t) {
+ t = std::clamp(t, 0.f, 1.f); HumanBody out = t < .5f ? a : b; out.name = a.name; out.values.clear(); out.colors.clear();
+ for (auto& parameter : BodyParameters()) { const float v = a.Value(parameter.key) * (1 - t) + b.Value(parameter.key) * t; if (std::abs(v - parameter.standard) > 1e-6f) out.values[parameter.key] = std::clamp(v, parameter.minimum, parameter.maximum); }
+ for (auto& key : BodyColorKeys()) { const auto ca = a.Color(key), cb = b.Color(key); out.colors[key] = {ca[0] * (1 - t) + cb[0] * t, ca[1] * (1 - t) + cb[1] * t, ca[2] * (1 - t) + cb[2] * t}; }
+ return out;
+}
+HumanBody RandomizeBody(const HumanBody& body, unsigned seed, float amount) {
+ amount = std::clamp(amount, 0.f, 1.f); HumanBody out = body; std::uint32_t state = seed * 747796405u + 2891336453u;
+ auto next = [&] { state = state * 747796405u + 2891336453u; std::uint32_t word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u; word = (word >> 22u) ^ word; return float(word) / 4294967295.f; };
+ for (auto& parameter : BodyParameters()) {
+  if (parameter.key == "stature" || parameter.category == "Materials") continue; // keep height and the chosen look
+  const float range = parameter.maximum - parameter.minimum, offset = (next() + next() - 1) * .5f * range * amount; // triangular around the current value
+  out.Set(parameter.key, std::clamp(body.Value(parameter.key) + offset, parameter.minimum, parameter.maximum));
+ }
+ return out;
 }
 void HumanBody::Save(const std::filesystem::path& path) const {
  const auto text = Serialize(); auto temporary = path; temporary += ".tmp";
@@ -109,7 +263,8 @@ int BodySkeleton::Find(const std::string& name) const {
 BodySkeleton BuildSkeleton(const HumanBody& body) {
  body.Validate();
  const float head = body.Value("head"), neck = body.Value("neck"), torso = body.Value("torso"), arms = body.Value("arms"), legs = body.Value("legs");
- const float shoulders = body.Value("shoulders"), hips = body.Value("hips"), lordosis = body.Value("lordosis"), kyphosis = body.Value("kyphosis");
+ // Body type moves the girdles: biacromial breadth about 12% and pelvic breadth about 8% apart between the sexes.
+ const float sex = body.Value("sex"), shoulders = body.Value("shoulders") * (.94f + .12f * sex), hips = body.Value("hips") * (1.04f - .08f * sex), lordosis = body.Value("lordosis"), kyphosis = body.Value("kyphosis");
  const float forearmShare = body.Value("forearm"), hand = body.Value("hand"), shankShare = body.Value("shank"), foot = body.Value("foot");
  const float fingers = body.Value("fingers"), thumb = body.Value("thumb"), toes = body.Value("toes");
  BodySkeleton skeleton;
@@ -171,14 +326,15 @@ BodySkeleton BuildSkeleton(const HumanBody& body) {
                  {{"depression (open)", "elevation", 30, 0}, {"lateral right", "lateral left", 7, 7}}, Aaos, "About 45-50 mm opening; also glides forward (protrusion).");
  jaw.tail = Add(jaw.head, {0, -.035f * head, .045f * head}); jaw.radius0 = .02f * head; jaw.radius1 = .014f * head;
  for (int side : {-1, 1}) {
-  auto& eye = add(side < 0 ? "eye_L" : "eye_R", "Eyeball", "skull", "Head", JointKind::Ball, Add(skullJoint, {side * .0185f * head, .028f * head, .058f * head}),
+  const float eyeSize = body.Value("eyeSize"), spacing = body.Value("eyeSpacing");
+  auto& eye = add(side < 0 ? "eye_L" : "eye_R", "Eyeball", "skull", "Head", JointKind::Ball, Add(skullJoint, {side * .0185f * head * spacing, .028f * head, (.0545f - .007f * (eyeSize - 1)) * head}),
                   {{"look right", "look left", 45, 45}, {"look up", "look down", 35, 45}}, Aaos, "Interpupillary distance about 0.037 H.");
-  eye.tail = Add(eye.head, {0, 0, .007f * head}); eye.radius0 = eye.radius1 = .007f * head;
+  eye.tail = Add(eye.head, {0, 0, .007f * head * eyeSize}); eye.radius0 = eye.radius1 = .007f * head * eyeSize;
  }
  // Shoulder girdle on T1: sternoclavicular joint in front, acromioclavicular joint at the shoulder tip, glenohumeral joint below it.
  const BodyBone& t1 = at("T1"); const float shoulderY = t1.head.y, spineZ = t1.head.z;
  const float armLength = (.186f + .146f) * arms, forearm = armLength * .146f * forearmShare / (.186f + .146f * forearmShare), upperArm = armLength - forearm;
- const float handLength = .108f * hand, handWidth = .047f * hand;
+ const float handLength = .108f * hand, handWidth = .052f * hand; // metacarpal breadth about 0.05 H; finger centres about 2.3 cm apart
  for (int side : {-1, 1}) {
   const std::string s = side < 0 ? "_L" : "_R"; const float x = float(side);
   const XMFLOAT3 sc{x * .012f, shoulderY - .006f, spineZ + .07f}, ac{x * .115f * shoulders, shoulderY + .004f, spineZ + .02f}, gh{x * .104f * shoulders, shoulderY - .012f, spineZ + .028f};
@@ -205,7 +361,7 @@ BodySkeleton BuildSkeleton(const HumanBody& body) {
   carpus.tail = Add(wrist, {x * .15f * handLength, 0, 0}); carpus.radius0 = .018f * hand; carpus.radius1 = .02f * hand; carpus.depthScale = .45f;
   // Fingers: metacarpal from the carpus, then proximal / middle / distal phalanges (shares of hand length .38 / .22 / .14 / .11).
   struct Finger { const char* name; float z, metacarpal, phalanges, cupping; };
-  const Finger list[4] = {{"index", .36f, 1.f, .92f, 2}, {"middle", .12f, .97f, 1.f, 2}, {"ring", -.12f, .90f, .95f, 10}, {"little", -.36f, .82f, .78f, 20}};
+  const Finger list[4] = {{"index", .39f, 1.f, .92f, 2}, {"middle", .13f, .97f, 1.f, 2}, {"ring", -.13f, .90f, .95f, 10}, {"little", -.39f, .82f, .78f, 20}};
   for (auto& f : list) {
    const std::string n = f.name;
    const XMFLOAT3 cmc = Add(wrist, {x * .15f * handLength, 0, f.z * handWidth * .7f});
