@@ -596,7 +596,12 @@ int main(int argc, char** argv)
         {
             ComPtr<ID3D12Debug> debug; Check(D3D12GetDebugInterface(IID_PPV_ARGS(debug.GetAddressOf())));
             debug->EnableDebugLayer();
-            ComPtr<ID3D12Debug1> gpuDebug; Check(debug.As(&gpuDebug)); gpuDebug->SetEnableGPUBasedValidation(TRUE);
+            // GPU-based validation of the path-tracing PSOs commits tens of GB (the 2026-10-16 page-file incident; under the
+            // 16 GB test cap the shader instrumentation dies with "LLVM ERROR: out of memory"), so it is opt-in as in
+            // RtBenchmark: E999_FULL_GBV=1. The debug layer stays on.
+            const bool fullGbv=[]{char* v=nullptr;size_t n=0;const bool on=_dupenv_s(&v,&n,"E999_FULL_GBV")==0&&v&&std::string(v)=="1";free(v);return on;}();
+            ComPtr<ID3D12Debug1> gpuDebug; Check(debug.As(&gpuDebug)); if(fullGbv)gpuDebug->SetEnableGPUBasedValidation(TRUE);
+            std::cout<<(fullGbv?"GPU-based validation ON":"Debug layer validation (GPU-based validation: E999_FULL_GBV=1)")<<std::endl;
         }
         D3D12Device device;
         device.GetDevice()->QueryInterface(IID_PPV_ARGS(messages.GetAddressOf()));
