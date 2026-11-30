@@ -23,7 +23,7 @@ public:
 private:
  QIcon AssetIcon(const QString& absolute,const QString& relative);QHash<QString,std::pair<qint64,QIcon>> m_Icons;
  static void CopyChanged(const AuthoringObject& before,const AuthoringObject& after,AuthoringObject& target);
- void Guard(const std::function<void()>&);void Selected();void Commit();void AssetSelected();void Assign(int);void Rename();void Delete();void CreateTerrain();void CreateGraph();void OpenGraph(const QString&);
+ void Guard(const std::function<void()>&);void Selected();void Commit();void AssetSelected();void Assign(int);void Rename();void Delete();void CreateTerrain();void CreateGraph();void OpenGraph(const QString&);void CreateBody();void OpenBody(const QString&);
  ProjectDocument& m_Project;QWidget* m_HierarchyHost;QWidget* m_InspectorHost;QWidget* m_AssetsHost;
  QTreeWidget* m_Objects=nullptr;QTreeWidget* m_Assets=nullptr;QLineEdit* m_Filter=nullptr;QLineEdit* m_Name=nullptr;QLabel* m_Id=nullptr;QLabel* m_AssetInfo=nullptr;QLabel* m_Thumbnail=nullptr;QLabel* m_Mode=nullptr;
  QDoubleSpinBox* m_Position[3]{};QDoubleSpinBox* m_Rotation[3]{};QDoubleSpinBox* m_Scale[3]{};QDoubleSpinBox* m_Color[3]{};QDoubleSpinBox* m_Roughness=nullptr;QDoubleSpinBox* m_Metallic=nullptr;QDoubleSpinBox* m_Mass=nullptr;QDoubleSpinBox* m_Friction=nullptr;QDoubleSpinBox* m_Restitution=nullptr;QSpinBox* m_Layer=nullptr;QCheckBox* m_Trigger=nullptr;

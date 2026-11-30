@@ -11,6 +11,11 @@
 #include "Engine/assets/E999File.h"
 #include "Engine/assets/MaterialGraph.h"
 #include "Editor/qt/material/MaterialGraphEditor.h"
+#include "Editor/qt/character/CharacterCreator.h"
+#include <QSlider>
+#include <QListWidget>
+#include <QStackedWidget>
+#include <QTreeWidget>
 #include <QComboBox>
 #include <QGraphicsView>
 #include <QPushButton>
@@ -53,6 +58,18 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
    Require(editor.Graph().nodes.size()==15&&editor.Graph().nodes.back().type=="checker","Add node failed");Require(editor.Save()&&saves==1&&!editor.Dirty()&&MaterialGraph::Load(file)==editor.Graph(),"Graph save failed");}
   project.Add(0);tools.Sync(false,true);auto* field=inspector.findChild<QComboBox*>("materialGraph");Require(field,"Material graph field missing");const int index=field->findData(QString("Assets/Materials/Test.e999matgraph"));Require(index>0,"Graph asset not listed");
   field->setCurrentIndex(index);field->activated(index);Require(project.Selected()->materialGraph=="Assets/Materials/Test.e999matgraph","Inspector did not assign the graph");}
+ // Character creator stage 1: category pages, a slider edit rebuilds the skeleton, save, export model.
+ {const auto file=project.root/"Assets"/"Characters"/"Hero.e999body";std::filesystem::create_directories(file.parent_path());HumanBody hero;hero.name="Hero";hero.Save(file);int saves=0;
+  {CharacterCreator creator(file,project.root,&owner);creator.saved=[&]{++saves;};
+   auto* categories=creator.findChild<QListWidget*>("characterCategories");auto* pages=creator.findChild<QStackedWidget*>("characterPages");auto* bones=creator.findChild<QTreeWidget*>("characterBones");
+   Require(categories&&pages&&bones&&categories->count()==int(BodyCategories().size())&&pages->count()==categories->count(),"Character creator pages missing");
+   categories->setCurrentRow(3);Require(pages->currentIndex()==3,"Category list did not switch the page");
+   auto* stature=creator.findChild<QSlider*>("characterSlider_stature");Require(stature,"Stature slider missing");stature->setValue(stature->maximum());
+   Require(std::abs(creator.Body().Value("stature")-2.10f)<1e-4f&&creator.Dirty(),"Stature slider did not change the body");
+   Require(!creator.Set("stature",5)&&std::abs(creator.Body().Value("stature")-2.10f)<1e-4f,"Out-of-range value was not refused");
+   Require(bones->topLevelItemCount()==1&&bones->topLevelItem(0)->text(0)=="pelvis","Skeleton tree not built");if(const char* capture=std::getenv("E999_CAPTURE_DIR")){creator.resize(1500,900);categories->setCurrentRow(0);creator.show();QApplication::processEvents();creator.grab().save(QString::fromUtf8(capture)+"/character-creator.png");}
+   Require(creator.Save()&&saves==1&&!creator.Dirty()&&std::abs(HumanBody::Load(file).Value("stature")-2.10f)<1e-4f,"Character save failed");
+   const auto model=creator.ExportModel();Require(!model.empty()&&std::filesystem::exists(model)&&E999File::Load(model).bones.size()==BuildSkeleton(creator.Body()).bones.size(),"Character model export failed");}}
  // Audio source node: inspector clip / volume / bus, project format 11 round trip.
  {std::filesystem::create_directories(project.root/"Assets/Audio");{std::ofstream wav(project.root/"Assets/Audio/Tone.wav",std::ios::binary);wav<<"RIFF";}
   project.AddNode(8);tools.Sync(false,true);Require(project.Selected()->primitive==8&&project.Selected()->name=="Audio source","Audio source node not added");

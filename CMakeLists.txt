@@ -105,6 +105,8 @@ add_library(EngineRuntime STATIC
     Engine/assets/Terrain.h
     Engine/assets/Terrain.cpp
     Engine/assets/MaterialGraph.cpp
+    Engine/assets/HumanBody.cpp
+    Engine/assets/HumanBody.h
     Engine/gameplay/OggVorbis.cpp
     Engine/gameplay/NavMesh.cpp
     Engine/assets/ModelLoader.h
@@ -256,7 +258,7 @@ if(E999_EDITOR_QT)
         list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/Qt/6.8.3/msvc2022_64")
     endif()
     find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
-    add_executable(Editor Editor/qt/project/ProjectShare.cpp Editor/qt/project/ProjectShare.h Editor/qt/project/ProjectCreation.cpp Editor/qt/project/ProjectCreation.h Editor/qt/storage/StudioLog.cpp Editor/qt/storage/StudioLog.h Editor/qt/code/RubyCompletion.cpp Editor/qt/code/RubyCompletion.h Editor/qt/tools/GraphicsDock.cpp Editor/qt/tools/GraphicsDock.h Editor/qt/tools/DlssDock.cpp Editor/qt/tools/DlssDock.h Editor/qt/tools/ProductionTools.cpp Editor/qt/tools/ProductionTools.h Editor/qt/tools/AnimationDocument.h Editor/qt/QtMain.cpp Editor/qt/QtStudioApplication.cpp Editor/qt/QtStudioApplication.h Editor/qt/storage/SaveService.cpp Editor/qt/storage/SaveService.h Editor/qt/export/ExportService.cpp Editor/qt/scene/SceneTools.cpp Editor/qt/material/MaterialGraphEditor.cpp Editor/qt/scene/SceneTools.h Editor/qt/assets/AssetService.cpp Editor/qt/assets/AssetService.h Tools/packaging/GamePackage.cpp Editor/qt/StudioWindow.ui)
+    add_executable(Editor Editor/qt/project/ProjectShare.cpp Editor/qt/project/ProjectShare.h Editor/qt/project/ProjectCreation.cpp Editor/qt/project/ProjectCreation.h Editor/qt/storage/StudioLog.cpp Editor/qt/storage/StudioLog.h Editor/qt/code/RubyCompletion.cpp Editor/qt/code/RubyCompletion.h Editor/qt/tools/GraphicsDock.cpp Editor/qt/tools/GraphicsDock.h Editor/qt/tools/DlssDock.cpp Editor/qt/tools/DlssDock.h Editor/qt/tools/ProductionTools.cpp Editor/qt/tools/ProductionTools.h Editor/qt/tools/AnimationDocument.h Editor/qt/QtMain.cpp Editor/qt/QtStudioApplication.cpp Editor/qt/QtStudioApplication.h Editor/qt/storage/SaveService.cpp Editor/qt/storage/SaveService.h Editor/qt/export/ExportService.cpp Editor/qt/scene/SceneTools.cpp Editor/qt/material/MaterialGraphEditor.cpp Editor/qt/character/CharacterCreator.cpp Editor/qt/scene/SceneTools.h Editor/qt/assets/AssetService.cpp Editor/qt/assets/AssetService.h Tools/packaging/GamePackage.cpp Editor/qt/StudioWindow.ui)
     set_target_properties(Editor PROPERTIES AUTOMOC ON AUTOUIC ON WIN32_EXECUTABLE ON)
  # GUI program (no console window); main() stays the entry. Output goes to the session log (StudioLog).
  target_link_options(Editor PRIVATE /ENTRY:mainCRTStartup)
@@ -836,7 +838,7 @@ add_dependencies(Editor PhysicsShowcase)
 if(BUILD_TESTING AND E999_EDITOR_QT)
  add_executable(ProductionToolsTests Tests/ProductionToolsTests.cpp Editor/qt/tools/ProductionTools.cpp Editor/qt/assets/AssetService.cpp)
  add_executable(ViewportMoveTests Tests/ViewportMoveTests.cpp Editor/qt/scene/ViewportGizmo.cpp)
- add_executable(EditorInteractionTests Tests/EditorInteractionTests.cpp Editor/qt/code/RubyCompletion.cpp Editor/qt/tools/GraphicsDock.cpp Editor/qt/scene/ViewportGizmo.cpp Editor/qt/scene/ViewportDropTarget.cpp Editor/qt/scene/SceneTools.cpp Editor/qt/material/MaterialGraphEditor.cpp Editor/qt/assets/AssetService.cpp)
+ add_executable(EditorInteractionTests Tests/EditorInteractionTests.cpp Editor/qt/code/RubyCompletion.cpp Editor/qt/tools/GraphicsDock.cpp Editor/qt/scene/ViewportGizmo.cpp Editor/qt/scene/ViewportDropTarget.cpp Editor/qt/scene/SceneTools.cpp Editor/qt/material/MaterialGraphEditor.cpp Editor/qt/character/CharacterCreator.cpp Editor/qt/assets/AssetService.cpp)
  target_link_libraries(EditorInteractionTests PRIVATE EngineRuntime E999Conversion Qt6::Widgets ole32 shell32)
  set_property(SOURCE Tests/EditorInteractionTests.cpp APPEND PROPERTY OBJECT_DEPENDS "${engine_headers};${CMAKE_CURRENT_SOURCE_DIR}/Editor/qt/scene/SceneTools.h;${CMAKE_CURRENT_SOURCE_DIR}/Editor/qt/scene/ViewportGizmo.h;${CMAKE_CURRENT_SOURCE_DIR}/Editor/qt/scene/ViewportDropTarget.h")
  add_dependencies(EditorInteractionTests Editor)
@@ -1510,6 +1512,10 @@ target_link_libraries(ExrTests PRIVATE EngineRuntime)
 target_include_directories(ExrTests PRIVATE "${E999_TINYEXR_ROOT}")
 add_test(NAME ExrTests COMMAND ExrTests)
 set_tests_properties(ExrTests PROPERTIES TIMEOUT 120)
+add_executable(HumanBodyTests Tests/HumanBodyTests.cpp)
+target_link_libraries(HumanBodyTests PRIVATE EngineRuntime)
+add_test(NAME HumanBodyTests COMMAND HumanBodyTests)
+set_tests_properties(HumanBodyTests PROPERTIES TIMEOUT 120)
 add_executable(MaterialGraphTests Tests/MaterialGraphTests.cpp)
 target_link_libraries(MaterialGraphTests PRIVATE EngineRuntime)
 add_test(NAME MaterialGraphTests COMMAND MaterialGraphTests)
