@@ -30,6 +30,10 @@ unsigned RepairBuriedProbes(BakedLighting& lighting);
 // Grid that covers bounds with about `spacing` metres between probes (at least 2 and at most
 // MaxProbesPerAxis per axis, at most maxProbes in total).
 BakedLighting BakedLightingGrid(DirectX::XMFLOAT3 minimum,DirectX::XMFLOAT3 maximum,float spacing,unsigned maxProbes=4096);
+// Same with a spacing per axis (all three grow together while the probe count exceeds maxProbes).
+BakedLighting BakedLightingGrid(DirectX::XMFLOAT3 minimum,DirectX::XMFLOAT3 maximum,DirectX::XMFLOAT3 spacing,unsigned maxProbes=4096);
+// Per-axis bake spacing for scene bounds: `spacing`, but at least 4 probe cells across thin axes.
+DirectX::XMFLOAT3 BakeAxisSpacing(DirectX::XMFLOAT3 minimum,DirectX::XMFLOAT3 maximum,float spacing);
 // SH L1 coefficients of a cube map capture: faces +X,-X,+Y,-Y,+Z,-Z (D3D cube orientation), each
 // size x size linear RGB, row 0 at the top. Texel luminance is clipped to `clip`.
 std::array<DirectX::XMFLOAT4,3> ProjectCubeToSh(const std::array<std::vector<DirectX::XMFLOAT3>,6>& faces,unsigned size,float clip=64);

@@ -29,8 +29,10 @@ D3D12LightBaker::D3D12LightBaker(const D3D12Device& device,D3D12CommandContext& 
  if(settings.faceSize<4||settings.faceSize>128||settings.frames<1||settings.frames>1024||settings.bounces<1||settings.bounces>8)throw std::invalid_argument("Light bake: face 4..128, frames 1..1024, bounces 1..8.");
  DirectX::XMFLOAT3 lo,hi;SceneBounds(scene,lo,hi);
  // Inset the grid by half a probe spacing (at most a quarter of the extent) so boundary probes do not sit on walls.
- for(float* axis:{&lo.x,&lo.y,&lo.z}){const size_t i=axis==&lo.x?0:axis==&lo.y?1:2;float* top=i==0?&hi.x:i==1?&hi.y:&hi.z;const float inset=std::min(settings.spacing*.5f,(*top-*axis)*.25f);*axis+=inset;*top-=inset;}
- m_Lighting=BakedLightingGrid(lo,hi,settings.spacing,settings.maxProbes);
+ // Thin axes (room height) get at least 4 cells (BakeAxisSpacing); each axis is inset by half its own cell.
+ const auto step=BakeAxisSpacing(lo,hi,settings.spacing);const float steps[3]={step.x,step.y,step.z};
+ for(float* axis:{&lo.x,&lo.y,&lo.z}){const size_t i=axis==&lo.x?0:axis==&lo.y?1:2;float* top=i==0?&hi.x:i==1?&hi.y:&hi.z;const float inset=std::min(steps[i]*.5f,(*top-*axis)*.25f);*axis+=inset;*top-=inset;}
+ m_Lighting=BakedLightingGrid(lo,hi,step,settings.maxProbes);
  m_Renderer=std::make_unique<D3D12RtRenderer>(device);m_Renderer->Resize(settings.faceSize,settings.faceSize);m_Renderer->SetPathOptions(true,settings.bounces,false);
  m_Renderer->SetBloom(false,0);m_Renderer->SetFog(false,0,0);m_Renderer->SetAtmosphere(context,settings.sky);m_Renderer->SetHdri(context,settings.hdri,settings.hdriIntensity,settings.hdriRotation);m_Renderer->Prepare(device,context,m_Scene);
  D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;desc.Width=desc.Height=settings.faceSize;desc.DepthOrArraySize=desc.MipLevels=desc.SampleDesc.Count=1;desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET|D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;

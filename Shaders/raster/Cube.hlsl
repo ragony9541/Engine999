@@ -1062,7 +1062,13 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     metallic = saturate(metallic);
     if (reflectionPass && (roughness >= 0.65 || (flags & 64u) != 0)) discard;
     float3 n = SurfaceNormal(input, flags);
-    if (!frontFace) n = -n;
+    // Faces whose authored normals point away from the side being seen (a one-sided ceiling with normals towards the
+    // roof) are shaded from the visible side, as RT does (PureRt flips n against the ray): otherwise the ceiling was
+    // lit by the sun and the sky above it. The winding flip covers double-sided faces; this covers wrong normals.
+    const float3 toEye = normalize(cameraPosition.xyz - input.worldPosition);
+    // -0.2 keeps smooth silhouettes (interpolated normals slightly past 90 degrees) unflipped.
+    const float facing = (frontFace ? 1 : -1) * (dot(normalize(input.normal) * (frontFace ? 1 : -1), toEye) < -0.2 ? -1 : 1);
+    n *= facing;
     [branch] if (characterPadding[5].x > .5) n = DetailNormal(n, input.worldPosition, input.uv, characterPadding[5]);
     // Authored detail map (tiled characterPadding[7].z times, strength .w) and wrinkle map (base UVs, weight characterPadding[5].w).
     const uint layerMaps=(uint)characterPadding[1].w;
@@ -1124,7 +1130,7 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     // the eye; at grazing angles the yarn overlaps and the fabric colour takes over (opacity at facing = characterSettings.y).
     float3 sheerFabric=color.rgb;if(characterType==5){float opacity=lerp(characterSettings.y,1,pow(1-ndv,2.5));color.rgb=lerp(characterPadding[1].rgb*(1-.5*opacity),color.rgb,opacity);} // the skin is seen through, darkened by the fibres
     float dielectric=characterType==2?.025:characterType==1?.028:.04;float3 f0 = lerp(float3(dielectric,dielectric,dielectric), color.rgb, metallic);
-    float3 geometricNormal = normalize(input.normal) * (frontFace ? 1 : -1);
+    float3 geometricNormal = normalize(input.normal) * facing;
     float3 direct = 0;
     if (!reflectionPass || cascadeOptions.x > 0)
     {
@@ -1192,7 +1198,13 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     // Baked light also occludes the environment reflection: scale it by baked / environment irradiance
     // (indoors the sky panorama is mostly hidden; outdoors the ratio stays near 1). The SSR pass must
     // replace this occluded reflection, not the full panorama, or misses turn black.
-    if (baked) { const float3 lum = float3(0.2126, 0.7152, 0.0722); radiance *= saturate(dot(bakedLight, lum) / max(dot(irradiance, lum) * cascadeOptions.y, 1e-4)); irradiance = bakedLight; diffuseScale = 1; }
+    // The panorama is relit per colour channel by baked / panorama light seen along the reflected ray (not the normal):
+    // a glossy floor reflects the ceiling, so its off-screen SSR misses take the colour and level of the lit room above
+    // it instead of a blue sky (outdoors the ratio is ~1 and the panorama stays as it is). The ratio is capped at 16 so a
+    // dark panorama direction cannot blow up.
+    if (baked) { float3 bakedReflection; BakedIrradiance(input.worldPosition, reflected, bakedReflection);
+        const float3 panorama = irradianceMap.SampleLevel(environmentSampler, reflected, 0).rgb * cascadeOptions.y;
+        radiance *= min(bakedReflection / max(panorama, 1e-4), 16); irradiance = bakedLight; diffuseScale = 1; }
     // Toon: flat sky light (mostly from above, so shadowed sides stay one shade) scaled by the shade setting.
     if(characterType==4){if(!baked)irradiance=lerp(irradiance,irradianceMap.SampleLevel(environmentSampler,float3(0,1,0),0).rgb,.7);irradiance*=(.4+1.2*characterSettings.y)*lerp(1,saturate(color.rgb*1.3+.15),.5);radiance*=.3;} // saturated anime shadow colour
     float3 baseRadiance = radiance;
@@ -1207,8 +1219,7 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
         float ao = AmbientVisibility(input,geometricNormal);
         return float4(StoreHDR(base+(radiance-baseRadiance)*(f0*integratedBrdf.x+integratedBrdf.y)*ao),color.a);
     }
-    float3 indirectSpecular = radiance * (f0 * integratedBrdf.x + integratedBrdf.y);
-    float3 environmentFresnel = f0 + (max(float3(1-roughness, 1-roughness, 1-roughness), f0) - f0) * pow(1-ndv, 5);
+    float3 indirectSpecular = radiance * (f0 * integratedBrdf.x + integratedBrdf.y);    float3 environmentFresnel = f0 + (max(float3(1-roughness, 1-roughness, 1-roughness), f0) - f0) * pow(1-ndv, 5);
     float3 indirectDiffuse = irradiance
         * color.rgb * (1 - metallic) * (1 - environmentFresnel);
     // Clear coat reflects the environment at its own roughness and dims what lies under it; sheen adds a soft fabric glow.

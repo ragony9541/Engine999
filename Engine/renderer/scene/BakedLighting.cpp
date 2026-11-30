@@ -82,10 +82,20 @@ unsigned RepairBuriedProbes(BakedLighting& l){
   valid=std::move(next);if(!changed)break;}
  return buried;}
 BakedLighting BakedLightingGrid(DirectX::XMFLOAT3 minimum,DirectX::XMFLOAT3 maximum,float spacing,unsigned maxProbes){
- Need(std::isfinite(spacing)&&spacing>0&&maxProbes>=8,"Baked lighting spacing must be positive.");
+ return BakedLightingGrid(minimum,maximum,DirectX::XMFLOAT3{spacing,spacing,spacing},maxProbes);
+}
+BakedLighting BakedLightingGrid(DirectX::XMFLOAT3 minimum,DirectX::XMFLOAT3 maximum,DirectX::XMFLOAT3 spacing,unsigned maxProbes){
+ Need(std::isfinite(spacing.x)&&std::isfinite(spacing.y)&&std::isfinite(spacing.z)&&spacing.x>0&&spacing.y>0&&spacing.z>0&&maxProbes>=8,"Baked lighting spacing must be positive.");
  BakedLighting grid;grid.minimum=minimum;grid.maximum=maximum;
- auto count=[&](float extent){return std::clamp(unsigned(std::ceil(std::max(0.f,extent)/spacing))+1,2u,BakedLighting::MaxProbesPerAxis);};
- for(;;){grid.nx=count(maximum.x-minimum.x);grid.ny=count(maximum.y-minimum.y);grid.nz=count(maximum.z-minimum.z);if(grid.Count()<=maxProbes)break;spacing*=1.15f;}
+ auto count=[&](float extent,float step){return std::clamp(unsigned(std::ceil(std::max(0.f,extent)/step))+1,2u,BakedLighting::MaxProbesPerAxis);};
+ for(;;){grid.nx=count(maximum.x-minimum.x,spacing.x);grid.ny=count(maximum.y-minimum.y,spacing.y);grid.nz=count(maximum.z-minimum.z,spacing.z);if(grid.Count()<=maxProbes)break;spacing.x*=1.15f;spacing.y*=1.15f;spacing.z*=1.15f;}
  grid.red.assign(grid.Count(),{});grid.green=grid.red;grid.blue=grid.red;return grid;
+}
+DirectX::XMFLOAT3 BakeAxisSpacing(DirectX::XMFLOAT3 minimum,DirectX::XMFLOAT3 maximum,float spacing){
+ // A thin axis (a 3 m room height, a narrow corridor) gets at least MinCells probe cells across it, so
+ // floor, mid-height and ceiling light are told apart; never finer than 0.25 m nor coarser than `spacing`.
+ constexpr float MinCells=4;
+ auto axis=[&](float extent){return std::clamp(std::max(0.f,extent)/MinCells,std::min(.25f,spacing),spacing);};
+ return {axis(maximum.x-minimum.x),axis(maximum.y-minimum.y),axis(maximum.z-minimum.z)};
 }
 }

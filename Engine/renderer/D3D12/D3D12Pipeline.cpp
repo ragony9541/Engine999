@@ -374,7 +374,10 @@ namespace e999
         shadowPipeline.RasterizerState.SlopeScaledDepthBias = 1.0f;
         {
             // Shadow casters: slim vertex shader; alpha-masked casters clip, opaque ones are depth-only.
+            // Casters are never back-face culled: a one-sided ceiling or wall faces the room, so the sun
+            // sees its back face; culling it let sunlight through (RT occludes with either side).
             auto caster = shadowPipeline;
+            caster.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
             caster.VS = { shadowVs->GetBufferPointer(), shadowVs->GetBufferSize() };
             caster.PS = { shadowMaskPs->GetBufferPointer(), shadowMaskPs->GetBufferSize() };
             Check(device.GetDevice()->CreateGraphicsPipelineState(&caster,
@@ -385,7 +388,6 @@ namespace e999
             caster.PS = {};
             Check(device.GetDevice()->CreateGraphicsPipelineState(&caster,
                 IID_PPV_ARGS(m_ShadowOpaqueDoubleSidedState.GetAddressOf())), "Double-sided depth-only shadow pipeline failed.");
-            caster.RasterizerState.CullMode = pipeline.RasterizerState.CullMode;
             Check(device.GetDevice()->CreateGraphicsPipelineState(&caster,
                 IID_PPV_ARGS(m_ShadowOpaqueState.GetAddressOf())), "Depth-only shadow pipeline failed.");
         }

@@ -13,6 +13,8 @@
 #include "Engine/renderer/D3D12/D3D12LightBaker.h"
 #include "Engine/renderer/D3D12/D3D12DisplayScaler.h"
 #include "Engine/renderer/scene/Camera.h"
+#include "Engine/renderer/scene/Atmosphere.h"
+#include "Engine/renderer/scene/SkyImage.h"
 #include "Engine/world/Scene.h"
 #include "Engine/renderer/resources/Mesh.h"
 #include "Engine/renderer/resources/TextureCooking.h"
@@ -80,7 +82,11 @@ int wmain(int argc,wchar_t** argv){try{
   XMVECTOR objectLow=XMVectorReplicate(1e30f),objectHigh=XMVectorReplicate(-1e30f);
   for(int c=0;c<8;++c){const auto corner=XMVector3TransformCoord(XMVectorSet(c&1?b.x:a.x,c&2?b.y:a.y,c&4?b.z:a.z,1),world);objectLow=XMVectorMin(objectLow,corner);objectHigh=XMVectorMax(objectHigh,corner);}
   low=XMVectorMin(low,objectLow);high=XMVectorMax(high,objectHigh);XMFLOAT3 l,h;XMStoreFloat3(&l,objectLow);XMStoreFloat3(&h,objectHigh);const float area=(h.x-l.x)*(h.z-l.z);
-  if(h.y-l.y<2)flats.push_back({area,h.y});}
+  if(h.y-l.y<2)flats.push_back({area,h.y});
+  /* E999_BENCH_LIST_BLEND=1: list alpha-blended / glass objects (raster vs RT look work). */
+  if(std::getenv("E999_BENCH_LIST_FLOOR")&&h.y-l.y<.3f&&area>4)std::cout<<"flat mat '"<<object.material.name<<"' area "<<area<<" y "<<h.y<<" rough "<<object.material.roughness<<" metal "<<object.material.metallic<<" tex a/n/r/m "<<(object.material.albedoTexture?1:0)<<(object.material.normalTexture?1:0)<<(object.material.roughnessTexture?1:0)<<(object.material.metallicTexture?1:0)<<" color "<<object.material.baseColor.x<<','<<object.material.baseColor.y<<','<<object.material.baseColor.z<<"\n";
+  if(std::getenv("E999_BENCH_LIST_EMISSIVE")&&(object.material.emissiveColor.x>0||object.material.emissiveColor.y>0||object.material.emissiveColor.z>0))std::cout<<"emissive mat '"<<object.material.name<<"' color "<<object.material.emissiveColor.x<<','<<object.material.emissiveColor.y<<','<<object.material.emissiveColor.z<<" tex "<<(object.material.emissiveTexture?1:0)<<" area "<<area<<" y "<<l.y<<".."<<h.y<<"\n";
+  if(std::getenv("E999_BENCH_LIST_BLEND")&&object.material.Transparent())std::cout<<"transparent mat '"<<object.material.name<<"' blend "<<object.material.alphaBlend<<" glass "<<object.material.glass<<" alpha "<<object.material.baseColor.w<<" tex "<<(object.material.albedoTexture?1:0)<<" emissive "<<object.material.emissiveColor.x<<','<<object.material.emissiveColor.y<<','<<object.material.emissiveColor.z<<" box "<<l.x<<','<<l.y<<','<<l.z<<" .. "<<h.x<<','<<h.y<<','<<h.z<<"\n";}
  float groundArea=0,ground=0;for(auto& [area,y]:flats)groundArea=std::max(groundArea,area);bool hasGround=false;
  for(auto& [area,y]:flats)if(area>=groundArea*.5f&&(!hasGround||y<ground)){ground=y;hasGround=true;}
  XMFLOAT3 minimum,maximum;XMStoreFloat3(&minimum,low);XMStoreFloat3(&maximum,high);const XMFLOAT3 size{maximum.x-minimum.x,maximum.y-minimum.y,maximum.z-minimum.z};
@@ -114,16 +120,29 @@ int wmain(int argc,wchar_t** argv){try{
  // Raster High.
  // E999_BENCH_RTONLY=1 skips the raster measurements.
  if(!std::getenv("E999_BENCH_RTONLY")){D3D12Pipeline pipeline(device,Width,Height);pipeline.SetGpuProfiling(true);pipeline.SetTaaEnabled(true);pipeline.SetBloomEnabled(true);pipeline.SetGtaoEnabled(true);pipeline.SetSsaoEnabled(false);pipeline.SetSsaoSamples(32);pipeline.SetSsrEnabled(true);pipeline.SetSsrSteps(72);
-  pipeline.SetFogEnabled(true);pipeline.SetFogDensity(.0008f);pipeline.SetFogDistance(6,6);pipeline.SetSceneLighting(.6f,3);pipeline.SetSun(sunDirection,{1,.95f,.88f});pipeline.SetAutoExposureEnabled(true);
+  pipeline.SetFogEnabled(true);pipeline.SetFogDensity(.0008f);pipeline.SetFogDistance(6,6);
+  // Engine999 standard raster look (Worker.rb STANDARD_RASTER, applied as Application.cpp does): physical sky panorama
+  // and sun (the same 15:00 / 30 deg / 40 deg sky as the RT run), environment 3.0, sun 1.5, filmic, bloom 0.09 and a fixed
+  // exposure of -0.3 EV (+1.5 EV with baked lighting). E999_BENCH_RASTER_SUN overrides the sun strength.
+  {AtmosphereSettings sky;sky.enabled=true;sky.timeOfDay=15;sky.azimuth=30;sky.latitude=40;const auto state=ComputeAtmosphere(sky);const auto image=AtmosphereEquirect(state,512,sky.clouds);pipeline.SetHdriEnabled(true);pipeline.SetEnvironmentImage(device,&image);
+   AtmosphereSettings zenith=sky;zenith.latitude=0;zenith.timeOfDay=12;const auto reference=ComputeAtmosphere(zenith).sunIrradiance;const float scale=1/std::max(1e-6f,(reference.x+reference.y+reference.z)/3);
+   pipeline.SetSun(state.sunDirection,{state.sunIrradiance.x*scale,state.sunIrradiance.y*scale,state.sunIrradiance.z*scale});}
+  pipeline.SetSceneLighting(3.f,std::getenv("E999_BENCH_RASTER_SUN")?std::stof(std::getenv("E999_BENCH_RASTER_SUN")):1.5f);pipeline.SetFilmicToneMapping(true);pipeline.SetBloomStrength(.09f);pipeline.SetAutoExposureEnabled(false);pipeline.SetExposureEV(-.3f);
   // E999_BENCH_OFF="fog,ssr,gtao,taa,bloom" turns raster effects off (artifact hunting).
   if(const char* off=std::getenv("E999_BENCH_OFF")){const std::string o=off;if(o.find("fog")!=o.npos)pipeline.SetFogEnabled(false);if(o.find("ssr")!=o.npos)pipeline.SetSsrEnabled(false);if(o.find("gtao")!=o.npos)pipeline.SetGtaoEnabled(false);
    if(o.find("taa")!=o.npos)pipeline.SetTaaEnabled(false);if(o.find("bloom")!=o.npos)pipeline.SetBloomEnabled(false);}
   for(int pass=0;pass<2;++pass){
    // E999_BENCH_QUICK=1: raster without bake or RT (optimisation loops).
-   if(pass==1){if(device.GetRaytracingTier()<D3D12_RAYTRACING_TIER_1_1||std::getenv("E999_BENCH_QUICK")||std::getenv("E999_BENCH_NOBAKE"))break;const auto start=Clock::now();D3D12LightBaker::Settings settings;settings.spacing=std::max(1.f,std::max(size.x,size.z)/24);settings.maxProbes=8192;settings.sky.enabled=true;settings.sky.timeOfDay=15;settings.sky.azimuth=30;
-    D3D12LightBaker baker(device,context,level,settings);while(!baker.Step(context,1000)){}context.WaitForGpu();const auto& r=baker.Result();if(!std::getenv("E999_BENCH_NOAPPLY"))pipeline.SetBakedLighting(device,&r);
+   if(pass==1){if(device.GetRaytracingTier()<D3D12_RAYTRACING_TIER_1_1||std::getenv("E999_BENCH_QUICK")||std::getenv("E999_BENCH_NOBAKE"))break;const auto start=Clock::now();D3D12LightBaker::Settings settings;settings.spacing=std::getenv("E999_BENCH_BAKE_SPACING")?std::stof(std::getenv("E999_BENCH_BAKE_SPACING")):std::max(1.f,std::max(size.x,size.z)/24);/* E999_BENCH_BAKE_SPACING (m) */settings.maxProbes=8192;settings.sky.enabled=true;settings.sky.timeOfDay=15;settings.sky.azimuth=30;
+    D3D12LightBaker baker(device,context,level,settings);while(!baker.Step(context,1000)){}context.WaitForGpu();const auto& r=baker.Result();if(!std::getenv("E999_BENCH_NOAPPLY")){pipeline.SetBakedLighting(device,&r);pipeline.SetExposureEV(1.5f);}
+    /* E999_BENCH_REFLECTION_PROBE=1: one box-projected reflection probe at the camera start (scene bounds box). */
+    if(std::getenv("E999_BENCH_REFLECTION_PROBE")){Camera probeCamera;place(probeCamera,.25f);const auto p=probeCamera.GetPosition();pipeline.CaptureReflectionProbe(device,level,p,{minimum.x-.01f,minimum.y-.01f,minimum.z-.01f},{maximum.x+.01f,maximum.y+.01f,maximum.z+.01f});pipeline.SetLocalReflectionEnabled(true);std::cout<<"reflection probe at "<<p.x<<','<<p.y<<','<<p.z<<"\n";}
     {std::vector<float> l0;for(size_t p=0;p<r.Count();++p)l0.push_back(.2126f*r.red[p].x+.7152f*r.green[p].x+.0722f*r.blue[p].x);std::sort(l0.begin(),l0.end());const float median=l0[l0.size()/2];
      std::cout<<"probe irradiance/pi L0: p10 "<<l0[l0.size()/10]<<" median "<<median<<" p90 "<<l0[l0.size()*9/10]<<", below 2% of median: "<<std::count_if(l0.begin(),l0.end(),[&](float v){return v<median*.02f;})<<" / "<<l0.size()<<'\n';}
+     /* Per probe layer (bottom to top): mean luminance of irradiance/pi facing up (a+by) and down (a-by), linear. */
+     for(unsigned y=0;y<r.ny;++y){double up=0,down=0,blue=0,red=0;for(unsigned z=0;z<r.nz;++z)for(unsigned x=0;x<r.nx;++x){const size_t i=x+size_t(r.nx)*(y+size_t(r.ny)*z);const auto lum=[&](float rr,float gg,float bb){return .2126*rr+.7152*gg+.0722*bb;};
+       up+=lum(r.red[i].x+r.red[i].z,r.green[i].x+r.green[i].z,r.blue[i].x+r.blue[i].z);down+=lum(r.red[i].x-r.red[i].z,r.green[i].x-r.green[i].z,r.blue[i].x-r.blue[i].z);red+=r.red[i].x+r.red[i].z;blue+=r.blue[i].x+r.blue[i].z;}
+      const double n=double(r.nx)*r.nz;std::cout<<"probe layer "<<y<<" y "<<r.Probe(0,y,0).y<<": up "<<up/n<<" down "<<down/n<<" up blue/red "<<blue/std::max(1e-9,red)<<'\n';}
      std::cout<<"buried probes repaired: "<<baker.BuriedProbes()<<"\n";std::cout<<"light bake: "<<r.nx<<'x'<<r.ny<<'x'<<r.nz<<" probes (spacing "<<settings.spacing<<" m) in "<<Ms(start)/1000<<" s\n";}
    for(const bool moving:{false,true}){Camera camera;camera.SetFov(60);place(camera,.25f);pipeline.ResetTaaHistory();std::vector<double> frames,gpu;
     std::array<double,12> passes{};
@@ -132,11 +151,12 @@ int wmain(int argc,wchar_t** argv){try{
     static const char* passNames[]={"csm","local","motion","ao","opaque","ssr","glass","fog","taa","exposure","bloom","tone"};std::ostringstream detail;detail<<std::fixed<<std::setprecision(2);
     for(size_t i=0;i<passes.size();++i)if(passes[i]>=.05)detail<<passNames[i]<<' '<<passes[i]<<' ';detail<<"draws "<<pipeline.GetDrawCount();
     const auto name=std::string(pass?"raster-baked":"raster")+(moving?"-moving":"-still");Save(out/(name+".png"),Pixels(device,context,target.Get()),Width,Height);report(pass?"raster-high-baked":"raster-high",moving?"moving":"still",frames,gpu,detail.str());}
-   // Diagnostic: fixed exposure (the editor default for baked lighting, 1.5 EV) instead of auto exposure.
-   {pipeline.SetExposureEV(1.5f);Camera camera;camera.SetFov(60);place(camera,.25f);pipeline.ResetTaaHistory();for(UINT f=0;f<60;++f)context.RenderScene(target.Get(),rtv,clear,pipeline,level,camera.GetViewProjection(aspect),camera.GetPosition());
-    Save(out/(std::string(pass?"raster-baked":"raster")+"-ev15.png"),Pixels(device,context,target.Get()),Width,Height);pipeline.SetAutoExposureEnabled(true);}}}
+   // Diagnostic: auto exposure (graphics.raster.auto_exposure = true) instead of the standard fixed exposure.
+   {pipeline.SetAutoExposureEnabled(true);Camera camera;camera.SetFov(60);place(camera,.25f);pipeline.ResetTaaHistory();for(UINT f=0;f<120;++f){pipeline.SetExposureDeltaTime(1.f/60);context.RenderScene(target.Get(),rtv,clear,pipeline,level,camera.GetViewProjection(aspect),camera.GetPosition());}
+    Save(out/(std::string(pass?"raster-baked":"raster")+"-auto.png"),Pixels(device,context,target.Get()),Width,Height);pipeline.SetAutoExposureEnabled(false);}}}
  // RT Ultra.
- if(device.GetRaytracingTier()>=D3D12_RAYTRACING_TIER_1_1&&!std::getenv("E999_BENCH_QUICK")){
+ // E999_BENCH_RASTERONLY=1 skips the RT measurements (raster look work).
+ if(device.GetRaytracingTier()>=D3D12_RAYTRACING_TIER_1_1&&!std::getenv("E999_BENCH_QUICK")&&!std::getenv("E999_BENCH_RASTERONLY")){
   // Isolation switches: E999_BENCH_BOUNCES (1..8), E999_BENCH_DI=0, E999_BENCH_GI=0 (ReSTIR GI), E999_BENCH_PATHGI=0 (no indirect at all).
   const auto option=[](const char* name,int fallback){const char* v=std::getenv(name);return v?std::atoi(v):fallback;};
   const auto prepare=Clock::now();D3D12RtRenderer renderer(device,option("E999_BENCH_OMM",0)!=0);renderer.Resize(Width,Height);if(option("E999_BENCH_SER",0))renderer.SetSerEnabled(context,true);/* E999_BENCH_OMM=1 / E999_BENCH_SER=1 */renderer.SetPathOptions(option("E999_BENCH_PATHGI",1)!=0,unsigned(option("E999_BENCH_BOUNCES",3)),true);renderer.SetReStirEnabled(device,context,option("E999_BENCH_DI",1)!=0);renderer.SetReStirGiEnabled(context,option("E999_BENCH_GI",1)!=0);if(option("E999_BENCH_REGIR",0))renderer.SetReGirEnabled(context,true);if(option("E999_BENCH_PT",0))renderer.SetReStirPtEnabled(context,true);/* E999_BENCH_PT=1: ReSTIR PT */renderer.SetBloom(true,.09f);/* Engine999 standard RT look (Worker.rb STANDARD_RT): advanced glass, texture filter 1, colour grading. */renderer.SetAdvancedGlass(true,0);renderer.SetTextureFilter(unsigned(option("E999_BENCH_TEXFILTER",1)));renderer.SetColorGrading(true,1.1f,1.1f,.05f);{const char* local=std::getenv("E999_BENCH_LOCAL");renderer.SetLocalExposure(!local||std::stof(local)>0,local?std::stof(local):.4f);}/* E999_BENCH_LOCAL=0..1 local exposure strength (default .4, the Engine.rb default) */renderer.SetFog(true,.0008f,6);
