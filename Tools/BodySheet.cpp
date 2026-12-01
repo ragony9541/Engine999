@@ -7,8 +7,12 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <cstdio>
+#include <filesystem>
 #include <iostream>
+#include <sstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 using namespace e999;
 namespace {
@@ -73,9 +77,114 @@ void Draw(const ModelAsset& model, float yaw, float frameLo, float frameHi, floa
   }
  }
 }
+// --- base-mesh sculpt mode: loads the "body" group of an OBJ cage (quads), applies symmetric soft-brush edits from a
+// text file, Catmull-Clark subdivides and renders the head. Edit lines (cage units, # comments):
+//   move  x y z radius dx dy dz     soft move (mirrored to -x)
+//   scale x y z radius sx sy sz     soft scale about the brush centre
+//   smooth x y z radius strength    Laplacian smoothing inside the brush
+using Poly = std::vector<std::uint32_t>;
+struct Cage { std::vector<std::array<float, 3>> v; std::vector<Poly> f; };
+Cage LoadObjBody(const std::string& path, const std::string& want = "body", const std::string& edits = "-") {
+ Cage c; std::ifstream in(path); std::string line, group;
+ std::vector<std::array<float, 3>> all; std::vector<Poly> faces;
+ // "target file.target weight" lines in the edits file: MakeHuman sparse offsets (original vertex index, dx dy dz)
+ std::vector<std::pair<std::string, float>> targets;
+ if (edits != "-") { std::ifstream e(edits); std::string l; while (std::getline(e, l)) { std::istringstream s(l); std::string op, file; float w = 1; if (s >> op >> file >> w && op == "target") targets.push_back({file, w}); } }
+ while (std::getline(in, line)) {
+  if (line.rfind("v ", 0) == 0) { std::array<float, 3> p{}; std::sscanf(line.c_str() + 2, "%f %f %f", &p[0], &p[1], &p[2]); all.push_back(p); }
+  else if (line.rfind("g ", 0) == 0) group = line.substr(2);
+  else if (line.rfind("f ", 0) == 0 && group == want) { Poly p; size_t i = 2; while (i < line.size()) { while (i < line.size() && line[i] == ' ') ++i; if (i >= line.size()) break; p.push_back(std::uint32_t(std::stoul(line.substr(i))) - 1); while (i < line.size() && line[i] != ' ') ++i; } faces.push_back(p); }
+ }
+ const auto dir = std::filesystem::path(path).parent_path();
+ for (auto& [file, w] : targets) { std::ifstream t(dir / file); std::string l; while (std::getline(t, l)) { if (l.empty() || l[0] == '#') continue; unsigned i; float d[3]; if (std::sscanf(l.c_str(), "%u %f %f %f", &i, &d[0], &d[1], &d[2]) == 4 && i < all.size()) for (int k = 0; k < 3; ++k) all[i][size_t(k)] += d[k] * w; } }
+ std::vector<int> remap(all.size(), -1);
+ for (auto& p : faces) for (auto& i : p) { if (remap[i] < 0) { remap[i] = int(c.v.size()); c.v.push_back(all[i]); } i = std::uint32_t(remap[i]); }
+ c.f = std::move(faces); return c;
+}
+Cage CatmullClark(const Cage& c) {
+ Cage o; const size_t nv = c.v.size(); o.v = c.v;
+ auto add = [](std::array<float, 3> a, const std::array<float, 3>& b, float s) { for (int k = 0; k < 3; ++k) a[size_t(k)] += b[size_t(k)] * s; return a; };
+ std::vector<std::array<float, 3>> fp(c.f.size());
+ for (size_t i = 0; i < c.f.size(); ++i) { std::array<float, 3> s{}; for (auto v : c.f[i]) s = add(s, c.v[v], 1); fp[i] = add({}, s, 1.f / float(c.f[i].size())); }
+ std::unordered_map<std::uint64_t, std::uint32_t> edgeIndex; std::vector<std::array<std::uint32_t, 2>> ev; std::vector<std::vector<std::uint32_t>> ef;
+ auto key = [](std::uint32_t a, std::uint32_t b) { return a < b ? (std::uint64_t(a) << 32) | b : (std::uint64_t(b) << 32) | a; };
+ for (size_t i = 0; i < c.f.size(); ++i) for (size_t k = 0; k < c.f[i].size(); ++k) { const auto a = c.f[i][k], b = c.f[i][(k + 1) % c.f[i].size()]; auto [it, fresh] = edgeIndex.try_emplace(key(a, b), std::uint32_t(ev.size())); if (fresh) { ev.push_back({a, b}); ef.emplace_back(); } ef[it->second].push_back(std::uint32_t(i)); }
+ std::vector<std::array<float, 3>> ep(ev.size()); std::vector<char> boundaryV(nv, 0);
+ for (size_t e = 0; e < ev.size(); ++e) {
+  auto mid = add(add({}, c.v[ev[e][0]], .5f), c.v[ev[e][1]], .5f);
+  if (ef[e].size() == 2) { std::array<float, 3> s = add(add({}, c.v[ev[e][0]], .25f), c.v[ev[e][1]], .25f); s = add(s, fp[ef[e][0]], .25f); ep[e] = add(s, fp[ef[e][1]], .25f); } else { ep[e] = mid; boundaryV[ev[e][0]] = boundaryV[ev[e][1]] = 1; }
+ }
+ std::vector<std::array<float, 3>> F(nv), R(nv), B(nv); std::vector<int> nF(nv), nE(nv), nB(nv);
+ for (size_t i = 0; i < c.f.size(); ++i) for (auto v : c.f[i]) { F[v] = add(F[v], fp[i], 1); ++nF[v]; }
+ for (size_t e = 0; e < ev.size(); ++e) { const auto mid = add(add({}, c.v[ev[e][0]], .5f), c.v[ev[e][1]], .5f); for (auto v : ev[e]) { R[v] = add(R[v], mid, 1); ++nE[v]; if (ef[e].size() != 2) { B[v] = add(B[v], mid, 1); ++nB[v]; } } }
+ for (size_t v = 0; v < nv; ++v) {
+  if (boundaryV[v]) { if (nB[v] == 2) o.v[v] = add(add({}, c.v[v], .5f), B[v], .25f); continue; }
+  const float n = float(nF[v]); if (nF[v] < 3) continue; std::array<float, 3> p = add({}, F[v], 1 / (n * n)); p = add(p, R[v], 2 / (n * float(nE[v]))); o.v[v] = add(p, c.v[v], (n - 3) / n);
+ }
+ const auto fBase = std::uint32_t(o.v.size()); o.v.insert(o.v.end(), fp.begin(), fp.end()); const auto eBase = std::uint32_t(o.v.size()); o.v.insert(o.v.end(), ep.begin(), ep.end());
+ for (size_t i = 0; i < c.f.size(); ++i) { const auto& p = c.f[i]; const size_t n = p.size(); for (size_t k = 0; k < n; ++k) { const auto prev = p[(k + n - 1) % n], cur = p[k], next = p[(k + 1) % n]; o.f.push_back({cur, eBase + edgeIndex[key(cur, next)], fBase + std::uint32_t(i), eBase + edgeIndex[key(prev, cur)]}); } }
+ return o;
+}
+void Sculpt(Cage& c, const std::string& path) {
+ std::ifstream in(path); std::string line;
+ std::vector<std::vector<std::uint32_t>> nbr(c.v.size());
+ for (auto& p : c.f) for (size_t k = 0; k < p.size(); ++k) { nbr[p[k]].push_back(p[(k + 1) % p.size()]); nbr[p[k]].push_back(p[(k + p.size() - 1) % p.size()]); }
+ while (std::getline(in, line)) {
+  const auto hash = line.find('#'); if (hash != std::string::npos) line.resize(hash);
+  std::istringstream s(line); std::string op; float x, y, z, r, a = 0, b = 0, d = 0; if (!(s >> op >> x >> y >> z >> r)) continue; s >> a >> b >> d;
+  for (int side = 0; side < (x == 0 ? 1 : 2); ++side) {
+   const float cx = side ? -x : x, sa = side ? -1.f : 1.f; const auto old = c.v;
+   for (size_t i = 0; i < c.v.size(); ++i) {
+    auto& p = c.v[i]; const float dx = old[i][0] - cx, dy = old[i][1] - y, dz = old[i][2] - z, t = (dx * dx + dy * dy + dz * dz) / (r * r); if (t >= 1) continue;
+    const float w = (1 - t) * (1 - t) * (1 - t);
+    if (op == "move") { p[0] += sa * a * w; p[1] += b * w; p[2] += d * w; }
+    else if (op == "scale") { p[0] += dx * (a - 1) * w; p[1] += dy * (b - 1) * w; p[2] += dz * (d - 1) * w; }
+    else if (op == "smooth" && !nbr[i].empty()) { std::array<float, 3> m{}; for (auto j : nbr[i]) for (int k = 0; k < 3; ++k) m[size_t(k)] += old[j][size_t(k)]; for (int k = 0; k < 3; ++k) p[size_t(k)] += (m[size_t(k)] / float(nbr[i].size()) - old[i][size_t(k)]) * a * w; }
+   }
+  }
+ }
+}
+void AppendCage(ModelAsset& m, const Cage& c, float metres, std::array<float, 3> colour, float roughness) {
+ AssetMesh mesh; mesh.vertices.resize(c.v.size());
+ for (size_t i = 0; i < c.v.size(); ++i) for (int k = 0; k < 3; ++k) mesh.vertices[i].position[size_t(k)] = c.v[i][size_t(k)] * metres;
+ std::vector<std::array<float, 3>> n(c.v.size());
+ for (auto& p : c.f) for (size_t k = 1; k + 1 < p.size(); ++k) {
+  mesh.indices.insert(mesh.indices.end(), {p[0], p[k], p[k + 1]});
+  const auto &a = c.v[p[0]], &b = c.v[p[k]], &d = c.v[p[k + 1]]; const float u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, v[3] = {d[0] - a[0], d[1] - a[1], d[2] - a[2]};
+  const float cr[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]}; for (auto i : {p[0], p[k], p[k + 1]}) for (int j = 0; j < 3; ++j) n[i][size_t(j)] += cr[j];
+ }
+ for (size_t i = 0; i < n.size(); ++i) { const float l = std::sqrt(n[i][0] * n[i][0] + n[i][1] * n[i][1] + n[i][2] * n[i][2]) + 1e-12f; for (int k = 0; k < 3; ++k) mesh.vertices[i].normal[size_t(k)] = n[i][size_t(k)] / l; }
+ AssetMaterial mat; mat.baseColor = {colour[0], colour[1], colour[2], 1}; mat.roughness = roughness; AssetObject o; o.mesh = std::uint32_t(m.meshes.size()); o.material = std::uint32_t(m.materials.size()); m.meshes.push_back(std::move(mesh)); m.materials.push_back(mat); m.objects.push_back(o);
+}
+int RunObj(int argc, char** argv) {
+ // BodySheet out.png obj base.obj [edits.txt|-] [levels] [view: face|close|body]
+ const std::string edits = argc > 4 ? argv[4] : "-"; Cage cage = LoadObjBody(argv[3], "body", edits); if (argc > 4 && std::string(argv[4]) != "-") Sculpt(cage, argv[4]);
+ const int levels = argc > 5 ? std::stoi(argv[5]) : 2; for (int i = 0; i < levels; ++i) cage = CatmullClark(cage);
+ const std::string view = argc > 6 ? argv[6] : "face";
+ const float metres = .1f; ModelAsset model; AppendCage(model, cage, metres, {.8f, .6f, .5f}, .55f);
+ for (const char* eye : {"helper-l-eye", "helper-r-eye"}) {
+  Cage e = LoadObjBody(argv[3], eye, edits); if (e.f.empty()) continue; if (argc > 4 && std::string(argv[4]) != "-") Sculpt(e, argv[4]); for (int i = 0; i < 2; ++i) e = CatmullClark(e);
+  std::array<float, 3> c{}; for (auto& v : e.v) for (int k = 0; k < 3; ++k) c[size_t(k)] += v[size_t(k)] / float(e.v.size());
+  Cage part[3]; for (auto& p : part) p.v = e.v;
+  for (auto& f : e.f) { std::array<float, 3> m{}; for (auto i : f) for (int k = 0; k < 3; ++k) m[size_t(k)] += (e.v[i][size_t(k)] - c[size_t(k)]) / float(f.size()); const float l = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]) + 1e-9f, cz = m[2] / l; part[cz > .965f ? 2 : cz > .86f ? 1 : 0].f.push_back(f); }
+  AppendCage(model, part[0], metres, {.85f, .83f, .8f}, .2f); AppendCage(model, part[1], metres, {.22f, .12f, .07f}, .15f); AppendCage(model, part[2], metres, {.02f, .02f, .02f}, .1f);
+ }
+ float top = -1e9f; for (auto& v : cage.v) top = std::max(top, v[1] * metres);
+ float zFront = -1e9f; for (auto& v : cage.v) if (v[1] * metres > top - .25f) zFront = std::max(zFront, v[2] * metres);
+ float lo = top - .25f, hi = top + .01f, cz = zFront - .09f;
+ if (view == "close") { lo = top - .2f; hi = top - .08f; cz = zFront - .04f; }
+ if (view == "body") { lo = 0; hi = top + .02f; for (auto& v : cage.v) lo = std::min(lo, v[1] * metres); cz = 0; }
+ const int tile = 720, columns = 3, W = tile * columns, H = tile;
+ std::vector<std::uint8_t> rgb(size_t(W) * size_t(H) * 3); std::vector<float> depth(size_t(W) * size_t(H), -1e30f);
+ for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) { const auto g = std::uint8_t(40 + 20 * float(y) / H); for (int k = 0; k < 3; ++k) rgb[(size_t(y) * size_t(W) + size_t(x)) * 3 + size_t(k)] = std::uint8_t(g + (x / tile % 2) * 6); }
+ const float yaws[3] = {0, .55f, 1.5707963f}; for (int c = 0; c < 3; ++c) Draw(model, yaws[c], lo, hi, 0, cz, c * tile, 0, tile, W, rgb, depth);
+ std::cout << cage.v.size() << " vertices, top " << top << " m, front z " << zFront << '\n';
+ WritePng(argv[1], W, H, rgb); return 0;
+}
 }int main(int argc, char** argv) {
  if (argc < 2) { std::cerr << "usage: BodySheet out.png [cell] [file.e999body] [zoom head|hands|feet]\n"; return 2; }
  try {
+  if (argc > 3 && std::string(argv[2]) == "obj") return RunObj(argc, argv);
   CharacterBuildOptions options; options.cell = argc > 2 ? std::stof(argv[2]) : .006f; const std::string zoom = argc > 4 ? argv[4] : ""; const bool faceZoom = zoom == "face" || zoom == "facehair" || zoom == "close"; options.headOnly = faceZoom; if (zoom != "facehair") options.parts = options.parts && !faceZoom;
   std::vector<std::pair<std::string, HumanBody>> bodies;
   if (argc > 3 && std::string(argv[3]) != "-") bodies.push_back({argv[3], HumanBody::Load(argv[3])}); else for (auto& preset : BodyPresets()) bodies.push_back({preset.name, preset.body});
