@@ -21,6 +21,7 @@ struct CharacterBuildOptions {
  float cell = .006f; // surface resolution in metres (.009 preview, .006 game, .004 hero)
  std::filesystem::path projectRoot; // needed for file parts and a custom base
  bool parts = true, eyes = true;
+ bool headOnly = false; // development: polygonise only the head (allows cells down to 0.8 mm)
 };
 struct CharacterBuild { ModelAsset model; BodySkeleton skeleton; std::vector<std::string> warnings; size_t triangles = 0; };
 CharacterBuild BuildCharacter(const HumanBody&, const CharacterBuildOptions& = {});

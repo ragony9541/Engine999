@@ -8,6 +8,7 @@
 #include <functional>
 #include <iomanip>
 #include <map>
+#include <memory>
 #include <numeric>
 #include <set>
 #include <sstream>
@@ -39,6 +40,7 @@ struct Mass {
  V a, b; float ra = 0, rb = 0; V depth{0, 0, 1}; float depthScale = 1; // cone
  V c, axis[3]{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}; float r[3]{}; // ellipsoid
  V lo, hi, coreLo, coreHi; // evaluated bounds (wide blend margin) and where the surface can be
+ std::function<float(V)> field; // a designed surface (the head) instead of a primitive; bounds are set by the caller
 };
 float RoundCone(V p, V a, V b, float r1, float r2) { // after Inigo Quilez
  const V ba = b - a; const float l2 = Dot(ba, ba), rr = r1 - r2, a2 = l2 - rr * rr, il2 = 1 / l2;
@@ -49,6 +51,7 @@ float RoundCone(V p, V a, V b, float r1, float r2) { // after Inigo Quilez
  return (std::sqrt(x2 * a2 * il2) + y * rr) * il2 - r1;
 }
 float Distance(const Mass& m, V p) {
+ if (m.field) return m.field(p);
  if (m.ellipsoid) {
   const V q = p - m.c; const float l[3] = {Dot(q, m.axis[0]) / m.r[0], Dot(q, m.axis[1]) / m.r[1], Dot(q, m.axis[2]) / m.r[2]};
   const float k0 = std::sqrt(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
@@ -118,9 +121,17 @@ Grid Evaluate(const std::vector<Mass>& masses, V lo, V hi, float cell) {
  }
  return grid;
 }
+float EvaluateAt(const std::vector<Mass>& masses, V p) { // the same composition as Evaluate, at one point
+ float value = 1.f;
+ for (int pass = 0; pass < 2; ++pass) for (auto& m : masses) {
+  if (m.carve != (pass == 1) || p.x < m.lo.x || p.y < m.lo.y || p.z < m.lo.z || p.x > m.hi.x || p.y > m.hi.y || p.z > m.hi.z) continue;
+  const float d = Distance(m, p); value = m.carve ? SmoothMax(value, -d, m.k) : SmoothMin(value, d, m.k);
+ }
+ return value;
+}
 // Surface nets: one vertex per sign-changing cell (mean of its edge crossings, then projected onto the surface), one
 // quad per sign-changing grid edge. Triangles wind so that cross(b - a, c - a) points outward (E999 convention).
-void Polygonise(const Grid& g, std::vector<V>& positions, std::vector<V>& normals, std::vector<std::uint32_t>& indices) {
+void Polygonise(const Grid& g, std::vector<V>& positions, std::vector<V>& normals, std::vector<std::uint32_t>& indices, const std::function<float(V)>& exact = {}) {
  std::vector<int> vertexOf(g.d.size(), -1);
  static const int corner[8][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}, {0, 0, 1}, {1, 0, 1}, {0, 1, 1}, {1, 1, 1}};
  static const int edges[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
@@ -144,6 +155,14 @@ void Polygonise(const Grid& g, std::vector<V>& positions, std::vector<V>& normal
   for (int step = 0; step < 2; ++step) { const V grad = g.Gradient(p) * (1 / g.cell); const float gg = Dot(grad, grad); if (gg < 1e-8f) break; p = p - grad * (g.Sample(p) / gg); }
   if (Len(p - start) < g.cell) positions[n] = p; // keep the cell vertex when the projection runs away
   normals[n] = Norm(g.Gradient(positions[n]));
+  if (exact) { // refine on the exact field: the trilinear gradient is only C0 across cells (shading terraces)
+   const float h = g.cell * .15f;
+   auto grad = [&](V q) { return V{exact(q + V{h, 0, 0}) - exact(q - V{h, 0, 0}), exact(q + V{0, h, 0}) - exact(q - V{0, h, 0}), exact(q + V{0, 0, h}) - exact(q - V{0, 0, h})} * (.5f / h); };
+   V q = positions[n]; const V before = q;
+   for (int step = 0; step < 3; ++step) { const V gr = grad(q); const float gg = Dot(gr, gr); if (gg < 1e-10f) break; q = q - gr * (exact(q) / gg); }
+   if (Len(q - before) < g.cell * .75f) positions[n] = q;
+   const V gr = grad(positions[n]); if (Dot(gr, gr) > 1e-12f) normals[n] = Norm(gr);
+  }
  });
  for (int k = 1; k + 1 < g.nz; ++k) for (int j = 1; j + 1 < g.ny; ++j) for (int i = 1; i + 1 < g.nx; ++i) {
   const float here = g.d[g.Index(i, j, k)];
@@ -167,17 +186,245 @@ void Polygonise(const Grid& g, std::vector<V>& positions, std::vector<V>& normal
 }
 
 // Everything the sculpting and the part regions need, from the skeleton and the values.
+struct HeadDesign;
 struct Anatomy {
  const BodySkeleton& s; const HumanBody& body; float H, u; // stature; head unit (stature x head size)
  V P(const std::string& n) const { const int i = s.Find(n); if (i < 0) Fail("internal: bone " + n); return FromX(s.bones[size_t(i)].head); }
  V T(const std::string& n) const { const int i = s.Find(n); if (i < 0) Fail("internal: bone " + n); return FromX(s.bones[size_t(i)].tail); }
  float v(const char* key) const { return body.Value(key); }
  V craniumCenter, craniumRadii, skullJoint, ribFront; float hipY = 0, waistY = 0, backZ = 0;
+ std::shared_ptr<const HeadDesign> head; // set after construction (DesignHead)
 };
 Anatomy MakeAnatomy(const BodySkeleton& s, const HumanBody& body) {
  Anatomy a{s, body, s.stature, s.stature * body.Value("head")};
  a.skullJoint = a.P("skull"); a.craniumCenter = a.skullJoint + V{0, .046f * a.u, .006f * a.u}; a.craniumRadii = {.044f * a.u, .048f * a.u, .054f * a.u};
  a.hipY = a.P("pelvis").y; a.waistY = a.P("L3").y; a.backZ = a.P("T8").z - .03f * a.H; return a;
+}
+
+// ---- Head ------------------------------------------------------------------------------------------------------------
+// The head is designed rather than assembled from masses. Units are millimetres on a 205 mm head (chin to vertex) with
+// the origin at the skull joint, Y up, Z forward; the design scales with the head size.
+//  - Base: horizontal sections lofted along Y. Each section is two superellipse halves around the point of greatest
+//    width (front profile, back profile, half width, the depth of the widest point, squareness of each half).
+//  - Detail: displacement along the surface normal on the front (brow, temples, orbits, nose with alae, philtrum,
+//    lips with the cupid's bow, mouth corners, chin, cheeks, jaw border).
+//  - Eyelids: shells over the eyeballs with almond openings (canthal tilt, double-lid crease, lower-lid fullness).
+struct Key { float y, v; };
+struct Curve {
+ std::vector<Key> k; // ascending y
+ std::vector<float> dense; float denseLo = 0, step = .5f; // optional Gaussian-smoothed resampling (no shading bands at the keys)
+ explicit Curve(std::vector<Key> keys = {}, float smooth = 0) : k(std::move(keys)) {
+  std::sort(k.begin(), k.end(), [](const Key& a, const Key& b) { return a.y < b.y; });
+  if (smooth > 0 && k.size() > 1) {
+   denseLo = k.front().y - 3 * smooth; const int n = int((k.back().y + 3 * smooth - denseLo) / step) + 1; std::vector<float> raw(static_cast<size_t>(n));
+   for (int i = 0; i < n; ++i) raw[size_t(i)] = Hermite(denseLo + i * step);
+   const int r = int(3 * smooth / step); std::vector<float> w(size_t(2 * r + 1)); float total = 0;
+   for (int i = -r; i <= r; ++i) total += w[size_t(i + r)] = std::exp(-.5f * (i * step / smooth) * (i * step / smooth));
+   dense.resize(size_t(n));
+   for (int i = 0; i < n; ++i) { float s = 0; for (int j = -r; j <= r; ++j) s += w[size_t(j + r)] * raw[size_t(std::clamp(i + j, 0, n - 1))]; dense[size_t(i)] = s / total; }
+  }
+ }
+ float Hermite(float y) const {
+  if (k.empty()) return 0; if (y <= k.front().y) return k.front().v; if (y >= k.back().y) return k.back().v;
+  size_t i = 1; while (k[i].y < y) ++i;
+  auto slope = [&](size_t j) { // non-uniform Catmull-Rom, zero at local extrema (no overshoot)
+   if (j == 0 || j + 1 == k.size()) return 0.f;
+   const float a = (k[j].v - k[j - 1].v) / (k[j].y - k[j - 1].y), b = (k[j + 1].v - k[j].v) / (k[j + 1].y - k[j].y);
+   if (a * b <= 0) return 0.f; return (k[j + 1].v - k[j - 1].v) / (k[j + 1].y - k[j - 1].y);
+  };
+  const Key &a = k[i - 1], &b = k[i]; const float h = b.y - a.y, t = (y - a.y) / h, t2 = t * t, t3 = t2 * t;
+  return (2 * t3 - 3 * t2 + 1) * a.v + (t3 - 2 * t2 + t) * slope(i - 1) * h + (-2 * t3 + 3 * t2) * b.v + (t3 - t2) * slope(i) * h;
+ }
+ float operator()(float y) const {
+  if (dense.empty()) return Hermite(y);
+  const float g = std::clamp((y - denseLo) / step, 0.f, float(dense.size() - 1)); const size_t i = std::min(size_t(g), dense.size() - 2); const float f = g - float(i);
+  const float p0 = dense[i > 0 ? i - 1 : 0], p1 = dense[i], p2 = dense[i + 1], p3 = dense[std::min(i + 2, dense.size() - 1)]; // uniform Catmull-Rom (C1)
+  return p1 + .5f * f * (p2 - p0 + f * (2 * p0 - 5 * p1 + 4 * p2 - p3 + f * (3 * (p1 - p2) + p3 - p0)));
+ }
+};
+float Smooth01(float t) { t = std::clamp(t, 0.f, 1.f); return t * t * (3 - 2 * t); }
+float Bump(float dx, float dy, float rx, float ry) { const float d2 = (dx / rx) * (dx / rx) + (dy / ry) * (dy / ry); return d2 >= 1 ? 0 : (1 - d2) * (1 - d2) * (1 - d2); } // C2 at the rim (no shading lines)
+float Ridge(float d, float w) { const float t = d / w; return t * t >= 1 ? 0 : (1 - t * t) * (1 - t * t) * (1 - t * t); }
+float SegmentDistance2(float px, float py, float ax, float ay, float bx, float by) {
+ const float vx = bx - ax, vy = by - ay, t = std::clamp(((px - ax) * vx + (py - ay) * vy) / std::max(vx * vx + vy * vy, 1e-9f), 0.f, 1.f);
+ const float dx = px - ax - vx * t, dy = py - ay - vy * t; return std::sqrt(dx * dx + dy * dy);
+}
+struct HeadDesign {
+ float mm = .001f; V J; // metres per design millimetre; skull joint (metres)
+ Curve zf, zb, w, zw, nf, nb; float yTop = 142, yBottom = -95;
+ V eye[2]; float eyeRadius = 11.9f; // design mm
+ Curve noseZ, noseW; float noseTopY = 56, alaX = 11.5f, alaR = 6.4f;
+ float mouthHalf = 23.5f, stomionY = -17, lipScale = 1, upperBorder = 7, lowerBorder = 4;
+ Curve upperLip, lowerLip, chinMid, upperSkin; float chinScale = 1, chinWidth = 16;
+ V nostril{5.4f, 6, 103.5f}, nostrilR{3.4f, 1.9f, 1.3f};
+ float brow = 1.5f, glabella = 1, apple = 2.5f, zygoma = 1.5f, aegyo = 1.1f, crease = 1, sex = 0;
+ struct Section { float zf, zb, w, zw, nf, nb; };
+ Section At(float y) const { return {zf(y), zb(y), std::max(w(y), .3f), zw(y), nf(y), nb(y)}; }
+ static float Level(const Section& s, float x, float z, float& r) {
+  x = std::abs(x); z -= s.zw; const float D = std::max(z >= 0 ? s.zf - s.zw : s.zw - s.zb, .3f), n = z >= 0 ? s.nf : s.nb;
+  r = std::sqrt(x * x + z * z); return std::pow(std::pow(x / s.w, n) + std::pow(std::abs(z) / D, n), 1 / n);
+ }
+ float Base(V q, const Section& s) const {
+  const float y = std::clamp(q.y, yBottom, yTop); float r = 0; const float L = Level(s, q.x, q.z, r);
+  if (L < 1e-5f) return -std::min(s.w, s.zf - s.zw);
+  float f = r * (1 - 1 / L);
+  // the section distance is horizontal: divide by the slope of the surface along Y
+  float r0 = 0, r1 = 0; const float L0 = Level(At(y - 1), q.x, q.z, r0), L1 = Level(At(y + 1), q.x, q.z, r1);
+  const float slope = (r1 / std::max(L1, 1e-5f) - r0 / std::max(L0, 1e-5f)) * .5f; f /= std::sqrt(1 + slope * slope);
+  return std::max({f, q.y - yTop, yBottom - q.y});
+ }
+ // Lid opening for one eye: local x along the lateral direction, y up (mm from the eye centre).
+ void Lids(float x, float& upper, float& lower, float& t) const {
+  const float s = eyeRadius / 11.9f, mx = -12.6f * s, lx = 12.2f * s, my = -1.3f * s, ly = 1.1f * s;
+  t = std::clamp((x - mx) / (lx - mx), 0.f, 1.f); const float base = my + (ly - my) * t;
+  upper = base + 5.1f * s * std::pow(std::max(0.f, std::sin(3.14159265f * std::pow(t, .78f))), .72f);
+  lower = base - 4.6f * s * std::pow(std::max(0.f, std::sin(3.14159265f * std::pow(t, 1.3f))), .85f);
+ }
+ float Opening(float x, float y) const { // > 0 inside the almond (mm)
+  float upper, lower, t; Lids(x, upper, lower, t); const float s = eyeRadius / 11.9f;
+  return std::min({upper - y, y - lower, (x + 12.6f * s) * .7f, (12.2f * s - x) * .7f});
+ }
+ float LidDetail(float x, float y) const { // displacement of the lid shell (mm)
+  float upper, lower, t; Lids(x, upper, lower, t); if (t <= 0 || t >= 1) return 0;
+  const float fade = std::pow(std::max(0.f, std::sin(3.14159265f * t)), .5f), creaseY = upper + (.8f + 1.5f * std::pow(std::max(0.f, std::sin(3.14159265f * std::pow(t, .85f))), .6f)) * crease;
+  float d = (-.45f * Ridge(y - creaseY, .75f) + .5f * Ridge(y - creaseY - 1.9f, 1.9f)) * fade * crease;
+  const float aegyoY = lower - 2.3f; d += (aegyo * Ridge(y - aegyoY, 2.4f) - .3f * aegyo * Ridge(y - aegyoY + 2.7f, .9f)) * std::pow(std::max(0.f, std::sin(3.14159265f * t)), .7f);
+  return d;
+ }
+ // Lip outline at |x| (mm): upper border (cupid's bow), lower border, the line between the lips.
+ void LipLines(float ax, float& top, float& bottom, float& mid) const {
+  const float t = std::min(ax / mouthHalf, 1.f), peak = .24f; mid = stomionY + .6f * t * t;
+  const float h = t < peak ? 8.3f - 1.5f * (1 - t / peak) * (1 - t / peak) : 8.3f * (1 - std::pow(Smooth01((t - peak) / (1 - peak)), 1.25f));
+  top = mid + std::max(.15f, h * lipScale); bottom = mid - (9.8f * std::pow(std::max(0.f, 1 - std::pow(t, 2.2f)), .9f) + .25f) * lipScale;
+ }
+ float Detail(V q, const Section& s) const {
+  const float X = q.x, Y = q.y, ax = std::abs(X); if (ax > 75 || Y < -75 || Y > 95) return 0;
+  float d = 0;
+  // brow ridge, glabella, temples
+  d += brow * (Bump(ax - 19, Y - 60, 24, 9)) + glabella * Bump(X, Y - 59, 11, 8) - 1.5f * Bump(ax - 57, Y - 63, 12, 18);
+  // orbits (the lid shells cover the eyeballs inside them)
+  for (auto& e : eye) d -= 3.5f * Bump(X - e.x + (e.x < 0 ? -2.f : 2.f), Y - e.y - 4, 17, 13);
+  // cheeks: soft apple under the eye, zygomatic prominence, nasolabial transition
+  d += apple * Bump(ax - 30, Y - 22, 24, 17) + zygoma * Bump(ax - 50, Y - 34, 14, 10);
+  d -= .6f * sex * Ridge(SegmentDistance2(ax, Y, 15, 4, 26, -17), 2.6f);
+  // (the nose is a solid in Field: NoseDistance)
+  // upper lip skin and philtrum, lips, mouth corners, chin: continuous across every outline
+  float top, bottom, mid; LipLines(ax, top, bottom, mid); const float lateral = std::pow(std::max(0.f, 1 - std::pow(ax / (mouthHalf * 1.08f), 3.5f)), .8f);
+  const float skinSide = std::pow(std::max(0.f, 1 - (ax / 38) * (ax / 38)), 2.f);
+  auto skin = [&](float y) { return upperSkin(y) * skinSide; };
+  const float atTop = skin(top), atMid = atTop + upperLip(1) * lipScale * lateral, atBottom = atMid + lowerLip(1) * lipScale * lateral;
+  if (Y >= top) d += skin(Y);
+  else if (Y >= mid) d += atTop + upperLip((top - Y) / std::max(top - mid, .05f)) * lipScale * lateral;
+  else if (Y >= bottom) d += atMid + lowerLip((mid - Y) / std::max(mid - bottom, .05f)) * lipScale * lateral;
+  else {
+   const float dy = bottom - Y, c = std::pow(std::max(0.f, 1 - (ax / (chinWidth * 1.4f)) * (ax / (chinWidth * 1.4f))), 1.3f), v = chinMid(dy);
+   d += atBottom * (1 - Smooth01(dy / 6)) + v * c * (v > 0 ? chinScale : 1.f);
+  }
+  const float px = 5.6f * mouthHalf / 23.5f;
+  d += .25f * Ridge(SegmentDistance2(ax, Y, px, top + .3f, 3.6f, 3.5f), 3) - .3f * Ridge(X, 2.2f) * Smooth01((Y - top) / 1.5f) * Smooth01((2 - Y) / 2);
+  d -= 1.3f * Bump(ax - mouthHalf, Y - mid - .2f, 2.8f, 2.2f) + .8f * Ridge(Y - mid, .7f) * lateral;
+  // jaw border: tuck the surface in below the line from the jaw angle to the chin
+  {
+   const float zt = std::clamp((q.z - 15) / 70, 0.f, 1.f), border = -27 - 34 * zt; const float below = border - Y;
+   if (q.z > 5) d -= (5 + 2 * sex) * Smooth01(below / 5) * Smooth01((q.z - 5) / 15);
+  }
+  return d;
+ }
+ float Field(V q) const { // design mm
+  const Section s = At(std::clamp(q.y, yBottom, yTop)); float f = Base(q, s);
+  const float front = Smooth01((q.z - s.zw - 8) / 22); if (front > 0) f -= Detail(q, s) * front;
+  for (int side = 0; side < 2; ++side) {
+   const V e = eye[side]; const float sx = e.x < 0 ? -1.f : 1.f, x = (q.x - e.x) * sx, y = q.y - e.y; const float rr = Len(q - e);
+   if (rr > eyeRadius * 2.2f) continue;
+   const float mx = x > 0 ? 13.5f : 16.5f, mask = Smooth01((1 - ((x / mx) * (x / mx) + ((y - 1.5f) / 12) * ((y - 1.5f) / 12))) / .6f);
+   if (mask > 0) { const float shell = rr - (eyeRadius + .8f + LidDetail(x, y)); f = SmoothMin(f, shell + (1 - mask) * 12, 4.5f); }
+   const float open = Opening(x, y); const float region = std::max({-open, (eyeRadius - 1.2f) - rr, e.z - q.z});
+   f = SmoothMax(f, -region, .55f);
+  }
+  if (std::abs(q.x) < 30 && q.y > -6 && q.y < 62 && q.z > 80) f = SmoothMin(f, NoseDistance(q), 4.5f);
+  // nostrils: openings in the underside of the nose, angled from the alar base towards the tip
+  if (std::abs(q.x) < 14 && q.y > -2 && q.y < 14 && q.z > 95) for (int side : {-1, 1}) {
+   const float sx = float(side); const V c{sx * nostril.x, nostril.y, nostril.z}, L = Norm({-.3f * sx, .45f, .85f}), S = Norm({0, -.85f, .45f}), Wd = Norm(Cross(L, S));
+   const V d = q - c; const float l[3] = {Dot(d, L) / nostrilR.x, Dot(d, Wd) / nostrilR.y, Dot(d, S) / nostrilR.z};
+   const float k0 = std::sqrt(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]), k1 = std::sqrt(l[0] * l[0] / (nostrilR.x * nostrilR.x) + l[1] * l[1] / (nostrilR.y * nostrilR.y) + l[2] * l[2] / (nostrilR.z * nostrilR.z));
+   f = SmoothMax(f, -(k1 > 1e-6f ? k0 * (k0 - 1) / k1 : -1.f), .7f);
+  }
+  return f;
+ }
+ // Nose as a solid: dorsum (narrow across), tip lobule, columella and alae, smooth-blended into the face.
+ struct Nose { V nasion, supratip, tip, tipR, colTop, colBottom, ala, alaR, pyramid, pyramidR; float rNasion = 5, rSupra = 5, colR0 = 2.9f, colR1 = 3.4f; };
+ Nose nose;
+ static float EllipsoidDistance(V q, V c, V ax, V ay, V az, V r) {
+  const V d = q - c; const float l[3] = {Dot(d, ax) / r.x, Dot(d, ay) / r.y, Dot(d, az) / r.z};
+  const float k0 = std::sqrt(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]), k1 = std::sqrt(l[0] * l[0] / (r.x * r.x) + l[1] * l[1] / (r.y * r.y) + l[2] * l[2] / (r.z * r.z));
+  return k1 > 1e-6f ? k0 * (k0 - 1) / k1 : -std::min({r.x, r.y, r.z});
+ }
+ float NoseDistance(V q) const {
+  const Nose& n = nose; const V squash{1 / .8f, 1, 1}; // the dorsum is narrower across than deep
+  const V sq{q.x * squash.x, q.y, q.z};
+  float d = RoundCone(sq, n.nasion, n.supratip, n.rNasion, n.rSupra) * .8f;
+  d = SmoothMin(d, EllipsoidDistance(q, n.tip, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, n.tipR), 3.2f);
+  d = SmoothMin(d, RoundCone(q, n.colTop, n.colBottom, n.colR0, n.colR1), 2.2f);
+  for (int side : {-1, 1}) {
+   const float sx = float(side); const V az = Norm({-sx * .6f, .15f, .79f}), ax = Norm(Cross({0, 1, 0}, az)), ay = Cross(az, ax);
+   d = SmoothMin(d, EllipsoidDistance(q, {sx * n.ala.x, n.ala.y, n.ala.z}, ax, ay, az, n.alaR), 4.2f);
+  }
+  return d;
+ } bool Lip(V q) const {
+  float top, bottom, mid; LipLines(std::abs(q.x), top, bottom, mid); return std::abs(q.x) < mouthHalf * 1.02f && q.y < top && q.y > bottom && q.z > 80;
+ }
+ V ToDesign(V p) const { return (p - J) * (1 / mm); }
+};
+std::shared_ptr<HeadDesign> DesignHead(const Anatomy& A) {
+ auto h = std::make_shared<HeadDesign>(); h->J = A.skullJoint; h->mm = A.u * .13f / 205;
+ const float m = A.v("sex"), faceWidth = A.v("faceWidth"), jaw = A.v("jaw"), chin = A.v("chin"), chinForward = A.v("chinForward");
+ h->sex = m;
+ // Sections (feminine; masculine deltas below): y, front, back, half width, widest-point depth, front/back squareness.
+ struct Row { float y, zf, zb, w, zw, nf; };
+ const Row rows[] = {{142, 2, 2, .5f, 2, 2}, {141, 16, -12, 17, 2, 2}, {139, 29, -22, 28, 2, 2}, {136, 42, -33, 38, 2, 2}, {131, 56, -44, 48, 2, 2},
+                     {124, 67, -51, 54, 3, 2.1f}, {115, 84, -59, 62, 4, 2.2f}, {104, 93, -65, 64.5f, 5, 2.3f}, {92, 98.5f, -68, 67, 6, 2.4f}, {80, 101, -69, 67.5f, 8, 2.5f},
+                     {68, 101.5f, -69, 66, 11, 2.55f}, {58, 100.5f, -67, 64, 14, 2.6f}, {48, 99, -64, 64, 17, 2.6f}, {38, 99.5f, -59, 65, 22, 2.6f}, {28, 100.5f, -54, 64, 24, 2.6f},
+                     {16, 101, -49, 61, 24, 2.8f}, {4, 101.5f, -45, 58, 23, 2.6f}, {-8, 99.5f, -41, 53, 22, 2.25f}, {-20, 98, -38, 48, 20, 2.1f}, {-32, 97.5f, -36, 44, 18, 1.9f},
+                     {-44, 101.5f, -34, 41, 15, 1.7f}, {-52, 100, -32, 40, 13, 1.6f}, {-58, 93, -30, 38, 12, 1.7f}, {-63, 70, -29, 37, 12, 1.9f}, {-71, 52, -26, 35, 12, 2},
+                     {-80, 46, -22, 32, 12, 2}, {-95, 40, -18, 28, 12, 2}};
+ std::vector<Key> zf, zb, w, zw, nf, nb;
+ for (auto r : rows) {
+  // face width (cheeks), jaw width and squareness, chin projection, masculine jaw and brow
+  const float cheekBand = Smooth01((r.y + 30) / 20) * Smooth01((60 - r.y) / 20), jawBand = Smooth01((r.y + 62) / 14) * Smooth01((5 - r.y) / 20);
+  r.w *= 1 + (faceWidth - 1) * cheekBand + (jaw - 1) * jawBand + m * (.03f * cheekBand + .12f * jawBand);
+  r.nf += m * .7f * jawBand;
+  if (r.y < -36 && r.y > -70) r.zf += (chinForward * 4 + m * 2) * Smooth01((-36 - r.y) / 8);
+  zf.push_back({r.y, r.zf}); zb.push_back({r.y, r.zb}); w.push_back({r.y, r.w}); zw.push_back({r.y, r.zw}); nf.push_back({r.y, r.nf}); nb.push_back({r.y, 2});
+ }
+ h->zf = Curve(zf, 3); h->zb = Curve(zb, 4); h->w = Curve(w, 4); h->zw = Curve(zw, 5); h->nf = Curve(nf, 5); h->nb = Curve(nb, 5);
+ for (int side = 0; side < 2; ++side) { const char* n = side ? "eye_R" : "eye_L"; h->eye[side] = h->ToDesign(A.P(n)); h->eyeRadius = A.s.bones[size_t(A.s.Find(n))].radius0 / h->mm; }
+ // Nose: front of the profile (absolute depth) and half width by height; noseLength stretches it down from the nasion.
+ const float nl = A.v("noseLength"), nw = A.v("noseWidth"), bridge = A.v("noseBridge"), big = 1 + .12f * m;
+ const float yN = 54; auto at = [&](float y) { return yN - (yN - y) * nl; };
+ const float lift = (bridge - .5f) * 3;
+ const float tipLift = 100 * (big - 1); auto tip = [&](float z) { return z * big - tipLift; };
+ h->noseZ = Curve({{yN + 2, 100}, {at(54), 101.5f}, {at(46), 103 + lift * .5f}, {at(38), 106.5f + lift}, {at(30), 110.5f + lift}, {at(24), tip(114.5f) + lift}, {at(20), tip(118)},
+                   {at(17), tip(120.5f)}, {at(14), tip(119.8f)}, {at(11), tip(116.5f)}, {at(8.5f), 111}, {at(6.5f), 105.5f}, {at(5), 102}, {at(3.5f), 100}});
+ h->noseW = Curve({{at(56), 13}, {at(46), 14.5f}, {at(36), 15}, {at(26), 14.5f}, {at(20), 12}, {at(16), 10}, {at(12), 10.5f}, {at(8), 13}, {at(4), 13}}, 1);
+ for (auto& k : h->noseW.k) k.v *= nw * big;
+ h->noseTopY = yN + 2; h->alaX = 11.5f * nw * big; h->alaR = 6.4f * nw * big;
+ {
+  auto& n = h->nose; const float W = nw * big;
+  n.nasion = {0, at(53), 96 + lift * .3f}; n.rNasion = 5.8f * big; n.pyramid = {0, at(30), 99}; n.pyramidR = V{12 * W, 21 * nl, 6.5f}; n.supratip = {0, at(22), 110.8f * big - 100 * (big - 1) + lift}; n.rSupra = 5 * big;
+  n.tip = {0, at(19.5f), 111.5f * big - 100 * (big - 1)}; n.tipR = V{5 * W, 5 * big, 5.4f * big};
+  n.colTop = {0, at(15.5f), 112 * big - 100 * (big - 1)}; n.colBottom = {0, at(8), 102}; n.colR0 = 2.6f * W; n.colR1 = 3.2f * W;
+  n.ala = {8.6f * W, at(11.5f), 104}; n.alaR = V{3.7f * W, 3.5f * big, 6 * big};
+  h->nostril = {4.8f * W, at(10.4f), 106}; h->nostrilR = V{3.2f, 1.7f, 1.3f} * W;
+ }
+ // Mouth and chin.
+ h->mouthHalf = 22 * A.v("mouthWidth") * (1 + .05f * m); h->lipScale = A.v("lips") * .9f * (1 - .25f * m);
+ h->upperSkin = Curve({{9, 0}, {5, .2f}, {1, .8f}, {-3, 1.5f}, {-6, 2.1f}, {-9, 2.5f}}, 1.5f);
+ h->upperLip = Curve({{0, 0}, {.3f, 1.6f}, {.55f, 1.4f}, {.8f, -.8f}, {1, -3.4f}});
+ h->lowerLip = Curve({{0, 0}, {.2f, 3.2f}, {.45f, 4.7f}, {.7f, 4.4f}, {.9f, 3}, {1, 2.2f}});
+ h->chinMid = Curve({{0, 0}, {3, -1}, {7, -2}, {12, .5f}, {18, 3.4f}, {24, 3.2f}, {29, 1}, {34, -2}, {42, 0}});
+ h->chinScale = chin; h->chinWidth = 16 * (1 + .2f * m) * chin;
+ h->brow = .8f + 3.5f * A.v("brow") + 1.5f * m; h->glabella = .6f + 1.2f * m; h->apple = 2.2f * (1 - m) + .4f; h->zygoma = .4f + 1.2f * A.v("cheekbones"); h->aegyo = .6f * (1 - m);
+ return h;
 }
 std::vector<Mass> SculptBody(const Anatomy& A) {
  const float H = A.H, u = A.u; std::vector<Mass> m;
@@ -217,7 +464,7 @@ std::vector<Mass> SculptBody(const Anatomy& A) {
   m.push_back(Cone(A.P("C6") + V{0, 0, -.006f * H}, ac + V{0, .006f * H, -.008f * H}, .026f * H * (.8f + .45f * muscle) * (.9f + .15f * sex), .014f * H, .025f * H));
   m.push_back(Cone(sc + V{side * .008f * H, 0, 0}, ac, .006f * H, .008f * H, .015f * H));
  }
- const float neck = A.v("neckGirth") * (.93f + .12f * sex) * (.95f + .1f * muscle);
+ const float neck = A.v("neckGirth") * (.91f + .14f * sex) * (.95f + .1f * muscle);
  m.push_back(Cone(A.P("C7") + V{0, -.012f * H, .012f * H}, A.skullJoint + V{0, -.006f * H, .008f * H}, .033f * H * neck, .027f * H * neck, .014f * H, 1.05f));
  // Arms: deltoid cap, upper arm with biceps, forearm (flatter across the palm plane), palm, fingers, thumb.
  const float upper = A.v("upperArm") * (.9f + .2f * muscle) * (1 + .25f * (fat - .3f)) * (.94f + .1f * sex);
@@ -266,40 +513,31 @@ std::vector<Mass> SculptBody(const Anatomy& A) {
    for (int k = 0; k < count; ++k) { const std::string b = n + names[k] + s; m.push_back(Cone(A.P(b), A.T(b), r * (1 - .06f * k), r * (.94f - .06f * k), .0025f * H, .75f, {0, 1, 0})); }
   }
  }
- // Head: cranium, face mass, jaw line and chin, cheekbones, brow ridge, nose, lips, ears; then the eye sockets and
- // the mouth line are carved.
- // Facial thirds (Farkas): brow line about J + .043 u, nose base about J - .002 u, chin about J - .038 u; the eyes sit at
- // the head's vertical middle, one eye-width apart; the mouth a third of the way from the nose base to the chin.
- const V J = A.skullJoint; const float faceWidth = A.v("faceWidth"), jaw = A.v("jaw") * (.93f + .1f * sex), chin = A.v("chin"), chinForward = A.v("chinForward");
- m.push_back(Ellipsoid(A.craniumCenter, A.craniumRadii, .02f * u));
- m.push_back(Ellipsoid(J + V{0, .018f * u, .028f * u}, V{.036f * faceWidth, .034f, .035f} * u, .022f * u)); // mid-face
- m.push_back(Ellipsoid(J + V{0, -.012f * u * chin, .03f * u}, V{.026f * jaw, .024f * chin, .03f} * u, .016f * u)); // lower face
- const V chinPoint = J + V{0, -.034f * u * chin, (.055f + .007f * chinForward) * u};
- for (int side : {-1, 1}) m.push_back(Cone(J + V{side * .029f * u * jaw, .002f * u, .006f * u}, chinPoint + V{side * .009f * u, .002f * u, -.006f * u}, .0055f * u * (.9f + .2f * sex), .0055f * u, .012f * u));
- m.push_back(Ellipsoid(chinPoint, V{.011f * (.9f + .2f * sex), .008f, .008f} * u, .01f * u));
- for (int side : {-1, 1}) m.push_back(Ellipsoid(J + V{side * .023f * u * faceWidth, .012f * u, .048f * u}, V{.011f, .01f, .01f} * (u * (1.05f - .15f * sex)), .014f * u)); // cheeks (soft tissue)
- const float cheek = .5f + .8f * A.v("cheekbones");
- for (int side : {-1, 1}) m.push_back(Ellipsoid(J + V{side * .031f * u * faceWidth, .014f * u, .04f * u}, V{.009f, .005f, .008f} * (u * cheek), .012f * u));
- const float brow = A.v("brow");
- m.push_back(Cone(J + V{-.024f * u, .042f * u, .057f * u}, J + V{.024f * u, .042f * u, .057f * u}, .0045f * u * (.5f + .8f * brow), .0045f * u * (.5f + .8f * brow), .018f * u));
- const float noseLength = A.v("noseLength"), noseWidth = A.v("noseWidth"), bridge = A.v("noseBridge");
- const V noseTop = J + V{0, .034f * u, .06f * u}, noseTip = J + V{0, (.034f - .029f * noseLength) * u, (.074f + .008f * (bridge - .5f)) * u};
- m.push_back(Cone(noseTop, noseTip, .0038f * u * (.85f + .3f * bridge), .005f * u * noseWidth, .007f * u, .8f, {1, 0, 0}));
- for (int side : {-1, 1}) m.push_back(Ellipsoid(noseTip + V{side * .0072f * u * noseWidth, -.0012f * u, -.0072f * u}, V{.0045f, .0038f, .0048f} * (u * noseWidth), .004f * u));
- const float noseBase = noseTip.y - .004f * u, chinBottom = chinPoint.y - .006f * u;
- const float lips = A.v("lips"), mouth = A.v("mouthWidth"), mouthY = noseBase + (chinBottom - noseBase) * .34f;
- m.push_back(Ellipsoid({0, mouthY + .0028f * u, J.z + .0635f * u}, V{.0125f * mouth, .0025f * lips, .0034f} * u, .004f * u));
- m.push_back(Ellipsoid({0, mouthY - .0032f * u, J.z + .062f * u}, V{.011f * mouth, .0031f * lips, .0037f} * u, .004f * u));
- const float ears = A.v("ears");
- for (int side : {-1, 1}) m.push_back(Ellipsoid(J + V{side * .045f * u, .021f * u, -.004f * u}, V{.005f, .02f * ears, .011f * ears} * u, .005f * u, Norm({1, 0, side * -.35f})));
- // Eyelid openings: almond-shaped cuts in front of each eyeball (the skin covers the rest of the ball), with a soft
- // upper-lid fold above.
- for (int side : {-1, 1}) {
-  const char* name = side < 0 ? "eye_L" : "eye_R"; const V eye = A.P(name); const float r = A.s.bones[size_t(A.s.Find(name))].radius0;
-  m.push_back(Ellipsoid(eye + V{0, .72f * r, .45f * r}, V{1.25f * r, .32f * r, .75f * r}, .004f * u, Norm({1, side * .06f, 0})));
-  m.push_back(Carve(Ellipsoid(eye + V{side * .05f * r, .05f * r, .9f * r}, V{1.42f * r, .58f * r, .95f * r}, .0025f * u, Norm({1, side * .08f, 0}))));
+ // Head: the designed surface (DesignHead) and the ears (helix rim, antihelix, concha, tragus, lobe).
+ const HeadDesign& head = *A.head; const float mm = head.mm;
+ {
+  Mass field; field.k = 5 * mm; const HeadDesign* h = &head; field.field = [h](V p) { return h->Field(h->ToDesign(p)) * h->mm; };
+  field.lo = field.coreLo = head.J + V{-112, -98, -100} * mm; field.hi = field.coreHi = head.J + V{112, 146, 140} * mm; m.push_back(std::move(field));
  }
- m.push_back(Carve(Ellipsoid({0, mouthY, J.z + .071f * u}, V{.0142f * mouth, .0006f, .008f} * u, .0012f * u)));
+ const float ears = A.v("ears");
+ for (int side : {-1, 1}) {
+  const float sx = float(side); auto D = [&](V q) { return head.J + q * mm; };
+  // root on the side of the head behind the jaw, about between the brow and the nose base
+  const float rootY = 33, rootZ = 4; const auto s = head.At(rootY); float rx = s.w;
+  { const float b = std::abs(rootZ - s.zw) / std::max(rootZ >= s.zw ? s.zf - s.zw : s.zw - s.zb, 1.f); rx = s.w * std::pow(std::max(0.f, 1 - std::pow(b, rootZ >= s.zw ? s.nf : s.nb)), 1 / (rootZ >= s.zw ? s.nf : s.nb)); }
+  const V up = Norm({0, .966f, -.259f}), out = Norm({sx * .94f, 0, .34f}), back = Norm(Cross(up, out)) * sx; // ear plane: tilted back, opened forward
+  const V root{sx * (rx - 3), rootY, rootZ}; const float e = ears;
+  auto P = [&](float b, float a, float o) { return D(root + back * (b * e) + up * (a * e) + out * o); };
+  m.push_back(Ellipsoid(P(4, 2, 3.5f), V{13, 25, 3.6f} * (mm * e), 2.2f * mm, back, up));
+  const float helix[][2] = {{-6, 17}, {-1, 24}, {6, 27}, {12, 24}, {16, 16}, {17, 6}, {15, -4}, {11, -13}, {6, -19}};
+  for (int i = 0; i + 1 < 9; ++i) { const float r0 = 2.5f - .05f * i, r1 = 2.5f - .05f * (i + 1); m.push_back(Cone(P(helix[i][0], helix[i][1], 6.5f), P(helix[i + 1][0], helix[i + 1][1], 6.5f), r0 * mm * e, r1 * mm * e, 1.2f * mm)); }
+  const float anti[][2] = {{1, 17}, {6, 15}, {9, 8}, {8, -1}, {4, -8}};
+  for (int i = 0; i + 1 < 5; ++i) m.push_back(Cone(P(anti[i][0], anti[i][1], 5.6f), P(anti[i + 1][0], anti[i + 1][1], 5.6f), 1.9f * mm * e, 1.9f * mm * e, 1.4f * mm));
+  m.push_back(Ellipsoid(P(2, -22, 4.5f), V{7, 7.5f, 3.4f} * (mm * e), 2 * mm, back, up)); // lobe
+  m.push_back(Ellipsoid(P(-9, -2, 5), V{3, 4.2f, 3} * (mm * e), 1.2f * mm, back, up)); // tragus
+  m.push_back(Carve(Ellipsoid(P(-1, -1, 8.5f), V{6.5f, 8.5f, 5.2f} * (mm * e), 1.6f * mm, back, up))); // concha
+  m.push_back(Carve(Ellipsoid(P(7, 18.5f, 8.2f), V{6, 3.2f, 3} * (mm * e), 1.2f * mm, back, up))); // scapha / fossa
+ }
  return m;
 }
 // Hair volumes over the cranium; a slanted hairline plane keeps the forehead and face clear.
@@ -523,8 +761,9 @@ void FitToSkeleton(ModelAsset& model, const BodySkeleton& skeleton) {
 }
 
 CharacterBuild BuildCharacter(const HumanBody& body, const CharacterBuildOptions& options) {
- if (!std::isfinite(options.cell) || options.cell < .0025f || options.cell > .03f) Fail("cell must be 0.0025..0.03 m");
- CharacterBuild build; build.skeleton = BuildSkeleton(body); const auto& skeleton = build.skeleton; const Anatomy A = MakeAnatomy(skeleton, body); const float H = A.H;
+ if (!std::isfinite(options.cell) || options.cell < (options.headOnly ? .0008f : .0025f) || options.cell > .03f) Fail("cell must be 0.0025..0.03 m");
+ CharacterBuild build; build.skeleton = BuildSkeleton(body); const auto& skeleton = build.skeleton; Anatomy A = MakeAnatomy(skeleton, body); const float H = A.H;
+ A.head = DesignHead(A);
  auto& model = build.model; model.bones = SkeletonBones(skeleton);
  // Materials from the values.
  const auto skinLinear = SkinColor(body.Value("skinTone"), body.Value("undertone"));
@@ -541,9 +780,30 @@ CharacterBuild BuildCharacter(const HumanBody& body, const CharacterBuildOptions
  } else {
   const auto masses = SculptBody(A); V lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
   for (auto& m : masses) if (!m.carve) { lo = {std::min(lo.x, m.coreLo.x), std::min(lo.y, m.coreLo.y), std::min(lo.z, m.coreLo.z)}; hi = {std::max(hi.x, m.coreHi.x), std::max(hi.y, m.coreHi.y), std::max(hi.z, m.coreHi.z)}; }
-  const Grid grid = Evaluate(masses, lo, hi, options.cell);
-  std::vector<V> positions, normals; std::vector<std::uint32_t> indices; Polygonise(grid, positions, normals, indices);
-  AssetMesh mesh = MakeMesh("Body", positions, normals, indices, H);
+  // Two resolutions: the body at `cell`, the head (face detail is millimetre scale) at a quarter of it, joined in the
+  // middle of the neck with a small overlap; both are refined onto the exact surface, so the seam does not show.
+  const auto exact = [&](V p) { return EvaluateAt(masses, p); };
+  const V J = A.skullJoint; const float mm = A.head->mm, cutY = J.y - 78 * mm, overlap = 1.5f * mm;
+  const float headCell = options.headOnly ? options.cell : std::clamp(options.cell * .25f, .001f, .0025f);
+  std::vector<V> positions, normals; std::vector<std::uint32_t> indices;
+  auto append = [&](const std::vector<V>& p, const std::vector<V>& n, const std::vector<std::uint32_t>& idx, const std::function<bool(float, float)>& keep) {
+   const auto base = std::uint32_t(positions.size()); positions.insert(positions.end(), p.begin(), p.end()); normals.insert(normals.end(), n.begin(), n.end());
+   for (size_t t = 0; t + 2 < idx.size(); t += 3) {
+    const float y0 = p[idx[t]].y, y1 = p[idx[t + 1]].y, y2 = p[idx[t + 2]].y;
+    if (keep(std::min({y0, y1, y2}), std::max({y0, y1, y2}))) for (int k = 0; k < 3; ++k) indices.push_back(base + idx[t + size_t(k)]);
+   }
+  };
+  if (!options.headOnly) {
+   const Grid grid = Evaluate(masses, lo, hi, options.cell); std::vector<V> p, n; std::vector<std::uint32_t> idx; Polygonise(grid, p, n, idx, exact);
+   append(p, n, idx, [&](float minY, float) { return minY < cutY + overlap; });
+  }
+  {
+   const V headLo{J.x - 115 * mm, cutY - 8 * mm, J.z - 105 * mm}, headHi{J.x + 115 * mm, J.y + 148 * mm, J.z + 140 * mm};
+   const Grid grid = Evaluate(masses, headLo, headHi, headCell); std::vector<V> p, n; std::vector<std::uint32_t> idx; Polygonise(grid, p, n, idx, exact);
+   const float bottom = options.headOnly ? headLo.y + 3 * headCell : cutY - overlap;
+   append(p, n, idx, [&](float minY, float maxY) { return maxY > bottom && minY > headLo.y + 3 * headCell; });
+  }
+  AssetMesh mesh = MakeMesh("Body", positions, normals, indices, H); Compact(mesh);
   const auto segments = Segments(skeleton, [](const BodyBone& b) { return b.name != "eye_L" && b.name != "eye_R"; });
   std::vector<size_t> order(mesh.vertices.size()); std::iota(order.begin(), order.end(), size_t(0));
   std::for_each(std::execution::par, order.begin(), order.end(), [&](size_t i) { Skin(mesh.vertices[i], segments, H); });
@@ -580,14 +840,8 @@ CharacterBuild BuildCharacter(const HumanBody& body, const CharacterBuildOptions
  }
  // Lips: the body triangles over the lip masses.
  if (body.base.empty()) {
-  const V J = A.skullJoint; const float u = A.u; std::vector<char> lip(main.vertices.size(), 0);
-  const float noseBase = J.y + (.034f - .029f * body.Value("noseLength")) * u - .004f * u, chinBottom = J.y - .034f * u * body.Value("chin") - .006f * u; // as in SculptBody
-  const float mouthY = noseBase + (chinBottom - noseBase) * .34f, mouth = body.Value("mouthWidth"), lipsValue = body.Value("lips");
-  for (size_t i = 0; i < main.vertices.size(); ++i) {
-   const V p = FromA(main.vertices[i].position); if (p.z < J.z + .058f * u) continue;
-   const float dx = p.x / (.0118f * u * mouth), dy = (p.y - mouthY + .0003f * u) / (.006f * u * lipsValue);
-   lip[i] = dx * dx + dy * dy < 1 ? 1 : 0;
-  }
+  std::vector<char> lip(main.vertices.size(), 0);
+  for (size_t i = 0; i < main.vertices.size(); ++i) lip[i] = A.head->Lip(A.head->ToDesign(FromA(main.vertices[i].position))) ? 1 : 0;
   AddObject(model, Extract(main, lip, "Lips"), lips); Compact(main);
  }
  for (auto& mesh : bodyMeshes) { Compact(mesh); AddObject(model, std::move(mesh), skin); }
@@ -596,10 +850,75 @@ CharacterBuild BuildCharacter(const HumanBody& body, const CharacterBuildOptions
   AssetMesh sclera, iris, pupil; sclera.name = "Eyes"; iris.name = "Irises"; pupil.name = "Pupils";
   for (const char* name : {"eye_L", "eye_R"}) {
    const int bone = skeleton.Find(name); const auto& b = skeleton.bones[size_t(bone)]; const V c = FromX(b.head); const float r = b.radius0;
-   AddSphere(sclera, c, r, 3.14159265f, std::uint32_t(bone)); AddSphere(iris, c, r * 1.004f, .52f, std::uint32_t(bone), 6); AddSphere(pupil, c, r * 1.008f, .2f, std::uint32_t(bone), 3);
+   AddSphere(sclera, c, r, 3.14159265f, std::uint32_t(bone)); AddSphere(iris, c, r * 1.004f, .57f, std::uint32_t(bone), 8); AddSphere(pupil, c, r * 1.008f, .21f, std::uint32_t(bone), 4);
   }
   AssetMaterial white = MakeMaterial("Sclera", Linear({.92f, .9f, .87f}), .12f); white.wetness = .9f;
   AddObject(model, std::move(sclera), white); AddObject(model, std::move(iris), MakeMaterial("Iris", Linear(body.Color("iris")), .1f)); AddObject(model, std::move(pupil), MakeMaterial("Pupil", {.005f, .005f, .005f, 1}, .05f));
+  // Brows (a tapered band on the skin) and lashes (curled ribbons on the lid margins) on the designed head.
+  const HeadDesign& h = *A.head; const std::uint32_t skull = std::uint32_t(skeleton.Find("skull"));
+  auto surface = [&](float x, float y) { // first skin point along -Z (design mm)
+   float z = 150; while (z > 0 && h.Field({x, y, z}) > 0) z -= .3f;
+   float lo = z, hi = z + .3f; for (int i = 0; i < 14; ++i) { const float m = (lo + hi) * .5f; (h.Field({x, y, m}) > 0 ? hi : lo) = m; } return V{x, y, (lo + hi) * .5f};
+  };
+  auto normal = [&](V q) { const float e = .25f; return Norm(V{h.Field(q + V{e, 0, 0}) - h.Field(q - V{e, 0, 0}), h.Field(q + V{0, e, 0}) - h.Field(q - V{0, e, 0}), h.Field(q + V{0, 0, e}) - h.Field(q - V{0, 0, e})}, {0, 0, 1}); };
+  auto vertex = [&](V design, V n) { AssetVertex v; v.position = ToA(h.J + design * h.mm); v.normal = ToA(n); const V t = Norm(Cross({0, 1, 0}, n), {1, 0, 0}); v.tangent = {t.x, t.y, t.z, 0}; v.joints = {skull, 0, 0, 0}; v.weights = {1, 0, 0, 0}; return v; };
+  auto strip = [&](AssetMesh& mesh, int nu, int nv, const std::function<std::pair<V, V>(float, float)>& at) { // grid of (u, v) -> position, normal
+   const auto base = std::uint32_t(mesh.vertices.size());
+   for (int i = 0; i <= nu; ++i) for (int j = 0; j <= nv; ++j) { const auto [q, n] = at(float(i) / float(nu), float(j) / float(nv)); mesh.vertices.push_back(vertex(q, n)); }
+   for (int i = 0; i < nu; ++i) for (int j = 0; j < nv; ++j) { const std::uint32_t a = base + std::uint32_t(i * (nv + 1) + j), b = a + std::uint32_t(nv + 1); mesh.indices.insert(mesh.indices.end(), {a, b, a + 1, a + 1, b, b + 1}); }
+  };
+  const Curve browY({{0, 10.5f}, {.3f, 13.4f}, {.65f, 15}, {.85f, 14.2f}, {1, 12.4f}}), browT({{0, 6.4f}, {.15f, 6.2f}, {.5f, 4.8f}, {.8f, 3.3f}, {1, 1.4f}});
+  const Curve lashL({{0, 1.6f}, {.25f, 4.4f}, {.65f, 6.4f}, {.9f, 6.8f}, {1, 5.2f}}), lowerL({{0, .5f}, {.4f, 1.6f}, {.8f, 2}, {1, 1}});
+  AssetMesh brows, lashes; brows.name = "Brows"; lashes.name = "Lashes";
+  std::uint32_t seed = 12345; auto random = [&] { seed = seed * 1664525u + 1013904223u; return float(seed >> 8) / 16777216.f; };
+  // one hair: a tapered ribbon through `points` (design mm), its width across `side`
+  auto hair = [&](AssetMesh& mesh, const std::vector<V>& points, V across, float width) {
+   const auto base = std::uint32_t(mesh.vertices.size());
+   for (size_t i = 0; i < points.size(); ++i) {
+    const float taper = 1 - .8f * float(i) / float(points.size() - 1); const V along = Norm(points[std::min(i + 1, points.size() - 1)] - points[i > 0 ? i - 1 : 0]);
+    const V n = Norm(Cross(along, across), {0, 0, 1}); const V w = across * (width * taper * .5f);
+    mesh.vertices.push_back(vertex(points[i] - w, n)); mesh.vertices.push_back(vertex(points[i] + w, n));
+   }
+   for (std::uint32_t i = 0; i + 1 < std::uint32_t(points.size()); ++i) { const std::uint32_t a = base + 2 * i; mesh.indices.insert(mesh.indices.end(), {a, a + 2, a + 1, a + 1, a + 2, a + 3}); }
+  };
+  for (const V& e : h.eye) {
+   const float sx = e.x < 0 ? -1.f : 1.f, r = h.eyeRadius, s = r / 11.9f; const V up{0, 1, 0}, lateral{sx, 0, 0};
+   // brows: hairs lying on the skin, rising at the medial head and sweeping out along the arch (herringbone)
+   auto browPoint = [&](float u, float v) { const float x = e.x + sx * (-13.5f + 33 * u) * s, y = e.y + browY(u) * s + v * browT(u) * s; return V{x, y, 0}; };
+   for (int k = 0; k < 650; ++k) {
+    const float u = std::pow(random(), .85f), v = (random() - .5f) * (1 - .3f * std::pow(std::abs(random() - .5f) * 2, 2.f)), headness = 1 - Smooth01(u / .22f);
+    const V a = browPoint(u, v), b = browPoint(std::min(1.f, u + .012f), v);
+    V dir = Norm(Norm(b - a) * (1 - headness) + up * (headness * 1.2f + (v < 0 ? .25f : -.12f) * (1 - headness)) + lateral * (headness * .25f));
+    const float length = (3.2f + 2.6f * random()) * s * (1 - .35f * headness);
+    std::vector<V> pts;
+    for (int i = 0; i < 4; ++i) { const V p = a + dir * (length * float(i) / 3); const V q = surface(p.x, p.y); pts.push_back(q + normal(q) * (.25f + .12f * float(i))); }
+    hair(brows, pts, Norm(Cross(normal(pts[0]), dir), lateral), .5f * s);
+   }
+   // lashes: curled hairs from the lid margins, longer towards the outer corner
+   auto margin = [&](float u, bool upperLid) {
+    float upper, lower, t; const float x = -12.6f * s + 24.8f * s * u; h.Lids(x, upper, lower, t);
+    const float y = upperLid ? upper - .15f : lower + .15f, rr = r + .7f; return e + V{sx * x, y, std::sqrt(std::max(0.f, rr * rr - x * x - y * y))};
+   };
+   for (int k = 0; k < 90; ++k) {
+    const float u = .02f + .96f * (float(k) + random()) / 90; const V b = margin(u, true), n = Norm(b - e), tangent = Norm(margin(std::min(1.f, u + .01f), true) - margin(u - .01f, true));
+    const float L = lashL(u) * s * (.8f + .4f * random()); std::vector<V> pts;
+    V p = b; for (int i = 0; i < 5; ++i) { pts.push_back(p); const float t = float(i) / 4; p = p + Norm(n * (1 - .15f * t) + up * (.0f + .45f * t) + lateral * (.3f * u * t)) * (L / 4); }
+    hair(lashes, pts, tangent, .16f * s);
+   }
+   strip(lashes, 40, 1, [&](float u, float v) { // lash line: a thin dark band along the upper lid margin
+    float upper, lower, t; const float x = -12.6f * s + 24.8f * s * (.02f + .96f * u); h.Lids(x, upper, lower, t);
+    const float y = upper - .1f + 1.1f * v * std::pow(std::max(0.f, std::sin(3.14159265f * (.02f + .96f * u))), .4f), rr = r + .85f; const V q = e + V{sx * x, y, std::sqrt(std::max(0.f, rr * rr - x * x - y * y))};
+    return std::pair<V, V>{q, Norm(q - e)};
+   });
+   for (int k = 0; k < 40; ++k) {
+    const float u = .08f + .9f * (float(k) + random()) / 40; const V b = margin(u, false), n = Norm(b - e), tangent = Norm(margin(std::min(1.f, u + .01f), false) - margin(u - .01f, false));
+    const float L = lowerL(u) * s * (.7f + .5f * random()); std::vector<V> pts;
+    V p = b; for (int i = 0; i < 3; ++i) { pts.push_back(p); p = p + Norm(n * .8f - up * .55f + lateral * (.25f * u)) * (L / 2); }
+    hair(lashes, pts, tangent, .15f * s);
+   }
+  }  AssetMaterial browMaterial = MakeMaterial("Brows", Linear({hairColor[0] * .6f + .14f, hairColor[1] * .6f + .1f, hairColor[2] * .6f + .075f}), .8f); browMaterial.doubleSided = true;
+  AssetMaterial lashMaterial = MakeMaterial("Lashes", Linear({.03f, .025f, .025f}), .5f); lashMaterial.doubleSided = true;
+  AddObject(model, std::move(brows), browMaterial); AddObject(model, std::move(lashes), lashMaterial);
  }
  // Hair.
  if (!hairStyle.empty()) {
