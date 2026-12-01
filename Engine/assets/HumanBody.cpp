@@ -206,7 +206,7 @@ const std::vector<BodyPreset>& BodyPresets() {
   list.push_back({"Ideal feminine", "Idealised feminine figure: long legs, waist-to-hip about 0.7, soft features.",
                   make("Ideal feminine", {{"stature", 1.66f}, {"sex", .05f}, {"head", .95f}, {"legs", 1.05f}, {"shoulders", .94f}, {"hips", 1.04f}, {"waist", .86f}, {"bust", .55f}, {"glutes", 1.08f},
                                           {"muscle", .3f}, {"fat", .32f}, {"neckGirth", .9f}, {"upperArm", .9f}, {"forearmGirth", .9f}, {"thigh", 1.0f}, {"calf", .95f}, {"chest", .95f}, {"belly", .1f},
-                                          {"jaw", .9f}, {"chin", .95f}, {"faceWidth", .96f}, {"eyeSize", 1.08f}, {"noseWidth", .9f}, {"noseLength", .95f}, {"lips", 1.15f}, {"brow", .15f}, {"cheekbones", .6f}, {"hand", .95f}, {"foot", .95f}},
+                                          {"eyeSpacing", 1.08f}, {"eyeSize", 1.08f}, {"lips", 1.05f}, {"brow", .15f}, {"cheekbones", .6f}, {"hand", .95f}, {"foot", .95f}},
                        {"hair_long"})});
   list.push_back({"Ideal masculine", "Idealised masculine figure: long legs, broad shoulders (shoulder-to-waist about 1.5), defined jaw.",
                   make("Ideal masculine", {{"stature", 1.80f}, {"sex", .95f}, {"head", .95f}, {"legs", 1.05f}, {"shoulders", 1.1f}, {"hips", .95f}, {"waist", .94f}, {"chest", 1.1f}, {"bust", 0},

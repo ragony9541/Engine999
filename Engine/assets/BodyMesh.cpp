@@ -254,7 +254,7 @@ struct HeadDesign {
  Curve zf, zb, w, zw, nf, nb; float yTop = 142, yBottom = -95;
  V eye[2]; float eyeRadius = 11.9f; // design mm
  Curve noseZ, noseW; float noseTopY = 56, alaX = 11.5f, alaR = 6.4f;
- float mouthHalf = 23.5f, stomionY = -17, lipScale = 1, upperBorder = 7, lowerBorder = 4;
+ float mouthHalf = 23.5f, stomionY = -20.5f, lipScale = 1, upperBorder = 7, lowerBorder = 4;
  Curve upperLip, lowerLip, chinMid, upperSkin; float chinScale = 1, chinWidth = 16;
  V nostril{5.4f, 6, 103.5f}, nostrilR{3.4f, 1.9f, 1.3f};
  float brow = 1.5f, glabella = 1, apple = 2.5f, zygoma = 1.5f, aegyo = 1.1f, crease = 1, sex = 0;
@@ -275,14 +275,14 @@ struct HeadDesign {
  }
  // Lid opening for one eye: local x along the lateral direction, y up (mm from the eye centre).
  void Lids(float x, float& upper, float& lower, float& t) const {
-  const float s = eyeRadius / 11.9f, mx = -12.6f * s, lx = 12.2f * s, my = -1.3f * s, ly = 1.1f * s;
+  const float s = eyeRadius / 11.9f, mx = -12 * s, lx = 14.4f * s, my = -1.3f * s, ly = 1.1f * s;
   t = std::clamp((x - mx) / (lx - mx), 0.f, 1.f); const float base = my + (ly - my) * t;
-  upper = base + 5.1f * s * std::pow(std::max(0.f, std::sin(3.14159265f * std::pow(t, .78f))), .72f);
-  lower = base - 4.6f * s * std::pow(std::max(0.f, std::sin(3.14159265f * std::pow(t, 1.3f))), .85f);
+  upper = base + 5.5f * s * std::pow(std::max(0.f, std::sin(3.14159265f * std::pow(t, .78f))), .72f);
+  lower = base - 4.9f * s * std::pow(std::max(0.f, std::sin(3.14159265f * std::pow(t, 1.3f))), .85f);
  }
  float Opening(float x, float y) const { // > 0 inside the almond (mm)
   float upper, lower, t; Lids(x, upper, lower, t); const float s = eyeRadius / 11.9f;
-  return std::min({upper - y, y - lower, (x + 12.6f * s) * .7f, (12.2f * s - x) * .7f});
+  return std::min({upper - y, y - lower, (x + 12 * s) * .7f, (14.4f * s - x) * .7f});
  }
  float LidDetail(float x, float y) const { // displacement of the lid shell (mm)
   float upper, lower, t; Lids(x, upper, lower, t); if (t <= 0 || t >= 1) return 0;
@@ -325,7 +325,7 @@ struct HeadDesign {
   d -= 1.3f * Bump(ax - mouthHalf, Y - mid - .2f, 2.8f, 2.2f) + .8f * Ridge(Y - mid, .7f) * lateral;
   // jaw border: tuck the surface in below the line from the jaw angle to the chin
   {
-   const float zt = std::clamp((q.z - 15) / 70, 0.f, 1.f), border = -27 - 34 * zt; const float below = border - Y;
+   const float zt = std::clamp((q.z - 15) / 70, 0.f, 1.f), border = -27 - 28 * zt; const float below = border - Y;
    if (q.z > 5) d -= (5 + 2 * sex) * Smooth01(below / 5) * Smooth01((q.z - 5) / 15);
   }
   return d;
@@ -336,9 +336,9 @@ struct HeadDesign {
   for (int side = 0; side < 2; ++side) {
    const V e = eye[side]; const float sx = e.x < 0 ? -1.f : 1.f, x = (q.x - e.x) * sx, y = q.y - e.y; const float rr = Len(q - e);
    if (rr > eyeRadius * 2.2f) continue;
-   const float mx = x > 0 ? 13.5f : 16.5f, mask = Smooth01((1 - ((x / mx) * (x / mx) + ((y - 1.5f) / 12) * ((y - 1.5f) / 12))) / .6f);
+   const float mx = x > 0 ? 17 : 16.5f, mask = Smooth01((1 - ((x / mx) * (x / mx) + ((y - 1.5f) / 12) * ((y - 1.5f) / 12))) / .6f);
    if (mask > 0) { const float shell = rr - (eyeRadius + .8f + LidDetail(x, y)); f = SmoothMin(f, shell + (1 - mask) * 12, 4.5f); }
-   const float open = Opening(x, y); const float region = std::max({-open, (eyeRadius - 1.2f) - rr, e.z - q.z});
+   const float open = Opening(x, y); const float region = std::max({-open, (eyeRadius - 1.2f) - rr, e.z - 4 - q.z});
    f = SmoothMax(f, -region, .55f);
   }
   if (std::abs(q.x) < 30 && q.y > -6 && q.y < 62 && q.z > 80) f = SmoothMin(f, NoseDistance(q), 4.5f);
@@ -381,12 +381,15 @@ std::shared_ptr<HeadDesign> DesignHead(const Anatomy& A) {
  h->sex = m;
  // Sections (feminine; masculine deltas below): y, front, back, half width, widest-point depth, front/back squareness.
  struct Row { float y, zf, zb, w, zw, nf; };
- const Row rows[] = {{142, 2, 2, .5f, 2, 2}, {141, 16, -12, 17, 2, 2}, {139, 29, -22, 28, 2, 2}, {136, 42, -33, 38, 2, 2}, {131, 56, -44, 48, 2, 2},
-                     {124, 67, -51, 54, 3, 2.1f}, {115, 84, -59, 62, 4, 2.2f}, {104, 93, -65, 64.5f, 5, 2.3f}, {92, 98.5f, -68, 67, 6, 2.4f}, {80, 101, -69, 67.5f, 8, 2.5f},
-                     {68, 101.5f, -69, 66, 11, 2.55f}, {58, 100.5f, -67, 64, 14, 2.6f}, {48, 99, -64, 64, 17, 2.6f}, {38, 99.5f, -59, 65, 22, 2.6f}, {28, 100.5f, -54, 64, 24, 2.6f},
-                     {16, 101, -49, 61, 24, 2.8f}, {4, 101.5f, -45, 58, 23, 2.6f}, {-8, 99.5f, -41, 53, 22, 2.25f}, {-20, 98, -38, 48, 20, 2.1f}, {-32, 97.5f, -36, 44, 18, 1.9f},
-                     {-44, 101.5f, -34, 41, 15, 1.7f}, {-52, 100, -32, 40, 13, 1.6f}, {-58, 93, -30, 38, 12, 1.7f}, {-63, 70, -29, 37, 12, 1.9f}, {-71, 52, -26, 35, 12, 2},
-                     {-80, 46, -22, 32, 12, 2}, {-95, 40, -18, 28, 12, 2}};
+ // Proportions follow 3D measurements of Miss Korea contestants (Korean J Orthod 2017;47:87, scaled to this head):
+ // wider face and jaw than the general population mean is not the point -- the face is wide for its height, the lower
+ // face is short (subnasale-menton about the nasion-subnasale length), eyes about 31/96/36 mm (width/outer/inner).
+ const Row rows[] = {{142, 2, 2, .5f, 2, 2}, {141, 16, -12, 18, 2, 2}, {139, 29, -22, 30, 2, 2}, {136, 42, -33, 40, 2, 2}, {131, 56, -44, 50, 2, 2},
+                     {124, 67, -51, 57, 3, 2.1f}, {115, 84, -59, 64, 4, 2.2f}, {104, 93, -65, 68, 5, 2.3f}, {92, 98.5f, -68, 70.5f, 6, 2.4f}, {80, 101, -69, 71, 8, 2.5f},
+                     {68, 101.5f, -69, 69.5f, 11, 2.55f}, {58, 100.5f, -67, 68.5f, 14, 2.6f}, {48, 99, -64, 69.5f, 17, 2.6f}, {38, 99.5f, -59, 70.5f, 22, 2.6f}, {28, 100.5f, -54, 69.5f, 24, 2.6f},
+                     {16, 101, -49, 66.5f, 24, 2.6f}, {4, 101, -45, 62, 23, 2.5f}, {-8, 99.5f, -41, 58, 22, 2.3f}, {-20, 98, -38, 53, 20, 2.1f}, {-30, 98, -36, 47, 18, 1.9f},
+                     {-40, 101, -34, 41, 15, 1.7f}, {-47, 100.5f, -32, 39, 13, 1.6f}, {-53, 93, -30, 39, 12, 1.7f}, {-58, 74, -29, 37, 12, 1.9f}, {-64, 56, -27, 35, 12, 2},
+                     {-72, 50, -25, 34, 12, 2}, {-80, 46, -22, 32, 12, 2}, {-95, 40, -18, 28, 12, 2}};
  std::vector<Key> zf, zb, w, zw, nf, nb;
  for (auto r : rows) {
   // face width (cheeks), jaw width and squareness, chin projection, masculine jaw and brow
@@ -400,7 +403,7 @@ std::shared_ptr<HeadDesign> DesignHead(const Anatomy& A) {
  for (int side = 0; side < 2; ++side) { const char* n = side ? "eye_R" : "eye_L"; h->eye[side] = h->ToDesign(A.P(n)); h->eyeRadius = A.s.bones[size_t(A.s.Find(n))].radius0 / h->mm; }
  // Nose: front of the profile (absolute depth) and half width by height; noseLength stretches it down from the nasion.
  const float nl = A.v("noseLength"), nw = A.v("noseWidth"), bridge = A.v("noseBridge"), big = 1 + .12f * m;
- const float yN = 54; auto at = [&](float y) { return yN - (yN - y) * nl; };
+ const float yN = 51; auto at = [&](float y) { return yN - (yN - y) * nl; };
  const float lift = (bridge - .5f) * 3;
  const float tipLift = 100 * (big - 1); auto tip = [&](float z) { return z * big - tipLift; };
  h->noseZ = Curve({{yN + 2, 100}, {at(54), 101.5f}, {at(46), 103 + lift * .5f}, {at(38), 106.5f + lift}, {at(30), 110.5f + lift}, {at(24), tip(114.5f) + lift}, {at(20), tip(118)},
@@ -410,15 +413,16 @@ std::shared_ptr<HeadDesign> DesignHead(const Anatomy& A) {
  h->noseTopY = yN + 2; h->alaX = 11.5f * nw * big; h->alaR = 6.4f * nw * big;
  {
   auto& n = h->nose; const float W = nw * big;
-  n.nasion = {0, at(53), 96 + lift * .3f}; n.rNasion = 5.8f * big; n.pyramid = {0, at(30), 99}; n.pyramidR = V{12 * W, 21 * nl, 6.5f}; n.supratip = {0, at(22), 110.8f * big - 100 * (big - 1) + lift}; n.rSupra = 5 * big;
-  n.tip = {0, at(19.5f), 111.5f * big - 100 * (big - 1)}; n.tipR = V{5 * W, 5 * big, 5.4f * big};
-  n.colTop = {0, at(15.5f), 112 * big - 100 * (big - 1)}; n.colBottom = {0, at(8), 102}; n.colR0 = 2.6f * W; n.colR1 = 3.2f * W;
-  n.ala = {8.6f * W, at(11.5f), 104}; n.alaR = V{3.7f * W, 3.5f * big, 6 * big};
-  h->nostril = {4.8f * W, at(10.4f), 106}; h->nostrilR = V{3.2f, 1.7f, 1.3f} * W;
+  n.nasion = {0, at(51), 95.5f + lift * .3f}; n.rNasion = 5.8f * big; n.pyramid = {0, at(27), 98.5f}; n.pyramidR = V{13 * W, 22 * nl, 6.5f};
+  n.supratip = {0, at(18), 109.5f * big - 100 * (big - 1) + lift}; n.rSupra = 5 * big;
+  n.tip = {0, at(13.5f), 110.5f * big - 100 * (big - 1)}; n.tipR = V{5.4f * W, 5 * big, 5.4f * big};
+  n.colTop = {0, at(9), 110.5f * big - 100 * (big - 1)}; n.colBottom = {0, at(1.2f), 101.5f}; n.colR0 = 2.6f * W; n.colR1 = 3.1f * W;
+  n.ala = {11.2f * W, at(5.5f), 102.5f}; n.alaR = V{4.8f * W, 4 * big, 6.4f * big};
+  h->nostril = {5.6f * W, at(4.6f), 104.5f}; h->nostrilR = V{3.6f, 1.9f, 1.4f} * W;
  }
  // Mouth and chin.
- h->mouthHalf = 22 * A.v("mouthWidth") * (1 + .05f * m); h->lipScale = A.v("lips") * .9f * (1 - .25f * m);
- h->upperSkin = Curve({{9, 0}, {5, .2f}, {1, .8f}, {-3, 1.5f}, {-6, 2.1f}, {-9, 2.5f}}, 1.5f);
+ h->mouthHalf = 22 * A.v("mouthWidth") * (1 + .05f * m); h->lipScale = A.v("lips") * (1 - .25f * m);
+ h->upperSkin = Curve({{2, 0}, {-2, .2f}, {-6, .8f}, {-9, 1.5f}, {-11, 2.1f}, {-13, 2.5f}}, 1.5f);
  h->upperLip = Curve({{0, 0}, {.3f, 1.6f}, {.55f, 1.4f}, {.8f, -.8f}, {1, -3.4f}});
  h->lowerLip = Curve({{0, 0}, {.2f, 3.2f}, {.45f, 4.7f}, {.7f, 4.4f}, {.9f, 3}, {1, 2.2f}});
  h->chinMid = Curve({{0, 0}, {3, -1}, {7, -2}, {12, .5f}, {18, 3.4f}, {24, 3.2f}, {29, 1}, {34, -2}, {42, 0}});
@@ -896,7 +900,7 @@ CharacterBuild BuildCharacter(const HumanBody& body, const CharacterBuildOptions
    }
    // lashes: curled hairs from the lid margins, longer towards the outer corner
    auto margin = [&](float u, bool upperLid) {
-    float upper, lower, t; const float x = -12.6f * s + 24.8f * s * u; h.Lids(x, upper, lower, t);
+    float upper, lower, t; const float x = -12 * s + 26.4f * s * u; h.Lids(x, upper, lower, t);
     const float y = upperLid ? upper - .15f : lower + .15f, rr = r + .7f; return e + V{sx * x, y, std::sqrt(std::max(0.f, rr * rr - x * x - y * y))};
    };
    for (int k = 0; k < 90; ++k) {
@@ -906,7 +910,7 @@ CharacterBuild BuildCharacter(const HumanBody& body, const CharacterBuildOptions
     hair(lashes, pts, tangent, .16f * s);
    }
    strip(lashes, 40, 1, [&](float u, float v) { // lash line: a thin dark band along the upper lid margin
-    float upper, lower, t; const float x = -12.6f * s + 24.8f * s * (.02f + .96f * u); h.Lids(x, upper, lower, t);
+    float upper, lower, t; const float x = -12 * s + 26.4f * s * (.02f + .96f * u); h.Lids(x, upper, lower, t);
     const float y = upper - .1f + 1.1f * v * std::pow(std::max(0.f, std::sin(3.14159265f * (.02f + .96f * u))), .4f), rr = r + .85f; const V q = e + V{sx * x, y, std::sqrt(std::max(0.f, rr * rr - x * x - y * y))};
     return std::pair<V, V>{q, Norm(q - e)};
    });
