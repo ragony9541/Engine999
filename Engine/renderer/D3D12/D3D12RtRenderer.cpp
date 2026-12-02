@@ -36,12 +36,18 @@ namespace { // GPU marker: names the following breadcrumbs in DRED device-remove
  // Clear coat / sheen / anisotropy: the PureRtLobes variant.
  bool RtLobes(const e999::Material& m){return !m.terrain&&(m.clearcoat>0||m.sheenColor.x>0||m.sheenColor.y>0||m.sheenColor.z>0||(m.characterType==0&&m.anisotropyStrength>0));}
  std::uint64_t PrepareSignature(const e999::Scene& scene){
-  std::uint64_t h=1469598103934665603ull;auto mix=[&](std::uint64_t v){h=(h^v)*1099511628211ull;};auto ptr=[&](const auto& t){mix(std::uint64_t(reinterpret_cast<std::uintptr_t>(t.get())));};
-  mix(scene.GetObjects().size());
-  for(const auto& object:scene.GetObjects()){const auto& m=object.material;const auto e=m.emissiveColor;
+  // Runs every frame (NeedsPrepare) and streams every object's material from memory: 65536 objects took 1.1 ms on one
+  // thread (2026-12-02). Large scenes hash 8192-object chunks in parallel and mix the chunk hashes in order.
+  const auto& objects=scene.GetObjects();
+  auto range=[&](size_t begin,size_t end){std::uint64_t h=1469598103934665603ull;auto mix=[&](std::uint64_t v){h=(h^v)*1099511628211ull;};auto ptr=[&](const auto& t){mix(std::uint64_t(reinterpret_cast<std::uintptr_t>(t.get())));};
+   for(size_t i=begin;i<end;++i){const auto& object=objects[i];const auto& m=object.material;const auto e=m.emissiveColor;
    mix((!m.glass&&m.windStrength==0&&!object.particles&&(e.x>0||e.y>0||e.z>0))|(m.terrain?2u:0u)|(m.heightScale>0?4u:0u)|(RtLobes(m)?8u:0u));
    ptr(m.albedoTexture);ptr(m.normalTexture);ptr(m.roughnessTexture);ptr(m.metallicTexture);ptr(m.emissiveTexture);ptr(m.occlusionTexture);ptr(m.heightTexture);ptr(m.coatTexture);ptr(m.sheenTexture);ptr(m.anisotropyTexture);ptr(m.detailTexture);ptr(m.wrinkleTexture);ptr(m.terrainSplat);
    for(const auto& t:m.terrainAlbedo)ptr(t);for(const auto& t:m.terrainNormal)ptr(t);}
+   return h;};
+  constexpr size_t chunk=8192;std::vector<std::uint64_t> parts((objects.size()+chunk-1)/chunk);
+  e999::ParallelChunks(objects.size(),chunk,[&](size_t begin,size_t end,size_t c){parts[c]=range(begin,end);});
+  std::uint64_t h=(1469598103934665603ull^objects.size())*1099511628211ull;for(auto part:parts)h=(h^part)*1099511628211ull;
   return h;}
 }
 using Microsoft::WRL::ComPtr;

@@ -409,49 +409,47 @@ end
 
 장면을 바꾸면 스크립트가 처음부터 다시 시작합니다. 이어 가야 할 값은 `state`에 넣으세요.
 
-### C++ 네이티브 모듈 (엔진 직접 다루기)
+### C++ 네이티브 모듈 (이 게임 전용 엔진 최적화)
 
-Ruby는 게임 규칙처럼 가벼운 로직에 쓰고, 무겁거나 엔진 쪽에 가까운 일은 C++로 씁니다. 프로젝트 폴더에 `Native` 폴더를 만들고 `.cpp` 파일을 넣으면, Run을 누를 때 엔진이 설치된 Visual Studio("C++를 사용한 데스크톱 개발")로 `Native/bin/Game.dll`을 만들어 함께 실행합니다. 소스가 바뀐 경우에만 다시 빌드하고, 컴파일 오류는 출력 창에 나옵니다(전체 로그: `Native/bin/obj/build.log`).
+게임은 Ruby로 만듭니다. C++ 모듈은 **최적화 전용**입니다. Ruby로는 해결할 수 없는 엔진 쪽 문제가 이 게임에서만 생길 때 씁니다. 예를 들면 이런 경우입니다.
 
-C++ 모듈은 엔진 프로세스 안에서 매 프레임 Ruby 다음에 실행됩니다. 할 수 있는 일:
+- 이 맵에는 캐릭터가 너무 많아서, 멀리 있는 캐릭터까지 매 프레임 애니메이션을 돌릴 수 없다
+- 이 레벨에만 맞는 컬링 규칙이 필요하다 (벽 너머 구역은 그리지 않기 등)
+- GPU 시간을 보고 이 게임에 맞게 엔진 설정을 바꾸고 싶다
 
-- 물체 찾기, 위치·회전·크기 읽고 쓰기, 켜고 끄기 (Ruby의 `entity`와 같은 물체)
-- 그래픽·엔진 설정 바꾸기: `Engine.rb`와 같은 키(`graphics.rt.lens` → `"rt_lens"`, `graphics.lod` → `"lod"`, `graphics.rt.mega_geometry_error` → `"rt_mega_geometry_error"`)
-- 키 입력 읽기, Ruby와 메시지 주고받기
+C++ 모듈은 물체를 옮기거나 게임 규칙을 실행하지 않습니다. 프레임 정보(카메라, 물체 위치, CPU·GPU 시간)를 읽고, 최적화 결정만 내립니다.
 
-API는 엔진 폴더의 `Sdk/include/Engine999/Game.h`에 있습니다. 가장 작은 모듈:
+- `set_hidden`: 그리기에서 빼기 (렌더링, 레이트레이싱, 그림자). Ruby에서는 그대로 보이고 움직일 수 있습니다.
+- `set_animation_interval`: 캐릭터 애니메이션을 N프레임마다 갱신
+- `set_graphics`: 엔진 설정 바꾸기 (`Engine.rb`와 같은 키: `"lod"`, `"rt_mega_geometry_error"`, `"rt_bounces"` 등)
+
+사용법: 프로젝트 폴더에 `Native` 폴더를 만들고 `.cpp`를 넣습니다. Run을 누르면 엔진이 설치된 Visual Studio("C++를 사용한 데스크톱 개발")로 `Native/bin/Game.dll`을 만들어 매 프레임 Ruby 다음에 실행합니다. 소스가 바뀐 경우에만 다시 빌드하고, 컴파일 오류는 출력 창에 나옵니다(전체 로그: `Native/bin/obj/build.log`). 게임을 내보내면 DLL만 들어가고 소스는 들어가지 않습니다. API는 엔진 폴더의 `Sdk/include/Engine999/Game.h`에 있습니다.
+
+멀리 있는 캐릭터의 애니메이션을 줄이는 예:
 
 ```cpp
 // Native/Game.cpp
 #include <Engine999/Game.h>
-static uint64_t box = 0;
-static void Start(const E999Api* api) { box = api->find(api->context, "Box"); }
 static void Update(const E999Api* api, double dt) {
-  float p[3];
-  if (api->get_position(api->context, box, p)) { p[1] += float(dt); api->set_position(api->context, box, p); }
-}
-static void Message(const E999Api* api, const char* event, const char* payload) {
-  api->send(api->context, "pong", payload);   // Ruby의 on_native로 답장
+  E999FrameStats frame;
+  api->frame_stats(api->context, &frame);
+  for (uint32_t i = 0; i < api->object_count(api->context); ++i) {
+    uint64_t id = api->object_id(api->context, i);
+    float p[3];
+    if (!api->is_character(api->context, id) || !api->world_position(api->context, id, p)) continue;
+    float dx = p[0] - frame.camera_position[0], dz = p[2] - frame.camera_position[2];
+    float distance2 = dx * dx + dz * dz;
+    api->set_animation_interval(api->context, id, distance2 > 80.f * 80.f ? 4 : distance2 > 30.f * 30.f ? 2 : 1);
+    api->set_hidden(api->context, id, distance2 > 400.f * 400.f);   // 400 m 밖은 그리지 않음
+  }
 }
 E999_GAME_MODULE_EXPORT const E999GameModule* E999GetGameModule(uint32_t version) {
-  static E999GameModule module{E999_GAME_API_VERSION, sizeof(E999GameModule), Start, Update, nullptr, Message};
+  static E999GameModule module{E999_GAME_API_VERSION, sizeof(E999GameModule), nullptr, Update, nullptr};
   return version == E999_GAME_API_VERSION ? &module : nullptr;
 }
 ```
 
-Ruby 쪽에서는 `native.message`로 보내고 `on_native`로 받습니다.
-
-```ruby
-def start
-  native.message('ping', 'hello')
-end
-
-def on_native(event, payload)
-  puts "C++: #{event} #{payload}"
-end
-```
-
-C++ 코드는 엔진과 같은 프로세스에서 돌기 때문에, 잘못된 포인터 접근은 게임 전체를 멈춥니다. 규칙과 연출은 Ruby, 대량 계산과 엔진 설정 조절은 C++로 나누는 것을 권장합니다.
+C++ 코드는 엔진과 같은 프로세스에서 돌기 때문에, 잘못된 포인터 접근은 게임 전체를 멈춥니다. 무엇이 느린지는 `frame_stats`의 GPU 시간(`graphics.gpu_profiling = true`)이나 `E999_FRAME_PROFILE=1` 출력으로 먼저 확인하고, 그 부분만 C++로 다루세요.
 ## 6. 문제가 생겼을 때
 
 | 증상 | 확인할 것 |

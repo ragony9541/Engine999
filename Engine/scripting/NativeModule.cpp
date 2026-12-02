@@ -38,7 +38,6 @@ fs::path VcVars(std::string& log){
  return vcvars;}
 fs::file_time_type Newest(const std::vector<fs::path>& files){fs::file_time_type newest{};for(auto& f:files){std::error_code ec;const auto t=fs::last_write_time(f,ec);if(!ec&&t>newest)newest=t;}return newest;}
 NativeModule& Self(void* context){return *static_cast<NativeModule*>(context);}
-int Copy3(const std::array<float,3>* from,float out[3]){if(!from)return 0;std::memcpy(out,from->data(),sizeof(float)*3);return 1;}
 }
 bool NativeModule::Build(const fs::path& root,std::string& log){
  const auto native=root/"Native",bin=native/"bin",obj=bin/"obj";const auto sources=Sources(native,false);if(sources.empty()){log+="Native build: no .cpp files in Native.\n";return false;}
@@ -69,36 +68,33 @@ std::unique_ptr<NativeModule> NativeModule::Open(const fs::path& root,std::strin
  m->m_Module=module;auto api=std::make_unique<E999Api>();std::memset(api.get(),0,sizeof(E999Api));api->version=E999_GAME_API_VERSION;api->size=sizeof(E999Api);api->context=m.get();
  api->log=[](void* c,const char* text){Self(c).logText+=text?text:"";Self(c).logText+="\n";};
  api->time=[](void* c){return Self(c).time;};
+ api->frame_stats=[](void* c,E999FrameStats* out){if(!out)return;std::memset(out,0,sizeof(*out));auto* controls=Self(c).Controls();if(!controls)return;const auto& r=controls->frameReport;
+  for(int k=0;k<3;++k){out->camera_position[k]=r.cameraPosition[size_t(k)];out->camera_forward[k]=r.cameraForward[size_t(k)];}out->frame_milliseconds=r.frameMilliseconds;out->gpu_milliseconds=r.gpuMilliseconds;
+  for(size_t k=0;k<12;++k)out->gpu_passes[k]=r.gpuPasses[k];out->render_objects=r.renderObjects;out->skinned_objects=r.skinnedObjects;out->hidden_objects=r.hiddenObjects;};
  api->object_count=[](void* c)->uint32_t{auto* s=Self(c).session;return s?uint32_t(s->objects.size()):0;};
  api->object_id=[](void* c,uint32_t i)->uint64_t{auto* s=Self(c).session;return s&&i<s->objects.size()?s->objects[i].id:0;};
  api->find=[](void* c,const char* name)->uint64_t{auto* s=Self(c).session;if(!s||!name)return 0;for(auto& o:s->objects)if(o.name==name)return o.id;return 0;};
  api->object_name=[](void* c,uint64_t id)->const char*{auto& m=Self(c);auto* o=m.Find(id);m.nameBuffer=o?o->name:"";return m.nameBuffer.c_str();};
- api->get_position=[](void* c,uint64_t id,float out[3]){auto* o=Self(c).Find(id);return Copy3(o?&o->position:nullptr,out);};
- api->get_rotation=[](void* c,uint64_t id,float out[3]){auto* o=Self(c).Find(id);return Copy3(o?&o->rotation:nullptr,out);};
- api->get_scale=[](void* c,uint64_t id,float out[3]){auto* o=Self(c).Find(id);return Copy3(o?&o->scale:nullptr,out);};
- api->set_position=[](void* c,uint64_t id,const float v[3]){auto* o=Self(c).Find(id);if(!o||!v)return 0;o->position={v[0],v[1],v[2]};Self(c).session->Changed();return 1;};
- api->set_rotation=[](void* c,uint64_t id,const float v[3]){auto* o=Self(c).Find(id);if(!o||!v)return 0;o->rotation={v[0],v[1],v[2]};Self(c).session->Changed();return 1;};
- api->set_scale=[](void* c,uint64_t id,const float v[3]){auto* o=Self(c).Find(id);if(!o||!v)return 0;o->scale={v[0],v[1],v[2]};Self(c).session->Changed();return 1;};
- api->get_enabled=[](void* c,uint64_t id){auto* o=Self(c).Find(id);return o&&o->enabled?1:0;};
- api->set_enabled=[](void* c,uint64_t id,int enabled){auto* o=Self(c).Find(id);if(!o)return 0;if(o->enabled!=(enabled!=0)){o->enabled=enabled!=0;Self(c).session->Changed();}return 1;};
+ api->world_position=[](void* c,uint64_t id,float out[3]){auto& m=Self(c);if(!out||!m.Find(id))return 0;const auto world=m.World(id);out[0]=world._41;out[1]=world._42;out[2]=world._43;return 1;};
+ api->is_character=[](void* c,uint64_t id){auto* s=Self(c).session;return s&&s->skeletal.count(id)?1:0;};
+ api->set_hidden=[](void* c,uint64_t id,int hidden){auto& m=Self(c);if(!m.Find(id))return 0;auto& hint=m.session->runtimeHints[id];if(hint.hidden!=(hidden!=0)){hint.hidden=hidden!=0;m.session->Changed();}return 1;};
+ api->set_animation_interval=[](void* c,uint64_t id,uint32_t frames){auto& m=Self(c);if(!m.Find(id)||frames<1||frames>60){m.error="set_animation_interval needs a known id and 1..60 frames";return 0;}m.session->runtimeHints[id].animationInterval=frames;return 1;};
  api->set_graphics=[](void* c,const char* key,const char* value){auto& m=Self(c);m.error.clear();if(!key||!value){m.error="set_graphics needs a key and a value";return 0;}m.Apply(key,value);return m.error.empty()?1:0;};
- api->key_down=[](void* c,int key){auto* controls=Self(c).Controls();return controls&&key>=0&&key<256&&controls->inputDown[size_t(key)]?1:0;};
- api->send=[](void* c,const char* event,const char* payload){Self(c).Send(event?event:"",payload?payload:"");};
  api->last_error=[](void* c)->const char*{return Self(c).error.c_str();};
  m->m_Api=std::move(api);log+="Native module loaded: Native/bin/Game.dll\n";return m;}
 NativeModule::~NativeModule(){
  if(m_Module&&m_Started&&m_Module->stop){try{m_Module->stop(m_Api.get());}catch(...){}}
  if(m_Library)FreeLibrary(static_cast<HMODULE>(m_Library));std::error_code ec;if(!m_Copy.empty())fs::remove(m_Copy,ec);}
-AuthoringObject* NativeModule::Find(std::uint64_t id){if(!session||!id)return nullptr;for(auto& o:session->objects)if(o.id==id)return &o;return nullptr;}
+// Per-frame lookups: an id index and a lazy world table (modules query every object each frame; linear finds were O(n^2)).
+AuthoringObject* NativeModule::Find(std::uint64_t id){if(!session||!id)return nullptr;if(m_Index.empty()){m_Index.reserve(session->objects.size());for(size_t i=0;i<session->objects.size();++i)m_Index.emplace(session->objects[i].id,i);}auto found=m_Index.find(id);return found==m_Index.end()?nullptr:&session->objects[found->second];}
+DirectX::XMFLOAT4X4 NativeModule::World(std::uint64_t id){if(!m_Worlds)m_Worlds.emplace(session->objects);DirectX::XMFLOAT4X4 m;DirectX::XMStoreFloat4x4(&m,m_Worlds->World(id));return m;}
 void NativeModule::Apply(const std::string& key,const std::string& value){
  if(!m_Controls||!m_ApplyGraphics){error="Graphics settings are not available here.";return;}
  try{m_ApplyGraphics(*m_Controls,key,value);}catch(const std::exception& e){error=key+": "+e.what();}}
 void NativeModule::Update(AuthoringSession& s,double dt,std::string& log){
- session=&s;time+=std::max(0.0,dt);
+ session=&s;time+=std::max(0.0,dt);m_Index.clear();m_Worlds.reset();
  auto guard=[&](const char* stage,auto&& call){try{call();}catch(const std::exception& e){log+=std::string("Native ")+stage+" threw: "+e.what()+"\n";}catch(...){log+=std::string("Native ")+stage+" threw an exception.\n";}};
  if(!m_Started){m_Started=true;if(m_Module->start)guard("start",[&]{m_Module->start(m_Api.get());});}
- auto inbox=std::move(m_Inbox);m_Inbox.clear();
- if(m_Module->message)for(auto& [event,payload]:inbox)guard("message",[&]{m_Module->message(m_Api.get(),event.c_str(),payload.c_str());});
  if(m_Module->update&&dt>0)guard("update",[&]{m_Module->update(m_Api.get(),dt);});
- if(!logText.empty()){log+=logText;logText.clear();}session=nullptr;}
+ m_Index.clear();m_Worlds.reset();if(!logText.empty()){log+=logText;logText.clear();}session=nullptr;}
 }

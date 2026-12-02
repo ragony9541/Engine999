@@ -1090,6 +1090,7 @@ namespace e999
                 if (hidden[i]) ++m_OcclusionCulled;
             }
         }
+        for (size_t i=0;i<frameObjects.size();++i) if (frameObjects[i].hidden) hidden[i]=true;
         auto& retainedMeshes = m_FrameMeshes[m_ActiveFrame];
         retainedMeshes.clear();
         retainedMeshes.reserve(frameObjects.size());
@@ -1569,7 +1570,7 @@ namespace e999
         for (size_t i=0;i<frameObjects.size();++i)
         {
             const auto& object=frameObjects[i];
-            if (!object.castsShadow || object.material.glass) continue;
+            if (!object.castsShadow || object.hidden || object.material.glass) continue;
             const auto& material=object.material;
             hashCaster(i);
             hashCaster(reinterpret_cast<std::uintptr_t>(object.mesh.get()));
@@ -1611,7 +1612,7 @@ namespace e999
                 resetBindings();
                 for (const auto& object : frameObjects)
                 {
-                    if (object.castsShadow && !object.material.glass)
+                    if (object.castsShadow && !object.hidden && !object.material.glass)
                         drawObject(object, XMLoadFloat4x4(&cascades[cascade]), shadowState(object), shadowMaterialHandle);
                     shadowMaterialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
                 }
@@ -1654,7 +1655,7 @@ namespace e999
                 resetBindings();
                 for (const auto& object : frameObjects)
                 {
-                    if (object.castsShadow && !object.material.glass)
+                    if (object.castsShadow && !object.hidden && !object.material.glass)
                         drawObject(object, XMLoadFloat4x4(&lightConstants.matrices[slice]), shadowState(object), materialHandle);
                     materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
                 }

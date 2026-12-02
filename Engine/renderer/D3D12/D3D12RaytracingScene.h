@@ -59,6 +59,8 @@ namespace e999
         std::vector<std::array<DirectX::XMFLOAT4X4,256>> m_LastBones,m_LastNormals;
         std::vector<std::array<float,12>> m_LastMorphs;
         std::vector<DirectX::XMFLOAT4> m_LastWind;
+ // Deform batching: 1 while a mesh still needs a pass to settle its previous positions; per-job skin constants (144 bytes).
+ std::vector<unsigned char> m_DeformSettling;std::vector<std::array<std::uint32_t,36>> m_SkinParameters;
         std::vector<int> m_DynamicObjects;std::vector<bool> m_DeformedReadable;
         // Particle clouds: expanded by RtParticles.cso and rebuilt (not refit) when they move.
         std::vector<bool> m_ParticleMeshes,m_ParticleStill;std::vector<std::uint64_t> m_ParticleRevision;std::vector<std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2>> m_ParticleUpload;

@@ -137,6 +137,9 @@ struct AuthoringSession {
  std::uint64_t structure=1,revision=1,selected=0;
  std::uint64_t assets=1,nextId=1;
  bool playing=false,gallery=false,defaultLights=true;
+ // Runtime-only optimisation hints from the native game module (never saved): hidden = not rendered (culled),
+ // animationInterval = advance this character's skeleton every N frames with the accumulated time (1 = every frame).
+ struct RuntimeHint{bool hidden=false;unsigned animationInterval=1;};std::map<std::uint64_t,RuntimeHint> runtimeHints;
  void Changed(bool topology=false){++revision;if(topology)++structure;}
 };
 }

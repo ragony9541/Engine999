@@ -57,5 +57,7 @@ private:
  std::map<unsigned,std::shared_ptr<const Mesh>> m_ParticleMeshes;std::string m_ParticleSignature;
  std::uint64_t m_Structure=0,m_Revision=0,m_Assets=0;bool m_LastRebuilt=false;
  std::filesystem::path m_Root;
+ // Characters advanced every N frames (AuthoringSession::RuntimeHint): frames skipped and time accumulated per pose.
+ std::map<const SkeletonPose*,std::pair<unsigned,double>> m_AnimationSkip;
 };
 }

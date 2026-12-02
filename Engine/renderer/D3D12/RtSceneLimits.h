@@ -7,6 +7,9 @@
 //   vertices[RT_MAX_MESHES] | indices[RT_MAX_MESHES] | materialTextures[RT_MAX_TEXTURES]
 // Material textures are a deduplicated scene texture table; objects carry four
 // texture-table indices, so the object count no longer sizes any descriptor array.
+// RT view distance (m): camera rays, the RT projection's far plane and primary depth linearisation. Raster keeps
+// Camera::FarPlane (300 m, parked). 20 km fits the huge-map direction; standard-Z float depth still resolves ~1 m at 1 km.
+#define RT_FAR_PLANE 20000.0
 #define RT_MAX_OBJECTS 65536
 #define RT_MAX_MESHES 16384
 #define RT_MAX_TEXTURES 16384

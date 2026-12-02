@@ -576,7 +576,7 @@ float3 ClampIndirect(float3 contribution,uint bounce){return bounce==0?contribut
 float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal,out uint firstId,out float firstDistance,out float4 materialNormal,out float3 diffuseGuide,out float3 specularGuide,out float specularDistance,out float3 previousPosition,out float3 diffuseRadiance,out float3 specularRadiance,out float diffuseDistance,out float3 giDiffuseFraction) {
     giDiffuseFraction=-1;diffuseRadiance=0;specularRadiance=0;diffuseDistance=0;float3 primaryDiffuse=0,primarySpecularRadiance=0,primaryEmission=0,primaryDiffuseFraction=0;
     previousPosition=0;materialNormal=0;diffuseGuide=0;specularGuide=0;specularDistance=0;bool primarySpecular=false;rtLightSpecularPeak=0;
-    firstNormal=0;firstId=0;firstDistance=300;
+    firstNormal=0;firstId=0;firstDistance=RT_FAR_PLANE;
     float coneWidth=0,coneAngle=2/max(parameters.y,1);
     uint mediumIds[8];float mediumIors[8];float3 mediumAbsorption[8];uint mediumDepth=0;int spectralChannel=-1;
     bool restirPrimaryUsed=false;
@@ -887,7 +887,7 @@ RayDesc CameraRay(uint2 pixel,inout uint seed){
     float2 jitter=frameJitter.z>.5 ? frameJitter.xy:randomJitter;
     float2 ndc=(float2(pixel)+.5+jitter)/parameters.xy*float2(2,-2)+float2(-1,1);
     float4 farPoint=mul(float4(ndc,1,1),inverseVp);
-    RayDesc ray; ray.Origin=eye.xyz; ray.Direction=normalize(farPoint.xyz/farPoint.w-eye.xyz); ray.TMin=.01; ray.TMax=300;
+    RayDesc ray; ray.Origin=eye.xyz; ray.Direction=normalize(farPoint.xyz/farPoint.w-eye.xyz); ray.TMin=.01; ray.TMax=RT_FAR_PLANE;
     if(lensOptions.y>0){float3 forward=normalize(cameraForward.xyz),right=normalize(float3(currentVp._11,currentVp._21,currentVp._31)),up=normalize(float3(currentVp._12,currentVp._22,currentVp._32));const float2 aperture=ApertureSample(seed,ndc)*lensOptions.y;float3 focalPoint=ray.Origin+ray.Direction*(lensOptions.x/max(dot(ray.Direction,forward),1e-5));ray.Origin+=right*aperture.x+up*aperture.y;ray.Direction=normalize(focalPoint-ray.Origin);}
     return ray;
 }
@@ -939,7 +939,7 @@ void Main(uint3 dispatch : SV_DispatchThreadID) {
     if(frameJitter.w>0){
         radianceImage[pixel]=float4(accumulated,1);
         bool hit=primaryId!=0;float3 hitPosition=ray.Origin+ray.Direction*primaryDistance;normalIdImage[pixel]=float4(primaryNormal,primaryId);
-        float4 current=mul(float4(hitPosition,1),currentVp);float3 previousPoint=hit?previousPosition:previousEye.xyz+ray.Direction*300;float4 previous=mul(float4(previousPoint,1),previousVp);
+        float4 current=mul(float4(hitPosition,1),currentVp);float3 previousPoint=hit?previousPosition:previousEye.xyz+ray.Direction*RT_FAR_PLANE;float4 previous=mul(float4(previousPoint,1),previousVp);
         depthImage[pixel]=hit?saturate(current.z/current.w):1;
         float2 currentUv=current.xy/current.w*float2(.5,-.5)+.5;float2 previousUv=previous.w>1e-6?previous.xy/previous.w*float2(.5,-.5)+.5:currentUv;
         motionImage[pixel]=previousUv-currentUv;
@@ -1111,7 +1111,7 @@ float LocalExposure(float2 uv,float3 color){
 // Toon outline (RT, like the Raster inverted hull), at render resolution before DLSS / output: a pixel within properties.z
 // metres of a toon object that lies in front of it (sky, background or a farther part) takes a dark tint of that object's
 // lit colour. Writes the image DLSS or the tone pass reads (filteredImage when filtered / NRD, else radianceImage).
-float LinearRtDepth(float z){return .1*300/max(300-z*(300-.1),.0001);}
+float LinearRtDepth(float z){return .1*RT_FAR_PLANE/max(RT_FAR_PLANE-z*(RT_FAR_PLANE-.1),.0001);}
 float3 ToonImage(uint2 p){return pathOptions.z>.5?filteredImage[p].rgb:radianceImage[p].rgb;}
 [numthreads(8,8,1)]
 void ToonOutlineMain(uint3 dispatch:SV_DispatchThreadID){
@@ -1144,8 +1144,8 @@ void ToneMain(uint3 dispatch:SV_DispatchThreadID){
 [numthreads(8,8,1)]
 void DenoiseMain(uint3 dispatch:SV_DispatchThreadID){
  uint2 pixel=dispatch.xy;if(any(pixel>=uint2(parameters.xy)))return;
- float4 guide=normalIdImage[pixel];float centerDepth=depthImage[pixel];float centerLinear=.1*300/max(300-centerDepth*(300-.1),.0001);float3 result=0;float total=0;
- for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x){int2 q=clamp(int2(pixel)+int2(x,y),0,int2(parameters.xy)-1);float4 other=normalIdImage[q];if(other.w!=guide.w)continue;float normalWeight=guide.w>0?pow(saturate(dot(guide.xyz,other.xyz)),32):1;float z=depthImage[q],linearDepth=.1*300/max(300-z*(300-.1),.0001);float depthWeight=exp(-abs(linearDepth-centerLinear)*64/max(centerLinear,.1));float weight=exp(-.5*(x*x+y*y))*normalWeight*depthWeight;result+=radianceImage[q].rgb*weight;total+=weight;}
+ float4 guide=normalIdImage[pixel];float centerDepth=depthImage[pixel];float centerLinear=LinearRtDepth(centerDepth);float3 result=0;float total=0;
+ for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x){int2 q=clamp(int2(pixel)+int2(x,y),0,int2(parameters.xy)-1);float4 other=normalIdImage[q];if(other.w!=guide.w)continue;float normalWeight=guide.w>0?pow(saturate(dot(guide.xyz,other.xyz)),32):1;float z=depthImage[q],linearDepth=LinearRtDepth(z);float depthWeight=exp(-abs(linearDepth-centerLinear)*64/max(centerLinear,.1));float weight=exp(-.5*(x*x+y*y))*normalWeight*depthWeight;result+=radianceImage[q].rgb*weight;total+=weight;}
  filteredImage[pixel]=float4(result/max(total,1e-6),1);
 }
 
@@ -1164,7 +1164,7 @@ void DenoiseMain(uint3 dispatch:SV_DispatchThreadID){
 #if E999_HISTORY_SURFACE_PROBE
 RWStructuredBuffer<float4> historySurfaceProbe:register(u4,space1);
 [numthreads(1,1,1)]void HistorySurfaceMain(uint3 tid:SV_DispatchThreadID){
-    RayDesc ray;ray.Origin=eye.xyz;ray.Direction=normalize(cameraForward.xyz);ray.TMin=.01;ray.TMax=300;
+    RayDesc ray;ray.Origin=eye.xyz;ray.Direction=normalize(cameraForward.xyz);ray.TMin=.01;ray.TMax=RT_FAR_PLANE;
     RAB_PathTracerUserData data=RAB_EmptyPathTracerUserData();
     RAB_PathTracerUserDataSetPathType(data,RTXDI_PTPathTraceInvocationType_Temporal);
     RAB_RayPayload current=RAB_TraceSurfaceFrame(ray,1,rtPreviousPath);

@@ -48,7 +48,8 @@ namespace e999
             XMStoreFloat3(&m_Position, XMLoadFloat3(&m_Position) + XMVector3Normalize(movement) * distance);
     }
 
-    DirectX::XMFLOAT4X4 Camera::GetViewProjection(float aspectRatio) const
+    DirectX::XMFLOAT4X4 Camera::GetViewProjection(float aspectRatio) const { return GetViewProjection(aspectRatio, FarPlane); }
+    DirectX::XMFLOAT4X4 Camera::GetViewProjection(float aspectRatio, float farPlane) const
     {
         using namespace DirectX;
         if (!(aspectRatio > 0.0f))
@@ -56,7 +57,7 @@ namespace e999
         const auto facing = XMVectorSet(std::sin(m_Yaw) * std::cos(m_Pitch),
             std::sin(m_Pitch), std::cos(m_Yaw) * std::cos(m_Pitch), 0.0f);
         const auto up=GetUp();const auto view = XMMatrixLookToLH(XMLoadFloat3(&m_Position), facing, XMLoadFloat3(&up));
-        const auto projection = XMMatrixPerspectiveFovLH(XMConvertToRadians(m_Fov), aspectRatio, NearPlane, FarPlane);
+        const auto projection = XMMatrixPerspectiveFovLH(XMConvertToRadians(m_Fov), aspectRatio, NearPlane, farPlane);
         XMFLOAT4X4 result;
         XMStoreFloat4x4(&result, view * projection);
         return result;

@@ -423,8 +423,11 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
         // E999_FRAME_PROFILE=1: average CPU milliseconds per main-loop section, printed every 2 s.
         struct FrameProfile{bool on=[]{wchar_t v[4]{};return GetEnvironmentVariableW(L"E999_FRAME_PROFILE",v,4)>0&&v[0]!=L'0';}();std::array<double,10> sum{};unsigned frames=0;std::chrono::steady_clock::time_point last=std::chrono::steady_clock::now(),start=last;
          void Mark(int i){if(!on)return;const auto now=std::chrono::steady_clock::now();sum[size_t(i)]+=std::chrono::duration<double,std::milli>(now-last).count();last=now;}
-         void End(){if(!on)return;++frames;const auto now=std::chrono::steady_clock::now();if(now-start<std::chrono::seconds(2))return;static const char* names[10]={"events","script","physics","scene","settings","animation","prepare","record","present","status"};
-          std::cout<<"[frame profile] "<<frames<<" frames:";for(size_t i=0;i<sum.size();++i)std::cout<<' '<<names[i]<<' '<<sum[i]/frames;std::cout<<" ms\n";sum={};frames=0;start=now;}} profile;
+         double gpu=0;std::array<double,12> passes{};unsigned gpuFrames=0;
+         void End(const EngineStatus& s){if(!on)return;++frames;if(s.gpuTimingValid){gpu+=s.gpuMilliseconds;for(size_t i=0;i<passes.size();++i)passes[i]+=s.gpuPassMilliseconds[i];++gpuFrames;}const auto now=std::chrono::steady_clock::now();if(now-start<std::chrono::seconds(2))return;static const char* names[10]={"events","script","physics","scene","settings","animation","prepare","record","present","status"};
+          std::cout<<"[frame profile] "<<frames<<" frames:";for(size_t i=0;i<sum.size();++i)std::cout<<' '<<names[i]<<' '<<sum[i]/frames;std::cout<<" ms";
+          // GPU total and per pass (RT: timestamps between passes) when the renderer measured them.
+          if(gpuFrames){std::cout<<" | gpu "<<gpu/gpuFrames<<" ms, passes";for(double p:passes)std::cout<<' '<<p/gpuFrames;}std::cout<<'\n';sum={};frames=0;gpu=0;passes={};gpuFrames=0;start=now;}} profile;
         while (m_Running)
         {
             Input::BeginFrame();
@@ -706,7 +709,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             if(rtMode)
             {
                 /* Moved nodes, material values and lights are refit/uploaded by Record every frame. A full Prepare waits for the GPU and drops RT history (ReSTIR reuse, accumulation, NRC training), so it runs only for new meshes or textures. */if(rtRenderer->Source()!=&activeScene || authoredRebuilt || rtRenderer->NeedsPrepare(activeScene)) rtRenderer->Prepare(device,commandContext,activeScene);
-                commandContext.RenderRt(display.Source(),*rtRenderer,activeScene,viewProjection,camera.GetPosition(),true,&display,swapChain.GetCurrentBackBuffer());
+                commandContext.RenderRt(display.Source(),*rtRenderer,activeScene,camera.GetViewProjection(float(renderWidth)/float(renderHeight),RT_FAR_PLANE),camera.GetPosition(),true,&display,swapChain.GetCurrentBackBuffer());
             }
             else commandContext.RenderScene(
                 display.Source(),
@@ -722,7 +725,8 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             ++status.frames; status.width=width; status.height=height;
             status.renderWidth=renderWidth; status.renderHeight=renderHeight;
             status.preserveAspect=control.preserveAspect;status.selectedBoundsId=0;status.selectedGizmoAxesValid=false;
-            if(host.authoring&&host.authoring->selected){DirectX::XMFLOAT3 center;float radius;if(authoredBuilder.Bounds(host.authoring->selected,center,radius)){status.selectedBoundsId=host.authoring->selected;status.selectedBoundsRevision=host.authoring->revision;status.selectedBoundsCenter={center.x,center.y,center.z};status.selectedGizmoAxesValid=authoredBuilder.GizmoAxes(host.authoring->selected,status.selectedGizmoAxes);}}
+            // Selection bounds / gizmo axes feed the editor overlay only (frameReady); the standalone game skips them.
+            if(host.frameReady&&host.authoring&&host.authoring->selected){DirectX::XMFLOAT3 center;float radius;if(authoredBuilder.Bounds(host.authoring->selected,center,radius)){status.selectedBoundsId=host.authoring->selected;status.selectedBoundsRevision=host.authoring->revision;status.selectedBoundsCenter={center.x,center.y,center.z};status.selectedGizmoAxesValid=authoredBuilder.GizmoAxes(host.authoring->selected,status.selectedGizmoAxes);}}
             status.cameraPosition={eye.x,eye.y,eye.z};status.cameraForward={facing.x,facing.y,facing.z};auto cameraUp=camera.GetUp();status.cameraUp={cameraUp.x,cameraUp.y,cameraUp.z};status.cameraFov=camera.GetFov();for(int a=0;a<4;++a)for(int b=0;b<4;++b)status.viewProjection[a*4+b]=viewProjection.m[a][b];
             {const auto memory=device.QueryVideoMemory();status.vramUsageMiB=unsigned(memory.usage>>20);status.vramBudgetMiB=unsigned(memory.budget>>20);status.texturesReduced=authoredBuilder.TexturesReduced();}
             status.rasterResourcesCreated=bool(pipeline);status.rasterBloomEnabled=pipeline&&pipeline->IsBloomEnabled();status.rasterBloomStrength=pipeline?pipeline->GetBloomStrength():0;status.rasterAoEnabled=pipeline&&pipeline->IsSsaoEnabled();status.rasterAutoExposure=pipeline&&pipeline->IsAutoExposureEnabled();
@@ -730,12 +734,14 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             if(rtMode){status.gpuPassMilliseconds={};const auto& sections=rtRenderer->GetPassMilliseconds();std::copy(sections.begin(),sections.end(),status.gpuPassMilliseconds.begin());}else status.gpuPassMilliseconds=pipeline->GetGpuTimes();
             status.gpuMilliseconds=rtMode?rtRenderer->GetGpuMilliseconds():std::accumulate(status.gpuPassMilliseconds.begin(),status.gpuPassMilliseconds.end(),0.0);
             status.gpuTimingValid=control.gpuProfiling&&status.gpuMilliseconds>0;
+            {auto& report=control.frameReport;report.cameraPosition=status.cameraPosition;report.cameraForward=status.cameraForward;report.frameMilliseconds=status.frameMilliseconds;report.gpuMilliseconds=status.gpuTimingValid?status.gpuMilliseconds:0;report.gpuPasses=status.gpuTimingValid?status.gpuPassMilliseconds:std::array<double,12>{};
+             unsigned skinned=0,hiddenCount=0;for(const auto& object:activeScene.GetObjects()){skinned+=object.skeleton?1u:0u;hiddenCount+=object.hidden?1u:0u;}report.renderObjects=unsigned(activeScene.GetObjects().size());report.skinnedObjects=skinned;report.hiddenObjects=hiddenCount;}
             static const bool autoLog=[]{wchar_t v[4]{};return GetEnvironmentVariableW(L"E999_AUTO_QUALITY_LOG",v,4)>0&&v[0]!=L'0';}();
             if(autoLog&&autoActive){static unsigned logged=0;if(autoQuality.Evaluations()!=logged){logged=autoQuality.Evaluations();std::cout<<"[auto quality] level "<<autoQuality.Level()<<" gpu "<<autoQuality.LastGpu()<<" ms frame "<<autoQuality.LastFrame()<<" ms render "<<renderWidth<<"x"<<renderHeight<<" dlss "<<control.dlssQuality<<"\n";}}
             if(autoActive&&!control.paused&&autoQuality.Update(Time::DeltaTime(),status.gpuMilliseconds,status.frameMilliseconds,1000.0/std::clamp(double(control.targetFps),20.0,240.0))){
                 autoDirty=true;status.message="Auto quality level "+std::to_string(autoQuality.Level())+" (GPU "+std::to_string(int(status.gpuMilliseconds*10+.5)/10.0).substr(0,5)+" ms, target "+std::to_string(int(control.targetFps))+" fps).";Log::Info(status.message.c_str());}
             if(host.frameReady)host.frameReady(status);
-            profile.Mark(9);profile.End();
+            profile.Mark(9);profile.End(status);
             // Editor preview cap: the preview has no vsync, so uncapped it kept a weak GPU (and laptop fans) at 100%.
             // 120 fps while an Engine999 window is in front, 30 behind other apps; validation runs (E999_BACKGROUND) stay uncapped.
             if(host.previewOnly&&!BackgroundMode()){DWORD owner=0;if(const HWND front=GetForegroundWindow())GetWindowThreadProcessId(front,&owner);

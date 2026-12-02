@@ -29,6 +29,9 @@ struct EngineControls {
  bool rtHdr=false;float rtHdrPaperWhite=200,rtHdrPeak=1000;
  // graphics.rt.look / film / camera / lens / volumetric clouds (Cinema.h).
  RtCinema rtCinema;
+ // Written by the engine every frame for the native game module (read-only there): view camera, frame and GPU times
+ // (RT pass timestamps when graphics.gpu_profiling is on), render objects and their triangles.
+ struct FrameReport{std::array<float,3> cameraPosition{},cameraForward{0,0,1};double frameMilliseconds=0,gpuMilliseconds=0;std::array<double,12> gpuPasses{};unsigned renderObjects=0,skinnedObjects=0,hiddenObjects=0;};FrameReport frameReport;
  float rtMegaGeometryError=1;
  float rtExposure=0;bool rtGi=true,rtDenoise=true,rtRayReconstruction=false,rtNrd=false,rtReGir=false,rtReStirPt=false,rtMegaGeometry=false,rtReStirDi=false,rtReStirGi=false;unsigned rtBounces=3;
  bool vsync=false, bloom=true, ao=false, gtao=true, ssr=false, taa=true;

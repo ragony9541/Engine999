@@ -1,4 +1,5 @@
 #include "D3D12Nrd.h"
+#include "RtSceneLimits.h"
 #include <NRD.h>
 #include <vector>
 #include <unordered_map>
@@ -128,7 +129,7 @@ void D3D12Nrd::Record(ID3D12GraphicsCommandList* list,UINT slot,const std::array
  nrd::CommonSettings settings{};SplitCamera(vp,settings.worldToViewMatrix,settings.viewToClipMatrix);SplitCamera(previousVp,settings.worldToViewMatrixPrev,settings.viewToClipMatrixPrev);
  settings.resourceSize[0]=settings.resourceSizePrev[0]=settings.rectSize[0]=settings.rectSizePrev[0]=uint16_t(m->width);settings.resourceSize[1]=settings.resourceSizePrev[1]=settings.rectSize[1]=settings.rectSizePrev[1]=uint16_t(m->height);
  settings.cameraJitter[0]=jitterX;settings.cameraJitter[1]=jitterY;std::copy(m->previousJitter,m->previousJitter+2,settings.cameraJitterPrev);m->previousJitter[0]=jitterX;m->previousJitter[1]=jitterY;
- settings.frameIndex=frame;settings.denoisingRange=300;settings.accumulationMode=reset?nrd::AccumulationMode::CLEAR_AND_RESTART:nrd::AccumulationMode::CONTINUE;
+ settings.frameIndex=frame;settings.denoisingRange=RT_FAR_PLANE;settings.accumulationMode=reset?nrd::AccumulationMode::CLEAR_AND_RESTART:nrd::AccumulationMode::CONTINUE;
  CheckNrd(nrd::SetCommonSettings(*m->instance,settings),"NRD common settings failed");const nrd::Identifier identifier=1;const nrd::DispatchDesc* dispatches=nullptr;uint32_t count=0;
  CheckNrd(nrd::GetComputeDispatches(*m->instance,&identifier,1,dispatches,count),"NRD dispatch generation failed");if(count>m->maxPasses)throw std::runtime_error("NRD dispatch pool overflow");
  auto resource=[&](const nrd::ResourceDesc& d)->ID3D12Resource*{switch(d.type){

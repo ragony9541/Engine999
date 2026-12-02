@@ -46,6 +46,8 @@ namespace e999
         Material material;
         Transform transform;
         bool castsShadow = true;
+        // Runtime culling (native game module): not drawn, not traced and casts no shadow; game state is untouched.
+        bool hidden = false;
         bool visibleInReflectionProbe = true;
         bool allowSelfReflection = true;
         int reflectionProbe = -1;

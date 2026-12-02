@@ -2,7 +2,7 @@
 struct RAB_RayPayload{RAB_Surface surface;float distance;uint primitive;float2 barycentrics;};
 float RAB_RayPayloadGetCommittedHitT(RAB_RayPayload p){return p.distance;}
 RAB_RayPayload RAB_TraceSurfaceFrame(RayDesc ray,uint mask,bool previous){
- RAB_RayPayload result=(RAB_RayPayload)0;result.distance=300;
+ RAB_RayPayload result=(RAB_RayPayload)0;result.distance=RT_FAR_PLANE;
  RayQuery<RAY_FLAG_NONE> q;if(previous)q.TraceRayInline(previousScene,RAY_FLAG_NONE,mask,ray);else q.TraceRayInline(scene,RAY_FLAG_NONE,mask,ray);while(q.Proceed()){if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE&&AcceptAlpha(q.CandidateInstanceID(),(q.CandidatePrimitiveIndex()+q.CandidateGeometryIndex()),q.CandidateTriangleBarycentrics()))q.CommitNonOpaqueTriangleHit();}
  if(q.CommittedStatus()==COMMITTED_NOTHING)return result;
         uint id=q.CommittedInstanceID(); ObjectData o=objects[id]; uint mesh=(uint)o.uvMesh.z;

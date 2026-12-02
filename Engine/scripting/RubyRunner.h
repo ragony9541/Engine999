@@ -49,8 +49,8 @@ private:
  // Script networking (NET commands); created on first use, closed by Stop().
  std::unique_ptr<GameNetwork> m_Network;std::vector<std::string> m_NetErrors;
  void NetCommand(const std::string& line);void NetTick(std::ostream&);
- // Native game module (NativeModule.h) and its pending messages to Ruby / load log.
- std::unique_ptr<NativeModule> m_Native;std::string m_NativeOut,m_NativeLog;
+ // Native optimisation module (NativeModule.h) and its load / build log for the next tick.
+ std::unique_ptr<NativeModule> m_Native;std::string m_NativeLog;
  bool TickRuby(AuthoringSession&,double dt,std::string& log);
 };
 }

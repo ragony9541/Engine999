@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <d3dcompiler.h>
 #include <algorithm>
+#include <atomic>
 
 namespace e999
 {
@@ -95,7 +96,7 @@ namespace e999
                     instance.Transform[row][column] = value;
                 }
             instance.InstanceID = static_cast<UINT>(i);
-            instance.InstanceMask = object.castsShadow ? 3 : 1;
+            instance.InstanceMask = object.hidden ? 0 : object.castsShadow ? 3 : 1;
             instance.InstanceContributionToHitGroupIndex = 0;
             instance.Flags = InstanceFlags(object.material);
             instance.AccelerationStructure = meshIndex;
@@ -190,7 +191,12 @@ namespace e999
     }
     bool D3D12RaytracingScene::CanUpdate(const Scene& scene,bool includeGlass,bool megaGeometry,bool omm,UINT ommLevel,bool nativeHair)const {
         if(m_NativeHair!=nativeHair||m_Omm!=omm||m_OmmLevel!=ommLevel||(omm&&m_OmmMaterials!=OmmMaterials(scene))||m_MegaGeometry!=megaGeometry||(megaGeometry&&(m_LodError>0)!=(m_LodBuiltError>0))||!m_Top||!m_UpdateScratch||scene.GetObjects().size()!=m_ObjectCount)return false;size_t eligible=0;
-        for(size_t id=0;id<scene.GetObjects().size();++id){const auto& object=scene.GetObjects()[id];if((!includeGlass&&(object.material.glass||object.material.AlphaTested()))||(!includeGlass&&(object.material.windStrength!=0||object.particles)))continue;if(eligible>=m_Instances.size()||m_Instances[eligible].InstanceID!=id||m_InstanceMeshes[eligible]!=object.mesh.get())return false;auto mesh=m_ObjectMeshes[id];if(m_CurveMeshes[mesh]!=(nativeHair&&CurveEligible(object)))return false;if((m_DynamicObjects[mesh]>=0)!=(includeGlass&&(object.skeleton||object.mesh->GetMorphView().StrideInBytes!=0||object.material.windStrength!=0||object.particles||object.cloth)))return false;if(object.cloth&&m_ClothUpload.size()>mesh&&!m_ClothUpload[mesh][0])return false;++eligible;}return eligible==m_Instances.size();
+        const auto same=[&](size_t id,size_t instance){const auto& object=scene.GetObjects()[id];if(instance>=m_Instances.size()||m_Instances[instance].InstanceID!=id||m_InstanceMeshes[instance]!=object.mesh.get())return false;auto mesh=m_ObjectMeshes[id];if(m_CurveMeshes[mesh]!=(nativeHair&&CurveEligible(object)))return false;if((m_DynamicObjects[mesh]>=0)!=(includeGlass&&(object.skeleton||object.mesh->GetMorphView().StrideInBytes!=0||object.material.windStrength!=0||object.particles||object.cloth)))return false;if(object.cloth&&m_ClothUpload.size()>mesh&&!m_ClothUpload[mesh][0])return false;return true;};
+        // With glass every object is an instance (instance == object id): large scenes check 8192-object chunks in
+        // parallel (NeedsPrepare runs this every frame; 65536 objects took 0.56 ms on one thread, 2026-12-02).
+        if(includeGlass){const size_t count=scene.GetObjects().size();if(count!=m_Instances.size())return false;std::atomic<bool> ok{true};
+            ParallelChunks(count,8192,[&](size_t begin,size_t end,size_t){for(size_t id=begin;id<end&&ok.load(std::memory_order_relaxed);++id)if(!same(id,id)){ok=false;return;}});return ok;}
+        for(size_t id=0;id<scene.GetObjects().size();++id){const auto& object=scene.GetObjects()[id];if((object.material.glass||object.material.AlphaTested())||(object.material.windStrength!=0||object.particles))continue;if(!same(id,eligible))return false;++eligible;}return eligible==m_Instances.size();
     }
     bool D3D12RaytracingScene::Update(ID3D12GraphicsCommandList* list,const Scene& scene,UINT slot,float windTime,bool windEnabled){
         if(slot>=m_InstanceUpload.size())throw std::out_of_range("DXR frame slot");CapturePrevious(list,slot);bool changed=Deform(list,scene,slot,windTime,windEnabled);
@@ -204,7 +210,7 @@ namespace e999
         if(m_InstanceDirtyFlag[0].size()!=m_Instances.size())for(UINT s=0;s<2;++s){m_InstanceDirtyFlag[s].assign(m_Instances.size(),0);m_InstanceDirty[s].clear();m_InstanceFull[s]=true;}
         constexpr size_t instanceChunk=4096;std::vector<std::vector<UINT>> changedChunks((m_Instances.size()+instanceChunk-1)/instanceChunk);
         ParallelChunks(m_Instances.size(),instanceChunk,[&](size_t begin,size_t end,size_t chunk){
-        for(UINT index=UINT(begin);index<UINT(end);++index){auto& instance=m_Instances[index];const auto& object=scene.GetObjects().at(instance.InstanceID);auto matrix=object.transform.GetMatrix();bool instanceChanged=false;for(unsigned row=0;row<3;++row)for(unsigned column=0;column<4;++column){float value=matrix.m[column][row];if(!std::isfinite(value))throw std::runtime_error("Non-finite DXR update transform");if(instance.Transform[row][column]!=value){instance.Transform[row][column]=value;instanceChanged=true;}}UINT mask=object.castsShadow?3:1,flags=InstanceFlags(object.material);if(instance.InstanceMask!=mask||instance.Flags!=flags){instance.InstanceMask=mask;instance.Flags=flags;instanceChanged=true;}
+        for(UINT index=UINT(begin);index<UINT(end);++index){auto& instance=m_Instances[index];const auto& object=scene.GetObjects().at(instance.InstanceID);auto matrix=object.transform.GetMatrix();bool instanceChanged=false;for(unsigned row=0;row<3;++row)for(unsigned column=0;column<4;++column){float value=matrix.m[column][row];if(!std::isfinite(value))throw std::runtime_error("Non-finite DXR update transform");if(instance.Transform[row][column]!=value){instance.Transform[row][column]=value;instanceChanged=true;}}UINT mask=object.hidden?0:object.castsShadow?3:1,flags=InstanceFlags(object.material);if(instance.InstanceMask!=mask||instance.Flags!=flags){instance.InstanceMask=mask;instance.Flags=flags;instanceChanged=true;}
             if(instanceChanged)changedChunks[chunk].push_back(index);}});
         changedChunks.push_back(std::move(lodChanged));
         for(auto& chunk:changedChunks)for(UINT index:chunk){changed=true;for(UINT s=0;s<2;++s)if(!m_InstanceDirtyFlag[s][index]){m_InstanceDirtyFlag[s][index]=1;m_InstanceDirty[s].push_back(index);}}
@@ -313,24 +319,56 @@ namespace e999
         list->SetComputeRootSignature(m_SkinRoot.Get());list->SetPipelineState(m_SkinState.Get());list->SetComputeRootShaderResourceView(0,SourceVertexResource(UINT(i))->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(1,m_ClothUpload[i][slot]->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(2,m_BoneUpload[i][slot]->GetGPUVirtualAddress());list->SetComputeRootUnorderedAccessView(3,m_Deformed[i]->GetGPUVirtualAddress());list->SetComputeRoot32BitConstants(4,36,&parameters,0);list->Dispatch((count+63)/64,1,1);
         std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);list->ResourceBarrier(1,&barrier);m_DeformedReadable[i]=true;m_ClothRevision[i]=cloth.revision;m_ParticleStill[i]=!fresh;RefitBottom(list,i);return true;
     }
+    // Skinned / morphed / wind meshes, batched (2026-12-02, huge-map benchmark: 64 walking characters cost ~9 ms GPU and
+    // ~6 ms CPU when every mesh ran skin -> barrier -> BLAS refit -> barrier on its own): all skin dispatches run between
+    // one pair of barrier batches, then every BLAS refit back to back between two global UAV barriers, so the GPU
+    // overlaps them. A mesh whose pose, morphs and wind did not change is skipped, after one extra pass that makes its
+    // previous-frame positions equal to the current ones (motion vectors settle to zero). Only used bones are uploaded.
     bool D3D12RaytracingScene::Deform(ID3D12GraphicsCommandList* list,const Scene& scene,UINT slot,float windTime,bool windEnabled){
         if(!std::isfinite(windTime))throw std::invalid_argument("Non-finite RT wind time");
-        if(!m_SkinState)return false;bool anyChanged=false;list->SetComputeRootSignature(m_SkinRoot.Get());list->SetPipelineState(m_SkinState.Get());
+        if(!m_SkinState)return false;bool anyChanged=false;
+        if(m_DeformSettling.size()!=m_Meshes.size())m_DeformSettling.assign(m_Meshes.size(),0);
+        struct Job{size_t mesh;bool refit;};std::vector<Job> jobs;std::vector<D3D12_RESOURCE_BARRIER> toWrite,toRead;
+        std::array<DirectX::XMFLOAT4X4,256> current,normal;
         for(size_t i=0;i<m_Meshes.size();++i)if(m_DynamicObjects[i]>=0){const auto& object=scene.GetObjects().at(m_DynamicObjects[i]);
-            if(m_ParticleMeshes[i]){if(DeformParticles(list,object,i,slot))anyChanged=true;list->SetComputeRootSignature(m_SkinRoot.Get());list->SetPipelineState(m_SkinState.Get());continue;}
+            if(m_ParticleMeshes[i]){if(DeformParticles(list,object,i,slot))anyChanged=true;continue;}
             if(object.cloth){if(DeformCloth(list,object,i,slot))anyChanged=true;continue;}
-            std::array<DirectX::XMFLOAT4X4,256> current,normal;
-            for(unsigned bone=0;bone<256;++bone){DirectX::XMStoreFloat4x4(&current[bone],DirectX::XMMatrixIdentity());normal[bone]=current[bone];}if(object.skeleton){auto count=object.skeleton->asset->bones.size();if(count>256)throw std::runtime_error("RT bone capacity exceeded");std::copy_n(object.skeleton->matrices.begin(),count,current.begin());std::copy_n(object.skeleton->normalMatrices.begin(),count,normal.begin());}
+            size_t bones=0;
+            if(object.skeleton){bones=object.skeleton->asset->bones.size();if(bones>256)throw std::runtime_error("RT bone capacity exceeded");std::copy_n(object.skeleton->matrices.begin(),bones,current.begin());std::copy_n(object.skeleton->normalMatrices.begin(),bones,normal.begin());}
             auto weights=object.morphDefaults;if(object.skeleton){auto animated=object.skeleton->animatedMorphs.find(object.morphNode);if(animated!=object.skeleton->animatedMorphs.end())weights=animated->second;for(unsigned m=0;m<12;++m){auto value=object.skeleton->morphs.find(object.morphNames[m]);if(value!=object.skeleton->morphs.end())weights[m]=value->second;}}
             if(!std::isfinite(object.material.windStrength)||!std::isfinite(object.material.windPhase))throw std::invalid_argument("Non-finite RT wind material");
             DirectX::XMFLOAT4 wind{windTime,m_DeformedReadable[i]?m_LastWind[i].x:windTime,windEnabled?std::clamp(object.material.windStrength,0.f,.5f):0.f,object.material.windPhase};
-            bool changed=(wind.z>0&&wind.x!=wind.y)||wind.z!=m_LastWind[i].z||wind.w!=m_LastWind[i].w||!m_DeformedReadable[i]||std::memcmp(current.data(),m_LastBones[i].data(),sizeof(current))||std::memcmp(normal.data(),m_LastNormals[i].data(),sizeof(normal))||std::memcmp(weights.data(),m_LastMorphs[i].data(),sizeof(weights));anyChanged|=changed;
-            auto previous=m_DeformedReadable[i]?m_LastBones[i]:current;auto previousWeights=m_DeformedReadable[i]?m_LastMorphs[i]:weights;auto previousNormals=m_DeformedReadable[i]?m_LastNormals[i]:normal;std::array<DirectX::XMFLOAT4X4,1024> pose;std::copy(current.begin(),current.end(),pose.begin());std::copy(previous.begin(),previous.end(),pose.begin()+256);std::copy(normal.begin(),normal.end(),pose.begin()+512);std::copy(previousNormals.begin(),previousNormals.end(),pose.begin()+768);void* data=nullptr;D3D12_RANGE read{0,0};if(FAILED(m_BoneUpload[i][slot]->Map(0,&read,&data)))throw std::runtime_error("RT bone upload map failed");std::memcpy(data,pose.data(),sizeof(pose));m_BoneUpload[i][slot]->Unmap(0,nullptr);
-            D3D12_RESOURCE_BARRIER barrier{};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;barrier.Transition={m_Deformed[i].Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS};if(m_DeformedReadable[i])list->ResourceBarrier(1,&barrier);
-            auto vertices=SourceVertexView(UINT(i));struct Parameters{UINT count,morph,skin,padding;std::array<float,12> weights,previous;DirectX::XMFLOAT4 wind,oldWind;} parameters{vertices.SizeInBytes/vertices.StrideInBytes,m_Meshes[i]->GetMorphView().StrideInBytes?1u:0u,object.skeleton?1u:0u,0,weights,previousWeights,wind,m_DeformedReadable[i]?DirectX::XMFLOAT4{m_LastWind[i].x,m_LastWind[i].z,m_LastWind[i].w,0}:DirectX::XMFLOAT4{wind.x,wind.z,wind.w,0}};static_assert(sizeof(parameters)==144);list->SetComputeRootShaderResourceView(0,SourceVertexResource(UINT(i))->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(1,m_Meshes[i]->GetMorphResource()->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(2,m_BoneUpload[i][slot]->GetGPUVirtualAddress());list->SetComputeRootUnorderedAccessView(3,m_Deformed[i]->GetGPUVirtualAddress());list->SetComputeRoot32BitConstants(4,36,&parameters,0);list->Dispatch((parameters.count+63)/64,1,1);
-            std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);list->ResourceBarrier(1,&barrier);m_DeformedReadable[i]=true;m_LastBones[i]=current;m_LastNormals[i]=normal;m_LastMorphs[i]=weights;m_LastWind[i]=wind;
-            if(changed&&i<m_Bottom.size()){Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> commands;if(FAILED(list->QueryInterface(IID_PPV_ARGS(&commands))))throw std::runtime_error("RT deform DXR commands unavailable");D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};build.Inputs.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;build.Inputs.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;build.Inputs.NumDescs=1;build.Inputs.pGeometryDescs=&m_Geometry[i];build.Inputs.Flags=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE|D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE|D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;build.SourceAccelerationStructureData=build.DestAccelerationStructureData=m_Bottom[i]->GetGPUVirtualAddress();build.ScratchAccelerationStructureData=m_BlasScratch[i]->GetGPUVirtualAddress();D3D12_RESOURCE_BARRIER uav{};uav.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;commands->ResourceBarrier(1,&uav);if(m_CurveMeshes[i])D3D12Lss::RecordBlas(commands.Get(),VertexView(UINT(i)),build.DestAccelerationStructureData,build.ScratchAccelerationStructureData,true,true);else if(m_OmmBackends[i])m_OmmBackends[i]->RecordBlas(commands.Get(),m_Geometry[i].Triangles,build.DestAccelerationStructureData,build.ScratchAccelerationStructureData,true,true);else commands->BuildRaytracingAccelerationStructure(&build,0,nullptr);commands->ResourceBarrier(1,&uav);}
+            // Bones past the skeleton stay identity (the shader indexes only used bones; the stored copies are compared).
+            const size_t used=object.skeleton?bones:0;auto& lastBones=m_LastBones[i];auto& lastNormals=m_LastNormals[i];
+            const bool posed=!m_DeformedReadable[i]||std::memcmp(current.data(),lastBones.data(),sizeof(DirectX::XMFLOAT4X4)*used)!=0||std::memcmp(normal.data(),lastNormals.data(),sizeof(DirectX::XMFLOAT4X4)*used)!=0;
+            const bool changed=(wind.z>0&&wind.x!=wind.y)||wind.z!=m_LastWind[i].z||wind.w!=m_LastWind[i].w||posed||std::memcmp(weights.data(),m_LastMorphs[i].data(),sizeof(weights));anyChanged|=changed;
+            // Unchanged now and settled last frame: the deformed buffer already holds current = previous.
+            if(!changed&&!m_DeformSettling[i])continue;m_DeformSettling[i]=changed?1:0;
+            const bool readable=m_DeformedReadable[i];auto previousWeights=readable?m_LastMorphs[i]:weights;
+            void* data=nullptr;D3D12_RANGE read{0,0};if(FAILED(m_BoneUpload[i][slot]->Map(0,&read,&data)))throw std::runtime_error("RT bone upload map failed");
+            auto* pose=static_cast<DirectX::XMFLOAT4X4*>(data);const size_t upload=std::max<size_t>(used,1);
+            if(!object.skeleton){const auto identity=[]{DirectX::XMFLOAT4X4 m;DirectX::XMStoreFloat4x4(&m,DirectX::XMMatrixIdentity());return m;}();for(size_t block=0;block<4;++block)pose[block*256]=identity;}
+            else{std::memcpy(pose,current.data(),sizeof(DirectX::XMFLOAT4X4)*upload);std::memcpy(pose+256,(readable?lastBones:current).data(),sizeof(DirectX::XMFLOAT4X4)*upload);std::memcpy(pose+512,normal.data(),sizeof(DirectX::XMFLOAT4X4)*upload);std::memcpy(pose+768,(readable?lastNormals:normal).data(),sizeof(DirectX::XMFLOAT4X4)*upload);}
+            m_BoneUpload[i][slot]->Unmap(0,nullptr);
+            auto vertices=SourceVertexView(UINT(i));struct Parameters{UINT count,morph,skin,padding;std::array<float,12> weights,previous;DirectX::XMFLOAT4 wind,oldWind;} parameters{vertices.SizeInBytes/vertices.StrideInBytes,m_Meshes[i]->GetMorphView().StrideInBytes?1u:0u,object.skeleton?1u:0u,0,weights,previousWeights,wind,readable?DirectX::XMFLOAT4{m_LastWind[i].x,m_LastWind[i].z,m_LastWind[i].w,0}:DirectX::XMFLOAT4{wind.x,wind.z,wind.w,0}};static_assert(sizeof(parameters)==144);
+            m_SkinParameters.resize(std::max(m_SkinParameters.size(),jobs.size()+1));std::memcpy(&m_SkinParameters[jobs.size()],&parameters,sizeof(parameters));
+            D3D12_RESOURCE_BARRIER barrier{};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;barrier.Transition={m_Deformed[i].Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS};if(readable)toWrite.push_back(barrier);
+            std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);toRead.push_back(barrier);
+            m_DeformedReadable[i]=true;std::copy_n(current.begin(),used,lastBones.begin());std::copy_n(normal.begin(),used,lastNormals.begin());m_LastMorphs[i]=weights;m_LastWind[i]=wind;
+            jobs.push_back({i,changed&&i<m_Bottom.size()});
         }
+        if(jobs.empty())return anyChanged;
+        if(!toWrite.empty())list->ResourceBarrier(UINT(toWrite.size()),toWrite.data());
+        list->SetComputeRootSignature(m_SkinRoot.Get());list->SetPipelineState(m_SkinState.Get());
+        for(size_t j=0;j<jobs.size();++j){const size_t i=jobs[j].mesh;const UINT count=SourceVertexView(UINT(i)).SizeInBytes/SourceVertexView(UINT(i)).StrideInBytes;
+            list->SetComputeRootShaderResourceView(0,SourceVertexResource(UINT(i))->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(1,m_Meshes[i]->GetMorphResource()->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(2,m_BoneUpload[i][slot]->GetGPUVirtualAddress());list->SetComputeRootUnorderedAccessView(3,m_Deformed[i]->GetGPUVirtualAddress());list->SetComputeRoot32BitConstants(4,36,&m_SkinParameters[j],0);list->Dispatch((count+63)/64,1,1);}
+        list->ResourceBarrier(UINT(toRead.size()),toRead.data());
+        bool refits=false;for(auto& job:jobs)refits|=job.refit;if(!refits)return anyChanged;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> commands;if(FAILED(list->QueryInterface(IID_PPV_ARGS(&commands))))throw std::runtime_error("RT deform DXR commands unavailable");
+        D3D12_RESOURCE_BARRIER uav{};uav.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;commands->ResourceBarrier(1,&uav);
+        for(auto& job:jobs)if(job.refit){const size_t i=job.mesh;D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};build.Inputs.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;build.Inputs.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;build.Inputs.NumDescs=1;build.Inputs.pGeometryDescs=&m_Geometry[i];build.Inputs.Flags=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE|D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE|D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;build.SourceAccelerationStructureData=build.DestAccelerationStructureData=m_Bottom[i]->GetGPUVirtualAddress();build.ScratchAccelerationStructureData=m_BlasScratch[i]->GetGPUVirtualAddress();
+            if(m_CurveMeshes[i])D3D12Lss::RecordBlas(commands.Get(),VertexView(UINT(i)),build.DestAccelerationStructureData,build.ScratchAccelerationStructureData,true,true);else if(m_OmmBackends[i])m_OmmBackends[i]->RecordBlas(commands.Get(),m_Geometry[i].Triangles,build.DestAccelerationStructureData,build.ScratchAccelerationStructureData,true,true);else commands->BuildRaytracingAccelerationStructure(&build,0,nullptr);}
+        commands->ResourceBarrier(1,&uav);
         return anyChanged;
     }
 

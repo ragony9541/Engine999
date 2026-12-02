@@ -769,17 +769,6 @@ module StudioScriptHelpers
   def find_all(name);physics.entities.values.select { |e| e.name==name };end
   def entity_by_id(id);physics.entities[id];end
 end
-# Native game module (project Native/*.cpp, Sdk/include/Engine999/Game.h): native.message(event, payload) reaches the
-# module's message(); the module's api->send(event, payload) arrives as on_native(event, payload) in Engine.rb and object scripts.
-class StudioNative
-  attr_reader :commands
-  def initialize; @commands=[]; end
-  def message(event,payload='')
-    raise 'native.message needs an event name' if event.to_s.empty?
-    @commands << ['NATIVE',event.to_s.unpack1('H*'),payload.to_s.unpack1('H*')]; nil
-  end
-end
-$studio_native=StudioNative.new
 class StudioBehaviour
   include StudioScriptHelpers
   attr_reader :entity, :graphics, :physics, :input, :camera, :scene, :debug, :state, :audio, :ui, :animation, :skeletal, :gameplay, :net, :sequencer
@@ -797,8 +786,6 @@ class StudioBehaviour
   def on_trigger_exit(*ids); end
   def on_joint_break(*handles); end
   def on_break(*args); end
-  def on_native(*args); end
-  def native; $studio_native; end
 end
 # on_collision(other) or on_collision(other, contact): the contact details go only to scripts that take them.
 # Project scripts are evaluated here, not in the worker loop: a string instance_eval sees the caller's local variables,
@@ -839,7 +826,7 @@ while (line=STDIN.gets)
   begin
     case command
     when 'RESET'
-      debug_step=nil;$studio_native=StudioNative.new
+      debug_step=nil
       entities={};behaviours={};script_paths={};config_path=nil;logs.clear;graphics=StudioGraphics.new;config=nil;physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input)
     when 'SERVICES'
       state=StudioState.new(fields[0],fields[1]);state.load;gameplay=StudioGameplay.new(entities,physics,input,scene,state,ui,skeletal)
@@ -927,9 +914,6 @@ while (line=STDIN.gets)
           if rule[:pieces];pieces=scene.fracture(id,rule[:pieces],seed:rule[:seed]);else;pieces=scene.spawn(rule[:prefab],position:where,from:id);end;behaviours[id]&.on_break(pieces);config&.on_break(id,pieces);scene.destroy(id) unless rule[:pieces]
         end
       end
-    when 'NATIVE'
-      event=[fields[0]||''].pack('H*').force_encoding('UTF-8').scrub('');payload=[fields[1]||''].pack('H*').force_encoding('UTF-8').scrub('')
-      config&.on_native(event,payload); behaviours.each_value { |b| b.on_native(event,payload) }
     when 'CONTACT_END'
       a=Integer(fields[0]); b=Integer(fields[1]); config&.on_collision_end(a,b); behaviours[a]&.on_collision_end(b); behaviours[b]&.on_collision_end(a)
     when 'TRIGGER_ENTER','TRIGGER_EXIT'
@@ -952,7 +936,6 @@ while (line=STDIN.gets)
       physics.commands.each { |command| protocol.puts(command.join("\t")) }; physics.commands.clear
       input.commands.each { |command| protocol.puts(command.join("\t")) }; input.commands.clear
       net.commands.each { |command| protocol.puts(command.join("\t")) }; net.commands.clear
-      $studio_native.commands.each { |command| protocol.puts(command.join("\t")) }; $studio_native.commands.clear
       scene.commands.each { |command| protocol.puts(command.join("\t")) };scene.commands.clear
       debug.values.each { |name,value| protocol.puts("WATCH\t#{escape.call(name)}\t#{escape.call(value)}") }
       skeletal.commands.each { |command| protocol.puts(command.join("\t")) };skeletal.commands.clear

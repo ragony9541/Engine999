@@ -8,7 +8,7 @@ namespace e999
     {
     public:
         static constexpr float NearPlane = 0.1f;
-        static constexpr float FarPlane = 300.0f;
+        static constexpr float FarPlane = 300.0f; // raster (parked); RT uses RT_FAR_PLANE through GetViewProjection(aspect, far)
         Camera();
         void SetFov(float degrees);float GetFov()const{return m_Fov;}
         void LookDirection(const DirectX::XMFLOAT3&,const DirectX::XMFLOAT3&,const DirectX::XMFLOAT3&);DirectX::XMFLOAT3 GetUp()const;
@@ -18,6 +18,7 @@ namespace e999
         void Move(float forward, float right, float up, float distance);
         void Rotate(float deltaX, float deltaY);
         DirectX::XMFLOAT4X4 GetViewProjection(float aspectRatio) const;
+        DirectX::XMFLOAT4X4 GetViewProjection(float aspectRatio, float farPlane) const;
         // Factors of GetViewProjection (row vectors, left-handed, depth 0 near .. 1 far).
         DirectX::XMFLOAT4X4 GetView() const;
         DirectX::XMFLOAT4X4 GetProjection(float aspectRatio) const;
