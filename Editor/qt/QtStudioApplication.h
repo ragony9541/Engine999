@@ -3,7 +3,6 @@
 #include "Engine/authoring/ProjectDocument.h"
 #include "Engine/scripting/RubyRunner.h"
 #include <QMainWindow>
-#include <QPlainTextEdit>
 #include <QDockWidget>
 #include <QTabWidget>
 #include <QStringList>
@@ -17,7 +16,7 @@ class QDropEvent;
 namespace Ui { class StudioWindow; }
 namespace e999 {
 class SaveService;
-class ViewportDropTarget;class SceneTools;class ViewportGizmo;class PerformanceDock;class DiscordPresence;
+class ViewportDropTarget;class SceneTools;class ViewportGizmo;class PerformanceDock;class DiscordPresence;class DapServer;
 class QtStudioApplication : public QMainWindow {
 public:
  QtStudioApplication(bool test,const std::filesystem::path& project={});
@@ -28,10 +27,9 @@ protected:
  bool eventFilter(QObject*,QEvent*) override;
  void dragEnterEvent(QDragEnterEvent*) override;void dropEvent(QDropEvent*) override;
 private:
- struct Document {std::filesystem::path path;QPlainTextEdit* editor;QByteArray disk;};
- void PersistProject();void SaveFileAs(const QString& target={});bool SaveProjectAs(const QString& target={});void ReloadFile();void RestoreBackup();void Snapshot();void RecoverFiles(bool startup=false);void Indicators();void RecentProjects();void RememberProject();
+ void PersistProject();bool SaveProjectAs(const QString& target={});void Snapshot();void RecoverFiles(bool startup=false);void Indicators();void RecentProjects();void RememberProject();
  void ShareProject();void OpenSharedProject();void SyncProject();
- void LoadProject(const std::filesystem::path&);void ExportGame();void ExportEditor();void Export(bool editor);void RestoreTabs();void RememberTabs();
+ void LoadProject(const std::filesystem::path&);void ExportGame();void ExportEditor();void Export(bool editor);
  void PreviewAsset(const std::string&);void ReturnScene();void PreviewAnimation(const std::filesystem::path&,const SkeletalRequest&);PerformanceDock* m_Performance=nullptr;
  void NewFromTemplate(const QString& templateId,const QString& title,const QString& defaultName,const QString& message);void NewRtDlssProject();void NewGameplayProject();void NewGameSystemsProject();void NewSkeletalProject();void NewAdvancedGameplayProject();void NewScene();void RefreshScenes();void UpdateDebug();
  QComboBox* m_Scenes=nullptr;QTreeWidget* m_DebugTree=nullptr;std::filesystem::path m_RuntimeScene;ULONGLONG m_DebugPoll=0,m_SceneSwitchTime=0;unsigned m_SceneSwitches=0;
@@ -41,9 +39,13 @@ private:
  void LightingSmoke(const EngineStatus&);bool m_LightingTest=false;
  void GizmoSmoke(const EngineStatus&);bool m_GizmoTest=false;
  void SceneSmoke(const EngineStatus&);
- void Log(const QString&);QTabWidget* Tabs(QWidget* editor)const;void ShowEditor(QWidget* editor);void CloseEditor(QPlainTextEdit* editor);void CloseCurrentFile();void SetCodeBeside(bool on);QTabWidget* m_CodeTabs=nullptr;QDockWidget* m_CodeDock=nullptr;bool m_CodeBeside=true;void SyncBreakpoints();void ShowScriptBreak();void Debugger(const std::string& command);QStringList m_LastBreak;QString m_LastBreakWhere;void Refresh();void OpenFile(const std::filesystem::path&);void SaveFile(Document&);void SaveFiles();bool ConfirmFiles(bool leavingProject=true);void CloseFile(int);void ClearFiles();void NewScript();void SaveProject();void OpenProject();void NewProject();void BeginPlay();void EndPlay();void Tick(const EngineStatus&);void UpdatePreviewGraphics();void UpdateActions();void ResizeViewport();void DetachViewport();void Theme();void Smoke(const EngineStatus&);Document* CurrentDocument();void Guard(const std::function<void()>&);
+ void Log(const QString&);void ShowScriptBreak();void Debugger(const std::string& command);QStringList m_LastBreak;QString m_LastBreakWhere;void Refresh();void SaveFiles();bool ConfirmFiles(bool leavingProject=true);void ClearFiles();void NewScript();
+ /* Scripts are edited in VS Code (1.3): OpenFile opens file:line there (tests only record it); the DAP server lets the
+    Engine999 VS Code extension set breakpoints and step; WriteScript is the tests' stand-in for a VS Code save. */
+ void OpenFile(const std::filesystem::path&,int line=0);void OpenVsCode();void InstallVsCodeExtension(bool quiet);void SetupVsCode();void WriteScript(const std::filesystem::path&,const QByteArray&);
+ std::unique_ptr<DapServer> m_Dap;std::filesystem::path m_LastOpened;int m_LastOpenedLine=0;unsigned m_ExternalReloads=0;void SaveProject();void OpenProject();void NewProject();void BeginPlay();void EndPlay();void Tick(const EngineStatus&);void UpdatePreviewGraphics();void UpdateActions();void ResizeViewport();void DetachViewport();void Theme();void Smoke(const EngineStatus&);void Guard(const std::function<void()>&);
  std::unique_ptr<SaveService> m_SaveService;QMenu* m_RecentMenu=nullptr;bool m_TemporaryProject=false,m_TemporaryEdited=false;
- std::unique_ptr<Ui::StudioWindow> m_Ui;std::vector<Document> m_Documents;
+ std::unique_ptr<Ui::StudioWindow> m_Ui;
  EngineControls m_Control,m_PreviewCandidate;ProjectDocument m_Project,m_RuntimeProject;AuthoringSession m_Empty;
  RubyRunner m_Ruby,m_PreviewRuby;HWND m_Engine=nullptr;QWidget* m_Container=nullptr;
  bool m_Test=false,m_Error=false,m_Closing=false,m_Reload=false,m_Playing=false,m_PreviewKnown=false;
@@ -59,7 +61,7 @@ private:
  EngineStatus m_LastStatus;std::uint64_t m_ViewedCamera=0;
  bool m_SceneTest=false;
  QByteArray m_PreviewSource,m_DefaultLayout;std::array<float,3> m_TestCamera{};
- // Scripts saved outside the editor (VS Code): reload unmodified tabs, hot reload into Run, re-read Engine.rb graphics.
+ // Scripts saved in VS Code: hot reload into Run, re-read Engine.rb graphics for the preview.
  QFileSystemWatcher* m_Watcher=nullptr;QTimer* m_WatchTimer=nullptr;std::map<std::filesystem::path,std::filesystem::file_time_type> m_WatchTimes;
  void WatchScripts();void ExternalChanges();
 };

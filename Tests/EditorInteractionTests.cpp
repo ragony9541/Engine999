@@ -4,7 +4,6 @@
 #include <Windows.h>
 #include "Engine/core/BackgroundMode.h"
 #include "Editor/qt/scene/SceneTools.h"
-#include "Editor/qt/code/RubyCompletion.h"
 #include "Editor/qt/tools/GraphicsDock.h"
 #include "Editor/qt/scene/ViewportGizmo.h"
 #include "Editor/qt/scene/ViewportDropTarget.h"
@@ -132,8 +131,5 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
    exposureBox->setValue(1.5);Require(dockControls.rtExposure==1.5f,"Spin box did not apply live");emit exposureBox->editingFinished();Require(readScript().find("graphics.rt.exposure = 1.5 # ev")!=std::string::npos&&writes==2,"Enter did not save the number");
    std::filesystem::remove_all(dockRoot);}
   Require(lines.contains("  graphics.use_rt = false # renderer\n")&&lines.contains("  graphics.raster.ssr = false # reflections\n")&&lines.contains("  graphics.rt.bounces = 1 # depth\n")&&lines.contains("  graphics.rt.dlss_quality = :performance\n")&&lines.contains("  # graphics.preset = :ultra # note\n")&&lines.count("graphics.preset")==1&&lines.endsWith("end\n"),"Per-line preset values not written");}
- {const auto studio=std::filesystem::path(__FILE__).parent_path().parent_path()/"Assets"/"Studio";const auto words=e999::RubyCompletionWords("@enemy_count=0\nui.te",studio);
-  for(const char* word:{"graphics","text_input","scroll_list","hdri_map","time_of_day","neural_shading","emitter","enemy_count"})Require(words.contains(word),(std::string("Completion lacks ")+word).c_str());
-  Require(!words.contains("initialize")&&!words.contains("input_tick"),"Completion offers internal methods");Require(e999::RubyCompletionPrefix("  ui.text_in",12)=="text_in"&&e999::RubyCompletionPrefix("x = 12",6).isEmpty()&&e999::RubyCompletionPrefix("typing?",7)=="typing?","Completion prefix wrong");}
  std::cout<<"Audio source node + format 11 / Multi-selection edit / Asset icons / Material extras inspector + format 10 / Material graph editor / inspector graph / Immediate inspector / grouped undo redo / real plane asset / native URL drag / positioned placement / OLE target / point spot camera shapes / deselected helper visibility / ground ray passed\n";return 0;
  }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

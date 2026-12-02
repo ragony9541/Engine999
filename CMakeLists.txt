@@ -262,12 +262,12 @@ if(E999_EDITOR_QT)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/Qt/6.8.3/msvc2022_64/lib/cmake/Qt6/Qt6Config.cmake")
         list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/Qt/6.8.3/msvc2022_64")
     endif()
-    find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
-    add_executable(Editor Editor/qt/project/ProjectShare.cpp Editor/qt/project/ProjectShare.h Editor/qt/project/ProjectCreation.cpp Editor/qt/project/ProjectCreation.h Editor/qt/storage/StudioLog.cpp Editor/qt/storage/StudioLog.h Editor/qt/code/RubyCompletion.cpp Editor/qt/code/RubyCompletion.h Editor/qt/tools/GraphicsDock.cpp Editor/qt/tools/GraphicsDock.h Editor/qt/tools/DlssDock.cpp Editor/qt/tools/DlssDock.h Editor/qt/tools/ProductionTools.cpp Editor/qt/tools/ProductionTools.h Editor/qt/tools/AnimationDocument.h Editor/qt/QtMain.cpp Editor/qt/QtStudioApplication.cpp Editor/qt/QtStudioApplication.h Editor/qt/storage/SaveService.cpp Editor/qt/storage/SaveService.h Editor/qt/export/ExportService.cpp Editor/qt/scene/SceneTools.cpp Editor/qt/material/MaterialGraphEditor.cpp Editor/qt/character/CharacterCreator.cpp Editor/qt/scene/SceneTools.h Editor/qt/assets/AssetService.cpp Editor/qt/assets/AssetService.h Tools/packaging/GamePackage.cpp Editor/qt/StudioWindow.ui)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets Network)
+    add_executable(Editor Editor/qt/project/ProjectShare.cpp Editor/qt/project/ProjectShare.h Editor/qt/project/ProjectCreation.cpp Editor/qt/project/ProjectCreation.h Editor/qt/storage/StudioLog.cpp Editor/qt/storage/StudioLog.h Editor/qt/code/VsCode.cpp Editor/qt/code/VsCode.h Editor/qt/code/DapServer.cpp Editor/qt/code/DapServer.h Editor/qt/tools/GraphicsDock.cpp Editor/qt/tools/GraphicsDock.h Editor/qt/tools/DlssDock.cpp Editor/qt/tools/DlssDock.h Editor/qt/tools/ProductionTools.cpp Editor/qt/tools/ProductionTools.h Editor/qt/tools/AnimationDocument.h Editor/qt/QtMain.cpp Editor/qt/QtStudioApplication.cpp Editor/qt/QtStudioApplication.h Editor/qt/storage/SaveService.cpp Editor/qt/storage/SaveService.h Editor/qt/export/ExportService.cpp Editor/qt/scene/SceneTools.cpp Editor/qt/material/MaterialGraphEditor.cpp Editor/qt/character/CharacterCreator.cpp Editor/qt/scene/SceneTools.h Editor/qt/assets/AssetService.cpp Editor/qt/assets/AssetService.h Tools/packaging/GamePackage.cpp Editor/qt/StudioWindow.ui)
     set_target_properties(Editor PROPERTIES AUTOMOC ON AUTOUIC ON WIN32_EXECUTABLE ON)
  # GUI program (no console window); main() stays the entry. Output goes to the session log (StudioLog).
  target_link_options(Editor PRIVATE /ENTRY:mainCRTStartup)
-    target_link_libraries(Editor PRIVATE EngineRuntime E999Conversion Qt6::Widgets shell32 bcrypt cabinet)
+    target_link_libraries(Editor PRIVATE EngineRuntime E999Conversion Qt6::Widgets Qt6::Network shell32 bcrypt cabinet)
     target_compile_definitions(Editor PRIVATE QT_NO_KEYWORDS)
     get_target_property(qt_qmake Qt6::qmake IMPORTED_LOCATION)
     get_filename_component(qt_bin "${qt_qmake}" DIRECTORY)
@@ -275,6 +275,21 @@ if(E999_EDITOR_QT)
     add_custom_command(TARGET Editor POST_BUILD
         COMMAND "${E999_WINDEPLOYQT}" "$<IF:$<CONFIG:Debug>,--debug,--release>" --no-translations --no-compiler-runtime --no-opengl-sw "$<TARGET_FILE:Editor>"
         VERBATIM)
+    # Scripts are edited in VS Code (1.3): Tools/vscode/engine999 (plain JS, no npm) is zipped into
+    # bin/Tools/vscode/engine999.vsix, which the editor installs with `code --install-extension`.
+    set(e999_vsix_stage "${CMAKE_BINARY_DIR}/vscode-vsix")
+    set(e999_vsix "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Tools/vscode/engine999.vsix")
+    file(GLOB e999_vsix_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Tools/vscode/engine999/*" "${CMAKE_CURRENT_SOURCE_DIR}/Tools/vscode/package/*")
+    add_custom_command(OUTPUT "${e999_vsix}"
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${e999_vsix_stage}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${e999_vsix_stage}/extension" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Tools/vscode"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Tools/vscode/engine999" "${e999_vsix_stage}/extension"
+        COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/Tools/vscode/package/extension.vsixmanifest" "${CMAKE_CURRENT_SOURCE_DIR}/Tools/vscode/package/[Content_Types].xml" "${e999_vsix_stage}"
+        COMMAND ${CMAKE_COMMAND} -E chdir "${e999_vsix_stage}" ${CMAKE_COMMAND} -E tar cf "${e999_vsix}" --format=zip extension.vsixmanifest "[Content_Types].xml" extension
+        DEPENDS ${e999_vsix_sources}
+        VERBATIM)
+    add_custom_target(Engine999VsCode DEPENDS "${e999_vsix}")
+    add_dependencies(Editor Engine999VsCode)
     if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
         set_property(SOURCE Editor/qt/QtMain.cpp Editor/qt/QtStudioApplication.cpp Editor/qt/scene/SceneTools.cpp Editor/qt/assets/AssetService.cpp APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Editor/qt/QtStudioApplication.h;${CMAKE_CURRENT_SOURCE_DIR}/Editor/qt/StudioWindow.ui;${CMAKE_CURRENT_SOURCE_DIR}/Editor/qt/storage/SaveService.h;${CMAKE_CURRENT_SOURCE_DIR}/Editor/qt/scene/SceneTools.h;${CMAKE_CURRENT_SOURCE_DIR}/Editor/qt/assets/AssetService.h")
     endif()
@@ -846,7 +861,7 @@ add_dependencies(Editor PhysicsShowcase)
 if(BUILD_TESTING AND E999_EDITOR_QT)
  add_executable(ProductionToolsTests Tests/ProductionToolsTests.cpp Editor/qt/tools/ProductionTools.cpp Editor/qt/assets/AssetService.cpp)
  add_executable(ViewportMoveTests Tests/ViewportMoveTests.cpp Editor/qt/scene/ViewportGizmo.cpp)
- add_executable(EditorInteractionTests Tests/EditorInteractionTests.cpp Editor/qt/code/RubyCompletion.cpp Editor/qt/tools/GraphicsDock.cpp Editor/qt/scene/ViewportGizmo.cpp Editor/qt/scene/ViewportDropTarget.cpp Editor/qt/scene/SceneTools.cpp Editor/qt/material/MaterialGraphEditor.cpp Editor/qt/character/CharacterCreator.cpp Editor/qt/assets/AssetService.cpp)
+ add_executable(EditorInteractionTests Tests/EditorInteractionTests.cpp Editor/qt/tools/GraphicsDock.cpp Editor/qt/scene/ViewportGizmo.cpp Editor/qt/scene/ViewportDropTarget.cpp Editor/qt/scene/SceneTools.cpp Editor/qt/material/MaterialGraphEditor.cpp Editor/qt/character/CharacterCreator.cpp Editor/qt/assets/AssetService.cpp)
  target_link_libraries(EditorInteractionTests PRIVATE EngineRuntime E999Conversion Qt6::Widgets ole32 shell32)
  set_property(SOURCE Tests/EditorInteractionTests.cpp APPEND PROPERTY OBJECT_DEPENDS "${engine_headers};${CMAKE_CURRENT_SOURCE_DIR}/Editor/qt/scene/SceneTools.h;${CMAKE_CURRENT_SOURCE_DIR}/Editor/qt/scene/ViewportGizmo.h;${CMAKE_CURRENT_SOURCE_DIR}/Editor/qt/scene/ViewportDropTarget.h")
  add_dependencies(EditorInteractionTests Editor)
@@ -864,6 +879,15 @@ if(BUILD_TESTING AND E999_EDITOR_QT)
  set_tests_properties(StudioProductionToolsSmoke PROPERTIES TIMEOUT 200 RUN_SERIAL TRUE LABELS "gpu;editor")
  add_test(NAME ProductionToolsTests COMMAND ProductionToolsTests -platform offscreen)
  set_tests_properties(ProductionToolsTests PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE ENVIRONMENT "QT_QPA_PLATFORM_PLUGIN_PATH=${CMAKE_CURRENT_SOURCE_DIR}/out/deps/Qt/6.8.3/msvc2022_64/plugins/platforms")
+ # VS Code debugger bridge (DAP over 127.0.0.1) and the VS Code command line.
+ add_executable(DapServerTests Tests/DapServerTests.cpp Editor/qt/code/DapServer.cpp Editor/qt/code/VsCode.cpp)
+ target_include_directories(DapServerTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+ target_compile_features(DapServerTests PRIVATE cxx_std_17)
+ target_compile_options(DapServerTests PRIVATE /utf-8)
+ target_link_libraries(DapServerTests PRIVATE Qt6::Core Qt6::Network)
+ add_dependencies(DapServerTests Editor)
+ add_test(NAME DapServerTests COMMAND DapServerTests)
+ set_tests_properties(DapServerTests PROPERTIES TIMEOUT 60)
  add_executable(EditorSaveTests Tests/EditorSaveTests.cpp Editor/qt/storage/SaveService.cpp)
  target_include_directories(EditorSaveTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
  target_compile_features(EditorSaveTests PRIVATE cxx_std_17)

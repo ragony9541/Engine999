@@ -1,0 +1,43 @@
+{
+  "Engine999 start": {
+    "prefix": "start",
+    "body": ["def start", "  $0", "end"],
+    "description": "Runs once when the scene starts (Engine.rb or an object script)."
+  },
+  "Engine999 update": {
+    "prefix": "update",
+    "body": ["def update(dt)", "  $0", "end"],
+    "description": "Runs every frame; dt is the frame time in seconds."
+  },
+  "Engine999 on_collision": {
+    "prefix": "on_collision",
+    "body": ["def on_collision(other)", "  $0", "end"],
+    "description": "Called when this object's body touches another (other is an object id)."
+  },
+  "Engine999 on_trigger_enter": {
+    "prefix": "on_trigger_enter",
+    "body": ["def on_trigger_enter(other)", "  $0", "end"],
+    "description": "Called when another body enters this trigger."
+  },
+  "Engine999 configure_graphics": {
+    "prefix": "configure_graphics",
+    "body": ["def configure_graphics", "  graphics.preset = :${1:auto}", "end"],
+    "description": "Engine.rb only: graphics are closed; keep graphics.preset = :auto plus the scene look."
+  },
+  "Engine999 screen state machine": {
+    "prefix": "screen",
+    "body": [
+      "def start",
+      "  @screen = :${1:title}",
+      "end",
+      "",
+      "def update(dt)",
+      "  case @screen",
+      "  when :${1:title}",
+      "    $0",
+      "  end",
+      "end"
+    ],
+    "description": "A @screen state machine (title / game / pause ...)."
+  }
+}

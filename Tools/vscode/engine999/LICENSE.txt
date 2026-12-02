@@ -1,0 +1,5 @@
+Engine999 VS Code extension
+Copyright (C) 2026 Ragony. All rights reserved.
+
+This extension is part of Engine999 and is covered by the Engine999 licence (License.txt in the Engine999
+installation folder). It may be used only together with Engine999.

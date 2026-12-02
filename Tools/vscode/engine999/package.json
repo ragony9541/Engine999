@@ -1,0 +1,52 @@
+{
+  "name": "engine999",
+  "displayName": "Engine999",
+  "description": "Engine999 Ruby scripting: API completion and hover, F5 runs the scene in the Engine999 editor, F9 breakpoints with variables.",
+  "version": "1.0.0",
+  "publisher": "ragony",
+  "license": "SEE LICENSE IN LICENSE.txt",
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Programming Languages", "Debuggers", "Snippets"],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:ruby",
+    "onDebug",
+    "onDebugResolve:engine999",
+    "onDebugDynamicConfigurations:engine999",
+    "workspaceContains:**/*.e999project"
+  ],
+  "contributes": {
+    "breakpoints": [{ "language": "ruby" }],
+    "debuggers": [
+      {
+        "type": "engine999",
+        "label": "Engine999",
+        "languages": ["ruby"],
+        "configurationAttributes": {
+          "launch": { "properties": {} },
+          "attach": { "properties": {} }
+        },
+        "initialConfigurations": [
+          { "type": "engine999", "request": "launch", "name": "Engine999: Run scene" }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Engine999: Run scene",
+            "description": "Runs the open scene in the Engine999 editor with breakpoints",
+            "body": { "type": "engine999", "request": "launch", "name": "Engine999: Run scene" }
+          },
+          {
+            "label": "Engine999: Attach to running scene",
+            "description": "Breakpoints for a scene already running in the Engine999 editor",
+            "body": { "type": "engine999", "request": "attach", "name": "Engine999: Attach" }
+          }
+        ]
+      }
+    ],
+    "commands": [
+      { "command": "engine999.openGuide", "title": "Engine999: Open script guide" },
+      { "command": "engine999.showEditor", "title": "Engine999: Show connected editor" }
+    ],
+    "snippets": [{ "language": "ruby", "path": "./snippets.json" }]
+  }
+}
