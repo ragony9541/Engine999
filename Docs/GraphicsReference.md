@@ -241,7 +241,7 @@ def configure_graphics
   graphics.rt.sun_size = 0.53 # 0.1..5도. 태양 겉보기 지름. 클수록 그림자 가장자리가 부드러움.
   graphics.rt.clouds = 0.0 # 0..1. sky = true일 때 구름 덮임 정도. volumetric_clouds = true면 입체 구름층, false면 하늘 텍스처에 그린 평면 구름(1024x512, 바꿀 때 CPU 수 ms, 그림자 없음).
   # 입체 구름(RT 전용, Horizon Zero Dawn 방식): 고도 1500~3300 m 구름층을 카메라 광선과 거울 반사에서 레이마칭하고, 햇빛에 구름 그림자를 줍니다.
-  # 구름 그림자는 직사광·안개 빛줄기(fog)·ReSTIR에 모두 적용되어 구름 사이로 빛기둥이 생깁니다. clouds > 0이어야 보입니다. 4K/DLSS Quality 하늘 화면에서 약 1 ms.
+  # 구름 그림자는 직사광·안개 빛줄기(fog)·ReSTIR에 모두 적용되어 구름 사이로 빛기둥이 생깁니다. clouds > 0이어야 보입니다. 하늘이 보이는 픽셀마다 40단계 레이마칭이라 하늘이 넓은 화면일수록 무겁습니다(성능 수치는 아직 측정 전).
   # 켜면 하늘 텍스처에는 구름을 그리지 않아 흐린 날 하늘빛(간접광)은 맑은 하늘 기준입니다.
   graphics.rt.volumetric_clouds = true # true: 입체 구름 + 구름 그림자. false: 기존 평면 구름.
   graphics.rt.cloud_density = 1.0 # 0..4. 구름 밀도(두껍고 어두운 구름일수록 큼).
