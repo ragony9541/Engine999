@@ -11,13 +11,13 @@
 #include <vector>
 #include <map>
 class QTreeWidget;class QTreeWidgetItem;class QFileSystemWatcher;class QTimer;
-class QMenu;class QComboBox;
+class QMenu;class QComboBox;class QAction;
 class QDragEnterEvent;
 class QDropEvent;
 namespace Ui { class StudioWindow; }
 namespace e999 {
 class SaveService;
-class ViewportDropTarget;class SceneTools;class ViewportGizmo;class PerformanceDock;
+class ViewportDropTarget;class SceneTools;class ViewportGizmo;class PerformanceDock;class DiscordPresence;
 class QtStudioApplication : public QMainWindow {
 public:
  QtStudioApplication(bool test,const std::filesystem::path& project={});
@@ -52,6 +52,8 @@ private:
  unsigned m_Phase=0;ULONGLONG m_Start=0,m_PreviewPoll=0,m_TestChange=0;double m_LastSimulation=0;
  QByteArray m_ProjectDisk;ULONGLONG m_NoticeUntil=0;
  bool m_Exporting=false;
+ /* Discord Rich Presence (View > Discord status, off by default; the project name only when also ticked). */
+ void SetupDiscord();void UpdateDiscord();std::unique_ptr<DiscordPresence> m_Discord;QAction* m_DiscordStatus=nullptr;QAction* m_DiscordProject=nullptr;long long m_DiscordStart=0;QString m_DiscordError;
  std::unique_ptr<ViewportGizmo> m_Gizmo;std::unique_ptr<ViewportDropTarget> m_ViewportDrop;void DropAssets(const QStringList&,QPointF);
  std::unique_ptr<SceneTools> m_SceneTools;AuthoringSession m_AssetPreview;bool m_ViewAsset=false,m_FocusRequested=false;QString m_LastAssetError;
  EngineStatus m_LastStatus;std::uint64_t m_ViewedCamera=0;

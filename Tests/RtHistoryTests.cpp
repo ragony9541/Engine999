@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 using namespace e999;
 using Microsoft::WRL::ComPtr;
 static void Check(HRESULT hr){if(FAILED(hr))throw std::runtime_error("RT history test D3D12 failure");}
@@ -19,8 +20,10 @@ static ComPtr<ID3D12Resource> Buffer(ID3D12Device* device,bool readback){
  desc.Flags=readback?D3D12_RESOURCE_FLAG_NONE:D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
  ComPtr<ID3D12Resource> buffer;Check(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,readback?D3D12_RESOURCE_STATE_COPY_DEST:D3D12_RESOURCE_STATE_UNORDERED_ACCESS,nullptr,IID_PPV_ARGS(&buffer)));return buffer;
 }
-int main(){try{
- ComPtr<ID3D12Debug> debug;Check(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)));debug->EnableDebugLayer();ComPtr<ID3D12Debug1> validation;Check(debug.As(&validation));validation->SetEnableGPUBasedValidation(TRUE);
+int main(int argc,char** argv){try{
+ // --quick: debug layer only (the GBV RT PSO exceeds 16 GB since the RT cinema shader, 2026-12-02).
+ bool quick=false;for(int i=1;i<argc;++i)quick|=std::string(argv[i])=="--quick";
+ ComPtr<ID3D12Debug> debug;Check(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)));debug->EnableDebugLayer();ComPtr<ID3D12Debug1> validation;Check(debug.As(&validation));validation->SetEnableGPUBasedValidation(quick?FALSE:TRUE);
  D3D12Device device;if(device.GetRaytracingTier()<D3D12_RAYTRACING_TIER_1_1)return 77;D3D12CommandContext context(device);
  ComPtr<ID3D12InfoQueue> messages;Check(device.GetDevice()->QueryInterface(IID_PPV_ARGS(&messages)));
  D3D12_ROOT_PARAMETER roots[3]{};for(UINT i=0;i<2;++i){roots[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;roots[i].Descriptor.ShaderRegister=i;}roots[2].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;

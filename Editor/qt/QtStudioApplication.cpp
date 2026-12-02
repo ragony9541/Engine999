@@ -3,6 +3,8 @@
 #include <windowsx.h>
 #include "Engine/core/BackgroundMode.h"
 #include "Engine/core/CrashReport.h"
+#include "Engine/core/DiscordPresence.h"
+#include <ctime>
 #include "QtStudioApplication.h"
 #include "project/ProjectCreation.h"
 #include "project/ProjectShare.h"
@@ -142,8 +144,32 @@ QtStudioApplication::QtStudioApplication(bool test,const std::filesystem::path& 
  auto bind=[&](QAction* action,std::function<void()> work){connect(action,&QAction::triggered,this,[this,work]{Guard(work);});};bind(m_Ui->editableScene,[this]{m_SceneTools->EditScene();});/* Undo / redo / duplicate go to the code editor only while it has keyboard focus; otherwise the scene (viewport, hierarchy, inspector). */auto focusedCode=[]()->QPlainTextEdit*{auto* edit=qobject_cast<QPlainTextEdit*>(QApplication::focusWidget());return edit&&!edit->isReadOnly()?edit:nullptr;};bind(m_Ui->sceneUndo,[this,focusedCode]{if(auto* e=focusedCode())e->undo();else m_SceneTools->Undo();});bind(m_Ui->sceneRedo,[this,focusedCode]{if(auto* e=focusedCode())e->redo();else m_SceneTools->Redo();});bind(m_Ui->duplicateObject,[this,focusedCode]{if(!focusedCode())m_SceneTools->Duplicate();});bind(m_Ui->deleteObject,[this]{m_SceneTools->Remove();});bind(m_Ui->focusObject,[this]{m_FocusRequested=true;});bind(m_Ui->returnScene,[this]{ReturnScene();});bind(m_Ui->exportGame,[this]{ExportGame();});bind(m_Ui->exportEditor,[this]{ExportEditor();});bind(m_Ui->reloadProject,[this]{LoadProject(m_Project.file);});bind(m_Ui->openProjectFolder,[this]{QDesktopServices::openUrl(QUrl::fromLocalFile(Text(m_Project.root)));});bind(m_Ui->saveProjectAs,[this]{SaveProjectAs();});bind(m_Ui->saveFileAs,[this]{SaveFileAs();});bind(m_Ui->reloadFile,[this]{ReloadFile();});bind(m_Ui->restoreBackup,[this]{RestoreBackup();});bind(m_Ui->recoverFiles,[this]{RecoverFiles();});bind(m_Ui->newProject,[this]{NewProject();});bind(m_Ui->openProject,[this]{OpenProject();});bind(m_Ui->saveProject,[this]{SaveProject();});bind(m_Ui->newScript,[this]{NewScript();});bind(m_Ui->saveFile,[this]{if(auto* document=CurrentDocument())SaveFile(*document);else SaveProject();});bind(m_Ui->closeFile,[this]{CloseCurrentFile();});bind(m_Ui->run,[this]{BeginPlay();});bind(m_Ui->stop,[this]{EndPlay();});bind(m_Ui->refreshFiles,[this]{Refresh();});bind(m_Ui->reloadTheme,[this]{Theme();});bind(m_Ui->resetLayout,[this]{m_Ui->projectDock->setFloating(false);m_Ui->consoleDock->setFloating(false);restoreState(m_DefaultLayout,1);m_Ui->projectDock->show();m_Ui->consoleDock->show();});bind(m_Ui->openVSCode,[this]{wchar_t local[32768]{};GetEnvironmentVariableW(L"LOCALAPPDATA",local,32768);auto exe=std::filesystem::path(local)/L"Programs/Microsoft VS Code/Code.exe";auto args=L"\""+m_Project.root.wstring()+L"\"";if(reinterpret_cast<INT_PTR>(ShellExecuteW(reinterpret_cast<HWND>(winId()),L"open",exe.c_str(),args.c_str(),nullptr,SW_SHOWNORMAL))<=32)throw std::runtime_error("Cannot open VS Code.");});
  connect(m_Ui->files,&QTreeWidget::itemDoubleClicked,this,[this](QTreeWidgetItem* item,int){Guard([&]{auto path=item->data(0,Qt::UserRole).toString();if(!path.isEmpty()&&QFileInfo(path).isFile())OpenFile(Path(path));});});connect(m_Ui->fileFilter,&QLineEdit::textChanged,this,[this]{Refresh();});connect(m_Ui->documents,&QTabWidget::tabCloseRequested,this,[this](int index){Guard([&]{CloseFile(index);});});connect(m_Ui->documents,&QTabWidget::currentChanged,this,[this]{UpdateActions();if(m_Ui->documents->currentWidget()==m_Ui->viewportPage&&m_Engine&&!BackgroundMode())SetFocus(m_Engine);});
  for(auto* dock:{m_Ui->hierarchyDock,m_Ui->inspectorDock,m_Ui->assetsDock})m_Ui->viewMenu->addAction(dock->toggleViewAction());tabifyDockWidget(m_Ui->projectDock,m_Ui->hierarchyDock);m_Ui->hierarchyDock->raise();tabifyDockWidget(m_Ui->consoleDock,m_Ui->assetsDock);m_Ui->assetsDock->raise();resizeDocks({m_Ui->inspectorDock},{350},Qt::Horizontal);m_Ui->viewMenu->addAction(m_Ui->projectDock->toggleViewAction());m_Ui->viewMenu->addAction(m_Ui->consoleDock->toggleViewAction());m_Ui->viewMenu->addAction(m_Ui->mainToolbar->toggleViewAction());resizeDocks({m_Ui->projectDock},{260},Qt::Horizontal);resizeDocks({m_Ui->consoleDock},{190},Qt::Vertical);SetupDiagnostics();m_DefaultLayout=saveState(1);if(!test){QSettings settings;restoreGeometry(settings.value("window/geometry").toByteArray());restoreState(settings.value("window/layout").toByteArray(),1);}m_RecentMenu=m_Ui->fileMenu->addMenu("Recent projects");RecentProjects();auto* autosave=new QTimer(this);autosave->setInterval(30000);connect(autosave,&QTimer::timeout,this,[this]{Guard([this]{Snapshot();});});autosave->start();if(!test&&!qEnvironmentVariableIsSet("E999_EDITOR_BENCHMARK"))QTimer::singleShot(0,this,[this]{Guard([this]{RecoverFiles(true);});});Theme();Refresh();UpdateActions();Indicators();if(!m_TemporaryProject){RememberProject();RestoreTabs();}
+ SetupDiscord();
 }
-QtStudioApplication::~QtStudioApplication(){m_Ruby.Stop();m_PreviewRuby.Stop();}
+QtStudioApplication::~QtStudioApplication(){m_Ruby.Stop();m_PreviewRuby.Stop();if(m_Discord)m_Discord->Stop();}
+/* Discord Rich Presence: View > Discord status shows "Editing" / "Playing a scene" with the elapsed time; the project
+   name is added only when View > Show project name on Discord is also ticked (private projects stay private).
+   Both are off by default and saved in QSettings; tests and background runs never connect. */
+void QtStudioApplication::SetupDiscord(){
+ std::string id=EditorDiscordClientId;if(const auto value=qEnvironmentVariable("E999_DISCORD_CLIENT_ID");!value.isEmpty())id=value.toStdString();
+ m_DiscordStart=static_cast<long long>(std::time(nullptr));m_Ui->viewMenu->addSeparator();
+ m_DiscordStatus=m_Ui->viewMenu->addAction("Discord status");m_DiscordStatus->setObjectName("discordStatus");m_DiscordStatus->setCheckable(true);
+ m_DiscordProject=m_Ui->viewMenu->addAction("Show project name on Discord");m_DiscordProject->setObjectName("discordProject");m_DiscordProject->setCheckable(true);
+ QSettings settings;m_DiscordStatus->setChecked(settings.value("discord/enabled",false).toBool());m_DiscordProject->setChecked(settings.value("discord/projectName",false).toBool());
+ if(id.empty()){m_DiscordStatus->setEnabled(false);m_DiscordProject->setEnabled(false);m_DiscordStatus->setToolTip("This build has no Discord application ID.");return;}
+ if(m_Test||BackgroundMode())return;
+ m_Discord=std::make_unique<DiscordPresence>();
+ auto apply=[this,id]{QSettings settings;settings.setValue("discord/enabled",m_DiscordStatus->isChecked());settings.setValue("discord/projectName",m_DiscordProject->isChecked());m_DiscordProject->setEnabled(m_DiscordStatus->isChecked());
+  if(m_DiscordStatus->isChecked()){if(!m_Discord->Connected())m_Discord->Start(id);UpdateDiscord();}else m_Discord->Stop();};
+ connect(m_DiscordStatus,&QAction::toggled,this,apply);connect(m_DiscordProject,&QAction::toggled,this,apply);
+ auto* timer=new QTimer(this);timer->setInterval(2000);connect(timer,&QTimer::timeout,this,[this]{UpdateDiscord();});timer->start();
+ m_DiscordProject->setEnabled(m_DiscordStatus->isChecked());if(m_DiscordStatus->isChecked()){m_Discord->Start(id);UpdateDiscord();}}
+void QtStudioApplication::UpdateDiscord(){
+ if(!m_Discord||!m_DiscordStatus->isChecked())return;
+ DiscordActivity activity;activity.details=m_Playing?"Playing a scene":"Editing";activity.start=m_DiscordStart;
+ if(m_DiscordProject->isChecked()&&!m_TemporaryProject)activity.state=Text(m_Project.file.stem()).toStdString();
+ m_Discord->Set(activity);
+ const auto error=QString::fromStdString(m_Discord->LastError());if(error!=m_DiscordError){m_DiscordError=error;if(!error.isEmpty())Log(error);}}
 void QtStudioApplication::NewFromTemplate(const QString& templateId,const QString& title,const QString& defaultName,const QString& message){
  if(m_Playing||m_Exporting)return;std::filesystem::path file;QString chosen=templateId;if(!ChooseProjectLocation(this,title,defaultName,file,templateId.isEmpty()?&chosen:nullptr)||!ConfirmFiles())return;
  CreateProjectFromTemplate(Bin(),file,chosen);ProjectDocument next;next.Load(file);RememberTabs();ClearFiles();m_Project=std::move(next);m_ProjectDisk=Read(m_Project.file);m_TemporaryProject=false;m_TemporaryEdited=false;m_ViewAsset=false;Refresh();RememberProject();m_Reload=true;m_Control.running=false;Log(message.isEmpty()?"Project created: "+Text(file):message);}
