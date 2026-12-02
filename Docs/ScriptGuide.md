@@ -21,7 +21,7 @@ Engine999로 게임을 만들 때 무엇을 어디에 쓰는지 정리한 안내
 
 - 한 프레임의 실행 순서: 게임 UI 입력 → `gameplay` → `Engine.rb`의 `update` → 객체 스크립트의 `update` → 길찾기 → 컷신 → 애니메이션 → 카메라.
 - 편집 중에는 게임 코드가 돌지 않습니다. `start`와 `update`는 Run을 눌러야 실행됩니다.
-- 실행 중 Ctrl+S로 저장하면 바뀐 코드가 바로 적용되고 변수 값은 유지됩니다. 단, `start`는 다시 불리지 않으므로 초기화 코드를 고쳤다면 Stop 후 다시 Run하세요.
+- 스크립트는 VS Code에서 고칩니다(에디터의 **Open in VS Code**). 실행 중 Ctrl+S로 저장하면 바뀐 코드가 바로 적용되고 변수 값은 유지됩니다. 단, `start`는 다시 불리지 않으므로 초기화 코드를 고쳤다면 Stop 후 다시 Run하세요.
 
 ## 2. 게임을 만드는 순서
 
@@ -168,7 +168,7 @@ end
 - 이동 입력: `input.axis(:a, :d)`는 -1, 0, 1을 돌려줍니다.
 - 그 밖에: `input.mouse_delta`, `input.wheel`, `input.cursor`, `input.gamepad(0)`
 
-에디터 실행 중에는 Esc가 Run을 멈추고, F5·F10·F11은 스크립트 디버거 키와 겹칠 수 있으니 게임 조작에는 다른 키를 권장합니다.
+에디터 실행 중에는 Esc가 Run을 멈추고, F5·F10·F11은 에디터와 VS Code의 스크립트 디버거 키와 겹칠 수 있으니 게임 조작에는 다른 키를 권장합니다.
 
 ### 결과가 나중에 오는 호출
 
@@ -454,16 +454,19 @@ C++ 코드는 엔진과 같은 프로세스에서 돌기 때문에, 잘못된 �
 
 | 증상 | 확인할 것 |
 |---|---|
-| 오류 위치를 모르겠음 | Issues 패널의 항목을 더블클릭하면 해당 줄로 이동 |
+| 오류 위치를 모르겠음 | Issues 패널의 항목을 더블클릭하면 VS Code가 해당 줄을 엶 |
 | `undefined method ... for nil` | `find`가 nil을 돌려줌. 물체 이름 오타이거나, `Engine.rb`에서 `entity`를 씀 (`entity`는 객체 스크립트 전용) |
 | `Unknown input key` | 오류 메시지에 쓸 수 있는 키 목록이 나옴 |
 | `Unknown raster graphics property` | 옵션 이름 오타. `Engine.rb` 기본 템플릿과 비교 |
+| API 이름이 기억나지 않음 | VS Code에서 `ui.`처럼 서비스 이름 뒤에 점을 찍으면 Engine999 extension이 메서드와 인수를 보여 줌 |
 | 값을 눈으로 보고 싶음 | `debug.watch('이름', 값)`은 Runtime inspection에, `puts`는 Console에 표시 |
-| 줄 단위로 따라가고 싶음 | F9로 중단점, F10으로 한 줄씩 (`EditorUserGuide.md` 12장) |
+| 줄 단위로 따라가고 싶음 | VS Code에서 F9로 중단점, F5로 실행, F10으로 한 줄씩 (`EditorUserGuide.md` 12장) |
 | 캐릭터가 바닥을 통과 | 바닥에 Static 물리 지정 |
 | 스크립트가 실행되지 않음 | Inspector에서 Script를 연결했는지, Run 중인지 확인 |
 | 물체가 스크립트대로 안 움직임 | `:dynamic`이면 물리가 위치를 정함 (5장 "이동과 물리") |
 | 그래픽 값이 미리보기에 안 보임 | `configure_graphics`에 값을 직접 썼는지, 렌더러에 맞는 그룹(`raster` / `rt`)인지 확인 |
+
+AI 도우미(Claude Code, Codex, Copilot)를 쓴다면 새 프로젝트에 들어 있는 `AGENTS.md`(AI 스킬북)가 이 문서의 규칙을 AI에게 알려 줍니다. 예전 프로젝트에는 에디터의 **Project → Add AI skill book**으로 넣습니다.
 
 ## 7. 참고 문서
 

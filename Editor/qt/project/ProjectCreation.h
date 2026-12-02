@@ -14,5 +14,8 @@ const std::vector<ProjectTemplate>& ProjectTemplates();
 bool ChooseProjectLocation(QWidget* parent,const QString& title,const QString& defaultName,std::filesystem::path& file,QString* templateId=nullptr,const QString& preselected={});
 // Writes the template into `file`'s folder (scene, its scripts and assets, latest Scripts/Engine.rb).
 void CreateProjectFromTemplate(const std::filesystem::path& bin,const std::filesystem::path& file,const QString& templateId);
+// AI skill book (Assets/Studio/AiSkillBook: AGENTS.md, CLAUDE.md, .claude/skills, .github/copilot-instructions.md):
+// copies the files the project does not have yet (existing files are never changed). Returns how many were added.
+int AddAiSkillBook(const std::filesystem::path& bin,const std::filesystem::path& folder);
 QString DefaultProjectLocation();
 }

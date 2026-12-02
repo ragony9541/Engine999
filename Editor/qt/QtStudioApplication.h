@@ -40,7 +40,7 @@ private:
  void GizmoSmoke(const EngineStatus&);bool m_GizmoTest=false;
  void SceneSmoke(const EngineStatus&);
  void Log(const QString&);void ShowScriptBreak();void Debugger(const std::string& command);QStringList m_LastBreak;QString m_LastBreakWhere;void Refresh();void SaveFiles();bool ConfirmFiles(bool leavingProject=true);void ClearFiles();void NewScript();
- /* Scripts are edited in VS Code (1.3): OpenFile opens file:line there (tests only record it); the DAP server lets the
+ /* Scripts are edited in VS Code: OpenFile opens file:line there (tests only record it); the DAP server lets the
     Engine999 VS Code extension set breakpoints and step; WriteScript is the tests' stand-in for a VS Code save. */
  void OpenFile(const std::filesystem::path&,int line=0);void OpenVsCode();void InstallVsCodeExtension(bool quiet);void SetupVsCode();void WriteScript(const std::filesystem::path&,const QByteArray&);
  std::unique_ptr<DapServer> m_Dap;std::filesystem::path m_LastOpened;int m_LastOpenedLine=0;unsigned m_ExternalReloads=0;void SaveProject();void OpenProject();void NewProject();void BeginPlay();void EndPlay();void Tick(const EngineStatus&);void UpdatePreviewGraphics();void UpdateActions();void ResizeViewport();void DetachViewport();void Theme();void Smoke(const EngineStatus&);void Guard(const std::function<void()>&);

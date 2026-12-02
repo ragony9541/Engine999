@@ -275,7 +275,7 @@ if(E999_EDITOR_QT)
     add_custom_command(TARGET Editor POST_BUILD
         COMMAND "${E999_WINDEPLOYQT}" "$<IF:$<CONFIG:Debug>,--debug,--release>" --no-translations --no-compiler-runtime --no-opengl-sw "$<TARGET_FILE:Editor>"
         VERBATIM)
-    # Scripts are edited in VS Code (1.3): Tools/vscode/engine999 (plain JS, no npm) is zipped into
+    # Scripts are edited in VS Code: Tools/vscode/engine999 (plain JS, no npm) is zipped into
     # bin/Tools/vscode/engine999.vsix, which the editor installs with `code --install-extension`.
     set(e999_vsix_stage "${CMAKE_BINARY_DIR}/vscode-vsix")
     set(e999_vsix "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Tools/vscode/engine999.vsix")

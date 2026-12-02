@@ -2,7 +2,7 @@
 #include <QString>
 #include <filesystem>
 namespace e999::vscode {
-// Scripts are edited in VS Code (the built-in code editor was removed in 1.3). These helpers find VS Code,
+// Scripts are edited in VS Code (the built-in code editor was removed). These helpers find VS Code,
 // open a project folder / file:line in it and install the Engine999 extension (completion, hover, debugger).
 // Code.exe: E999_VSCODE, the per-user install, Program Files, then `code` on PATH. Empty when not installed.
 std::filesystem::path FindExe();

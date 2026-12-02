@@ -81,7 +81,7 @@ File 메뉴에서 아래 항목을 고르고 이름과 위치를 정하면 새 �
 | Inspector | 선택한 물체의 속성 수정 |
 | Assets | 모델·이미지·음원·애니메이션·프리팹 관리 |
 | Project | 프로젝트 파일 목록, 파일 검색·열기 |
-| 코드 탭 | Ruby 및 지원 텍스트 파일 편집 |
+| VS Code (별도 창) | Ruby 스크립트 편집, 자동 완성, F5 실행, F9 중단점 (12장) |
 | Console | 스크립트 출력과 상세 실행 메시지 |
 | Issues | 오류 시각·발생 단계·메시지와 파일 위치 |
 | Runtime inspection | 실행 상태·물체 위치·스크립트 watch 값 |
@@ -123,11 +123,11 @@ MyGame/
 | 프로젝트 파일이 하나인 폴더 드롭 | 그 안의 프로젝트 열기 |
 | Project → Open project folder | 탐색기로 현재 폴더 열기 |
 | Project 패널 Filter files… | 표시할 파일 필터링 |
-| 파일 더블클릭 | 지원 파일을 코드 탭으로 열기 |
+| 파일 더블클릭 | 텍스트 파일(Ruby, JSON, Markdown 등)을 VS Code로 열기 |
 | Refresh files | 외부에서 추가한 파일 목록 갱신 |
 | Project → Reload project from disk… | 외부에서 변경한 장면/프로젝트 메타데이터 다시 읽기 |
 
-프로젝트를 다시 열면 이전에 열었던 프로젝트 내부 파일 탭도 복원합니다. 프로젝트 전환 시 미저장 변경이 있으면 저장·버리기·취소를 선택합니다.
+프로젝트 전환 시 미저장 변경이 있으면 저장·버리기·취소를 선택합니다.
 
 ### 팀과 프로젝트 공유
 
@@ -150,25 +150,20 @@ MyGame/
 
 | 기능 | 방법과 저장 범위 |
 |---|---|
-| 현재 파일 저장 | Ctrl+S / Save. Viewport 탭에서는 프로젝트 전체 저장 |
-| 전체 저장 | Ctrl+Shift+S / Save all. 열린 파일·장면·저장 대상 애니메이션 초안 |
-| 코드 다른 이름 저장 | Ctrl+Alt+S / File → Save file as… |
+| 장면 저장 | Ctrl+S / Save. 장면과 프로젝트 저장 (스크립트는 VS Code에서 저장) |
+| 전체 저장 | Ctrl+Shift+S / Save all. 장면·저장 대상 애니메이션 초안 |
 | 프로젝트 복사 저장 | File → Save project as… |
-| 디스크 파일 다시 읽기 | File → Reload file from disk… |
-| 이전 저장본 불러오기 | File → Restore previous save… |
-| 미저장 복구 | File → Recover unsaved files… |
+| 미저장 장면 복구 | File → Recover unsaved scene… |
 
 **Save project as**로 다른 빈 폴더에 저장하면 Scripts와 Assets도 함께 복사합니다. 단순한 파일명 변경과 별도 게임 만들기는 다르므로, 새 게임으로 복사할 때 Game.id의 사용 여부도 확인하세요.
 
-변경한 코드 탭에는 `*`가 표시됩니다. 파일 닫기·종료·프로젝트 전환에서 **Save / Discard / Cancel**을 선택합니다. Cancel은 현재 작업을 유지합니다.
+장면을 바꾸면 창 제목에 `*`가 표시됩니다. 종료·프로젝트 전환에서 **Save / Discard / Cancel**을 선택합니다. Cancel은 현재 작업을 유지합니다.
 
-외부 편집기에서 같은 파일을 바꿨다면 에디터는 오래된 내용을 그대로 덮어쓰지 않습니다. 에디터의 수정본이 필요하면 **Save file as**로 따로 보관하고, **Reload file from disk**로 최신 파일을 읽은 뒤 합칩니다.
+스크립트는 VS Code가 저장합니다. 에디터는 저장된 스크립트를 바로 다시 읽어 미리보기와 실행 중인 게임에 반영하고, 스크립트 파일을 직접 쓰지 않습니다. 장면 파일을 다른 곳에서 바꿨다면 에디터는 오래된 내용으로 덮어쓰지 않습니다. **Project → Reload project from disk**로 다시 읽으세요.
 
-텍스트 이전 저장본은 최근 5개를 유지합니다. **Restore previous save**는 편집 탭에 이전 내용을 불러오며, 다시 Save하기 전에는 실제 원본을 바꾸지 않습니다.
+30초마다 미저장 장면의 별도 복구 초안을 기록합니다. 애니메이션 제작 초안은 프로젝트의 `.editor/animation-drafts`에 별도로 보관합니다. **복구 초안은 실제 프로젝트 자동 저장이나 전체 모델·텍스처 백업을 대신하지 않습니다.** 실행 상태와 Undo 기록 자체도 복구 대상이 아닙니다.
 
-30초마다 미저장 텍스트·장면의 별도 복구 초안을 기록합니다. 애니메이션 제작 초안은 프로젝트의 `.editor/animation-drafts`에 별도로 보관합니다. **복구 초안은 실제 프로젝트 자동 저장이나 전체 모델·텍스처 백업을 대신하지 않습니다.** 실행 상태와 Undo 기록 자체도 복구 대상이 아닙니다.
-
-비정상 종료 후 다시 켜면 복구를 제안합니다. 복원된 내용을 확인하고 Save all을 눌러 확정하세요. 외부에서 원본이 바뀌었다면 충돌 확인이 계속 적용됩니다.
+비정상 종료 후 다시 켜면 복구를 제안합니다. 복원된 장면을 확인하고 Save all을 눌러 확정하세요. 1.2.x의 내장 코드 탭에 남아 있던 스크립트 초안은 원본 옆에 `<파일명>.recovered.txt`로 저장되며, 스크립트 원본은 바뀌지 않습니다. 외부에서 원본이 바뀌었다면 충돌 확인이 계속 적용됩니다.
 
 ## 5. 뷰포트와 카메라 조작
 
@@ -382,21 +377,46 @@ Refresh instance는 루트 배치 변환을 유지하지만 자식의 로컬 수
 
 스크립트 문법과 게임을 만드는 순서는 `ScriptGuide.md`에 정리되어 있습니다. 처음이라면 그 문서부터 보세요.
 
-### 파일 만들기와 편집
+### 파일 만들기와 편집 (VS Code)
 
-**New script**로 Scripts 안에 Ruby 파일을 만듭니다. Project 목록에서 더블클릭해 내장 코드 탭으로 열거나 **VS Code** 버튼으로 외부 편집기를 사용합니다. 내장 편집기는 Ruby 문법 강조·파일별 Undo·탭을 제공합니다. 두 글자 이상 입력하거나 **Ctrl+Space**를 누르면 엔진 스크립트 API(서비스, 메서드, `graphics` 설정 키)와 문서 안 단어를 자동 완성합니다. **F9**는 현재 줄에 중단점을 켜고 끕니다(빨간 줄). Run 중 스크립트가 그 줄에 오면 **그 줄을 실행하기 직전에 멈추고**(노란 줄) 지역 변수와 인스턴스 변수 값을 Debug 패널과 로그에 보여 주며 Run을 일시정지합니다. 멈춘 동안 시간 제한(2초)은 적용되지 않습니다.
+스크립트는 **VS Code**에서 편집합니다. 에디터 안의 코드 탭은 없어졌습니다. VS Code가 없다면 code.visualstudio.com에서 설치하세요.
 
-| 키 (Run 메뉴) | 동작 |
+- **File → Open in VS Code**(툴바 **Open in VS Code**)는 프로젝트 폴더를 VS Code로 엽니다.
+- **New script**로 Scripts 안에 Ruby 파일을 만들면 VS Code에서 바로 열립니다.
+- Project 목록에서 파일을 더블클릭하거나 Issues 항목을 더블클릭해도 VS Code가 그 파일과 그 줄을 엽니다.
+
+처음 열 때 에디터가 **Engine999 VS Code extension**을 VS Code에 설치합니다. 업데이트된 에디터라면 새 버전으로 다시 설치합니다. 직접 설치하려면 **File → Install VS Code extension**을 쓰세요. 이미 열려 있던 VS Code 창은 한 번 다시 열어야(Reload Window) extension이 켜집니다.
+
+extension이 하는 일:
+
+- **자동 완성과 설명**: `ui.`, `input.`, `scene.`, `physics.` 같은 서비스 뒤에서 메서드를 보여 줍니다. `input.gamepad(0).`, `find('Door').`도 지원합니다. 마우스를 올리면 인수와 설명이 나옵니다. 목록은 설치된 엔진의 `Assets/Studio` 스크립트에서 읽습니다.
+- **F5**: 에디터에서 지금 열린 장면을 Run합니다. 에디터가 이 프로젝트를 열고 있어야 합니다. 처음 실행하면 extension이 `.vscode/launch.json`을 만듭니다(이미 있으면 건드리지 않음).
+- **F9 중단점**: Run 중 스크립트가 그 줄에 오면 **그 줄을 실행하기 직전에 멈추고** Run을 일시정지합니다. VS Code의 Variables 창에 지역 변수와 `@인스턴스` 변수가 나오고, 변수에 마우스를 올려도 값이 보입니다. 멈춘 동안 시간 제한(2초)은 적용되지 않습니다.
+- 에디터 Console의 로그는 VS Code의 Debug Console에도 나옵니다.
+
+| VS Code 키 | 동작 |
 |---|---|
-| **F5** Continue script | 계속 실행하고 시뮬레이션도 재개 (Pause / Resume도 같음) |
+| **F5** Continue | 계속 실행하고 시뮬레이션도 재개 |
 | **F10** Step over | 다음 줄에서 멈춤(호출한 메서드 안으로 들어가지 않음) |
 | **F11** Step into | 메서드 안이라도 다음 실행 줄에서 멈춤 |
 | **Shift+F11** Step out | 현재 메서드를 끝내고 호출한 곳에서 멈춤 |
+| **Shift+F5** Stop | Run 종료 |
 
-한 단계씩 진행할 때는 프로젝트 스크립트(Engine.rb와 객체 스크립트) 줄에서만 멈추고 엔진 서비스 코드 안에서는 멈추지 않습니다. 현재 틱이 끝나면 다음 틱의 첫 스크립트 줄에서 이어서 멈춥니다. 같은 중단점은 한 틱에 한 번만 멈춥니다.
+에디터의 Run 메뉴에도 같은 계속, 한 단계 진행 명령이 있습니다(F5, F10, F11, Shift+F11). 한 단계씩 진행할 때는 프로젝트 스크립트(Engine.rb와 객체 스크립트) 줄에서만 멈추고 엔진 서비스 코드 안에서는 멈추지 않습니다. 현재 틱이 끝나면 다음 틱의 첫 스크립트 줄에서 이어서 멈춥니다. 같은 중단점은 한 틱에 한 번만 멈춥니다. VS Code 디버그 연결이 끊기면 멈춰 있던 스크립트는 계속 실행됩니다.
 
-지원 텍스트는 Ruby/TXT/JSON/Markdown이며 UTF-8, BOM과 기존 줄바꿈을 유지합니다. 코드 탭은 파일당 최대 1MB입니다. Tab은 공백 두 칸을 입력합니다.
+VS Code 위치를 찾지 못하면 환경 변수 `E999_VSCODE`에 `Code.exe` 경로를 넣으세요. VS Code는 이 컴퓨터 안(127.0.0.1)에서만 에디터에 연결합니다.
 
+### AI 도우미용 스킬북
+
+새 프로젝트에는 **AI 스킬북**이 들어 있습니다. Claude Code, Codex, GitHub Copilot 같은 AI가 이 프로젝트에서 Engine999 스크립트를 제대로 쓰도록 알려 주는 파일입니다.
+
+| 파일 | 읽는 AI |
+|---|---|
+| `AGENTS.md` | 공통 본문 (Codex, Copilot, Cursor 등) |
+| `CLAUDE.md`, `.claude/skills/engine999-scripting/SKILL.md` | Claude Code |
+| `.github/copilot-instructions.md` | GitHub Copilot |
+
+내용은 프로젝트 구조, 스크립트 hook, 실수하기 쉬운 규칙(번호와 이름, 배열 위치, 라디안, 다음 프레임에 오는 결과), 서비스 목록, 그래픽 옵션은 건드리지 않는다는 규칙입니다. "배우고 싶다"고 하면 AI가 완성 코드 대신 힌트를 주고 리뷰하도록 하는 **멘토 모드**도 들어 있습니다. 예전 프로젝트에는 **Project → Add AI skill book**으로 넣습니다. 이미 있는 파일(직접 쓴 `AGENTS.md` 등)은 바꾸지 않고 없는 파일만 추가합니다.
 ### 실행되는 파일
 
 `Scripts/Engine.rb`는 공통 그래픽 설정과 게임 동작을 담당합니다. 다른 Ruby 파일은 만들기만 했다고 자동 실행되지 않습니다. 물체를 선택하고 **Inspector → Script**로 연결합니다. Inspector의 선택 목록에는 Scripts 바로 아래의 객체 Ruby 파일이 나타납니다.
@@ -415,9 +435,7 @@ end
 
 `start`는 해당 실행이 시작될 때, `update(dt)`는 게임 업데이트 때 호출됩니다. 객체 스크립트에서는 `entity`로 자기 물체에 접근합니다. Inspector 회전은 도 단위지만 `entity.rotation`과 노드 애니메이션의 회전은 라디안입니다.
 
-**Save and validate project**는 프로젝트 의존성과 Scripts 안 Ruby 문법을 검사합니다. 미완성 Ruby 파일도 검사 대상이므로 실행 전에 정리하세요. Run 중에 Ruby 파일을 저장하면(**Ctrl+S**) 실행 중인 게임에 바로 다시 읽어 들입니다(핫 리로드). 메서드 정의는 새 코드로 바뀌고, 이미 만들어진 객체와 인스턴스 변수(점수·상태 등)는 그대로 유지됩니다. `configure_graphics`도 다시 실행되어 그래픽 설정이 바로 반영됩니다. 저장한 코드에 문법 오류가 있으면 이전 코드로 계속 실행하고 Console에 오류를 보여 줍니다. `start`는 다시 호출하지 않으므로 초기화 코드를 바꿨다면 **Stop → Run**하세요.
-
-**View → Code beside viewport**를 켜면 코드 탭이 Viewport 옆 패널로 열려, 탭을 바꾸지 않고 화면을 보면서 고칠 수 있습니다.
+**Save and validate project**는 프로젝트 의존성과 Scripts 안 Ruby 문법을 검사합니다. 미완성 Ruby 파일도 검사 대상이므로 실행 전에 정리하세요. Run 중에 VS Code에서 Ruby 파일을 저장하면(**Ctrl+S**) 실행 중인 게임에 바로 다시 읽어 들입니다(핫 리로드). 메서드 정의는 새 코드로 바뀌고, 이미 만들어진 객체와 인스턴스 변수(점수·상태 등)는 그대로 유지됩니다. `configure_graphics`도 다시 실행되어 그래픽 설정이 바로 반영됩니다. 저장한 코드에 문법 오류가 있으면 이전 코드로 계속 실행하고 Console에 오류를 보여 줍니다. `start`는 다시 호출하지 않으므로 초기화 코드를 바꿨다면 **Stop → Run**하세요.
 
 ## 13. 미리보기·Run·Pause·Step
 
@@ -431,7 +449,7 @@ end
 | Run → Advance one frame | 정지 상태에서 시뮬레이션 한 틱 진행 |
 | Run → Retry preview | 처리 가능한 미리보기 실패 이후 다시 시작 |
 
-Run은 편집 장면의 복사본을 사용합니다. 실행 중 이동·물리·생성·삭제를 원본 배치에 저장하지 않습니다. 장면·에셋 편집은 실행 중 잠깁니다. 코드 탭의 Ruby 파일은 실행 중에도 고쳐서 저장하면 바로 적용됩니다(12장 핫 리로드).
+Run은 편집 장면의 복사본을 사용합니다. 실행 중 이동·물리·생성·삭제를 원본 배치에 저장하지 않습니다. 장면·에셋 편집은 실행 중 잠깁니다. Ruby 파일은 실행 중에도 VS Code에서 고쳐서 저장하면 바로 적용됩니다(12장 핫 리로드).
 
 Step의 게임 틱은 1/60초입니다. 물리 내부 고정 스텝은 별도로 1/120초입니다. 비동기 Ruby 틱이 pending이면 먼저 완료된 뒤 정지 상태가 표시됩니다. Pause 중에도 렌더링은 계속될 수 있습니다.
 
@@ -925,10 +943,10 @@ Windows x64 대상이며 Windows 10/11 시스템 파일과 GPU 드라이버는 �
 |---|---|
 | New project / Open project / Recent projects | 프로젝트 만들기·열기 |
 | Save all / Save project as… | 전체 저장·프로젝트 복사 |
-| New script / Save / Save file as… | 코드 파일 생성·저장 |
-| Reload file from disk… | 외부 변경 파일 다시 읽기 |
-| Restore previous save… / Recover unsaved files… | 이전 저장·복구 초안 |
-| Close tab / VS Code | 탭 닫기·외부 편집기 |
+| New script / Save | 새 Ruby 스크립트(VS Code로 열림) / 장면 저장 |
+| Install VS Code extension | Engine999 VS Code extension 다시 설치 |
+| Recover unsaved scene… | 장면 복구 초안 |
+| Open in VS Code | 프로젝트를 VS Code로 열기 |
 | 다섯 가지 New … test project | 이동·게임 시스템·캐릭터·게임플레이·RT 예제 |
 
 ### Project / Scene / Run / View
@@ -947,9 +965,8 @@ Windows x64 대상이며 Windows 10/11 시스템 파일과 GPU 드라이버는 �
 | Ctrl+S | 현재 코드 저장, Viewport에서는 프로젝트 저장 |
 | Ctrl+Shift+S | 전체 저장 |
 | Ctrl+Alt+S | 코드 다른 이름 저장 |
-| Ctrl+W | 코드 탭 닫기 |
-| Ctrl+Z / Ctrl+Shift+Z | Undo / Redo. 코드 편집기에 커서가 있으면 코드, 아니면 장면 |
-| Ctrl+Space / F9 | 코드 자동 완성 / 현재 줄 중단점 켜기·끄기 |
+| Ctrl+Z / Ctrl+Shift+Z | Undo / Redo. 입력 칸에 커서가 있으면 그 칸, 아니면 장면 |
+| F9 (VS Code) | 현재 줄 중단점 켜기·끄기 (12장) |
 | F5 / Shift+F5 | Run / Stop (중단점에서 멈춘 동안 F5는 스크립트 계속) |
 | Ctrl+C / Ctrl+V | 선택 물체(자식 포함) 복사 / **복사한 위치에** 붙여넣기. 여러 번 붙여넣을 수 있고 붙여넣은 물체가 선택됨 |
 | Ctrl+D | 선택 물체를 같은 위치에 바로 복제(복사+붙여넣기 한 번) |
@@ -967,7 +984,7 @@ Windows x64 대상이며 Windows 10/11 시스템 파일과 GPU 드라이버는 �
 | V 또는 오른쪽 버튼 누른 채 WASD / QE / Shift | 자유 카메라 이동 · 가속 (누르고 있을 때만 이동. 놓으면 W / E / R은 기즈모 키) |
 | 마우스 휠 (뷰포트 위) | 카메라 앞뒤 이동, 한 칸에 1 m |
 
-단축키는 Viewport를 클릭해 둔 상태에서도 동작합니다. 코드 편집기나 숫자 칸에 입력 중일 때는 그 칸이 Delete·F 같은 키를 먼저 씁니다. 실행 중에는 Shift+F5(Stop)와 디버거 키만 에디터가 가져가고 나머지 키는 게임에 갑니다. 버튼에 마우스를 올리면 단축키가 표시됩니다.
+단축키는 Viewport를 클릭해 둔 상태에서도 동작합니다. 숫자나 글자 칸에 입력 중일 때는 그 칸이 Delete·F 같은 키를 먼저 씁니다. 실행 중에는 Shift+F5(Stop)와 디버거 키만 에디터가 가져가고 나머지 키는 게임에 갑니다. 버튼에 마우스를 올리면 단축키가 표시됩니다.
 
 조명·카메라·데칼·오디오는 **지금 보는 화면 3 m 앞**에 생깁니다. Camera는 지금 보는 위치와 방향 그대로 놓입니다. 모델과 프리팹 배치는 이전과 같습니다. 게임플레이 키는 프로젝트 Ruby 설정을 따릅니다.
 
@@ -977,7 +994,7 @@ Windows x64 대상이며 Windows 10/11 시스템 파일과 GPU 드라이버는 �
 
 스켈레탈은 자산당 128개 rig 노드, 정점당 4개 bone influence, 128 clips, 클립당 384 tracks, track당 10000 keys, primitive당 최대 12 morph를 지원합니다. 원본의 뼈·UV·재질·표정·클립이 준비되어야 자연스러운 결과를 낼 수 있습니다.
 
-현재 없는 기능에는 대형 맵 스트리밍, Mega Geometry 계층 LOD/스트리밍 전체 통합, FBX/BLEND 직접 가져오기, 완전한 strand/cloth 솔버, 고급 시각 게임 UI 편집기, Ruby 줄별 디버거·자동 완성, NavMesh 경로 탐색, 모든 외부 플러그인 자동 패키징, 자동 업데이트가 있습니다. 이 문서는 현재 동작을 설명하며 미구현 기능을 사용할 수 있다고 표시하지 않습니다.
+현재 없는 기능에는 대형 맵 스트리밍, Mega Geometry 계층 LOD/스트리밍 전체 통합, FBX/BLEND 직접 가져오기, 완전한 strand/cloth 솔버, 고급 시각 게임 UI 편집기, NavMesh 경로 탐색, 모든 외부 플러그인 자동 패키징, 자동 업데이트가 있습니다. 이 문서는 현재 동작을 설명하며 미구현 기능을 사용할 수 있다고 표시하지 않습니다.
 
 | 더 자세히 볼 문서 | 내용 |
 |---|---|

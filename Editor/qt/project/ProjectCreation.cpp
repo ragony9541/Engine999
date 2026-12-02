@@ -80,5 +80,12 @@ void CreateProjectFromTemplate(const std::filesystem::path& bin,const std::files
  if(source->assets)std::filesystem::copy(bin/Path(source->scene).parent_path()/"Assets",folder/"Assets",std::filesystem::copy_options::recursive|std::filesystem::copy_options::skip_existing);
  if(templateId=="starter")std::filesystem::copy_file(bin/"Assets/Studio/Spin.rb",folder/"Scripts/Spin.rb",std::filesystem::copy_options::skip_existing);
  // Every new project starts with the latest default graphics script.
- std::filesystem::copy_file(bin/"Assets/Studio/Engine.rb",folder/"Scripts/Engine.rb",std::filesystem::copy_options::skip_existing);}
+ std::filesystem::copy_file(bin/"Assets/Studio/Engine.rb",folder/"Scripts/Engine.rb",std::filesystem::copy_options::skip_existing);
+ AddAiSkillBook(bin,folder);}
+int AddAiSkillBook(const std::filesystem::path& bin,const std::filesystem::path& folder){
+ const auto book=bin/"Assets/Studio/AiSkillBook";if(!std::filesystem::is_directory(book))return 0;int added=0;
+ for(auto& entry:std::filesystem::recursive_directory_iterator(book)){if(!entry.is_regular_file())continue;
+  const auto target=folder/entry.path().lexically_relative(book);if(std::filesystem::exists(target))continue;
+  std::filesystem::create_directories(target.parent_path());std::filesystem::copy_file(entry.path(),target);++added;}
+ return added;}
 }

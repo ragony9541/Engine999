@@ -6,7 +6,7 @@
 
 Release Editor.exe를 열면 프로젝트 선택 창이 먼저 표시된다. 최근 프로젝트를 선택하거나 `.e999project`를 연다. 새 프로젝트는 빈 폴더에 만든다. 임시 그래픽 테스트도 가능하지만 실제 개발을 계속하려면 Save all로 영구 폴더에 저장한다.
 
-프로젝트 파일 또는 프로젝트 파일이 하나 들어 있는 폴더를 에디터에 끌어 놓아도 열린다. Project → Open project folder로 탐색기를 열고, 외부에서 프로젝트 메타데이터를 변경했다면 Reload project from disk를 사용한다. 잘못된 프로젝트를 선택하면 현재 프로젝트를 유지한다. 다시 열면 이전에 열었던 프로젝트 내부 파일 탭이 복원된다.
+프로젝트 파일 또는 프로젝트 파일이 하나 들어 있는 폴더를 에디터에 끌어 놓아도 열린다. Project → Open project folder로 탐색기를 열고, 외부에서 프로젝트 메타데이터를 변경했다면 Reload project from disk를 사용한다. 잘못된 프로젝트를 선택하면 현재 프로젝트를 유지한다.
 
 Scripts에는 Ruby 코드, Assets에는 프로젝트 리소스를 둔다. Save all은 열린 파일과 프로젝트를 저장한다. Ctrl+S는 현재 파일, Ctrl+Shift+S는 전체 저장이다. 저장 충돌 방지·이전 저장 백업·30초 간격 미저장 텍스트 복구는 [EditorSaving.md](EditorSaving.md)를 참조한다. 복구용 자동 스냅샷은 실제 파일을 자동 저장하는 기능과 다르다.
 
