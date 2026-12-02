@@ -239,7 +239,31 @@ def configure_graphics
   graphics.rt.sun_intensity = 1.0 # 0..100. 태양·하늘 밝기 배율.
   graphics.rt.sky_haze = 1.0 # 0..10. 대기 에어로졸(뿌연 정도, 해 주변 광륜).
   graphics.rt.sun_size = 0.53 # 0.1..5도. 태양 겉보기 지름. 클수록 그림자 가장자리가 부드러움.
-  graphics.rt.clouds = 0.0 # 0..1. sky = true일 때 구름 덮임 정도. 하늘(배경·간접광)에 그려짐(1024x512, 바꿀 때 CPU 수 ms). 구름 그림자와 태양 가림은 없음.
+  graphics.rt.clouds = 0.0 # 0..1. sky = true일 때 구름 덮임 정도. volumetric_clouds = true면 입체 구름층, false면 하늘 텍스처에 그린 평면 구름(1024x512, 바꿀 때 CPU 수 ms, 그림자 없음).
+  # 입체 구름(RT 전용, Horizon Zero Dawn 방식): 고도 1500~3300 m 구름층을 카메라 광선과 거울 반사에서 레이마칭하고, 햇빛에 구름 그림자를 줍니다.
+  # 구름 그림자는 직사광·안개 빛줄기(fog)·ReSTIR에 모두 적용되어 구름 사이로 빛기둥이 생깁니다. clouds > 0이어야 보입니다. 4K/DLSS Quality 하늘 화면에서 약 1 ms.
+  # 켜면 하늘 텍스처에는 구름을 그리지 않아 흐린 날 하늘빛(간접광)은 맑은 하늘 기준입니다.
+  graphics.rt.volumetric_clouds = true # true: 입체 구름 + 구름 그림자. false: 기존 평면 구름.
+  graphics.rt.cloud_density = 1.0 # 0..4. 구름 밀도(두껍고 어두운 구름일수록 큼).
+  graphics.rt.cloud_wind = 8.0 # 0..100 m/s. 구름이 흐르는 속도(wind = true일 때 시간 진행).
+  graphics.rt.cloud_shadow = 0.8 # 0..1. 구름 그림자 세기. 0이면 그림자 없음.
+  # 룩·필름(RT 전용): 톤매핑 앞뒤의 색과 빛 스타일. 프로젝트 화면 분위기를 한 줄로 바꿀 때 씁니다.
+  graphics.rt.look = :natural # :natural(기존 화면) / :vivid(양지 따뜻·음지 청록, 밝은 쪽 확장) / :daylight / :summer(밝고 가벼운 한낮) / :golden_hour(저녁 전 따뜻한 빛) / :teal_orange(영화 청록·주황) / :bleach_bypass(색 빠진 강한 대비) / :cross_process(밝은 쪽 황록·어두운 쪽 파랑) / :game(선명하고 어두운 곳이 잘 보임).
+  graphics.rt.film = :none # 필름 색 스타일: :none / :portra(부드럽고 따뜻한 피부) / :ektar(선명) / :vision3(차갑고 부드러운 영화 필름) / :velvia(고채도) / :provia(깨끗한 중립) / :eterna(차분한 저채도) / :split_tone(밝은 쪽 따뜻·그늘 차갑게). 각 필름의 공개 설명을 근사한 값.
+  graphics.rt.film_strength = 1.0 # 0..1. 필름 스타일을 원본과 섞는 비율.
+  graphics.rt.film_grain = 0.0 # 0..1. 필름 그레인(중간 밝기에서 가장 강함, 매 프레임 변함). camera = true면 ISO가 높을수록 커짐.
+  # 물리 카메라(RT 전용): camera = true면 조리개·셔터·ISO가 심도(lens_radius 대신 초점거리/2N), 모션블러(shutter_fraction 대신 셔터 x 60fps), 그레인을 정합니다.
+  # auto_exposure = true면 밝기는 자동 노출이 정하고(조리개 우선), false면 EV100 수동 노출: f/16·1/100초·ISO 100 = exposure 0(맑은 낮). f/2.8·1/60초·ISO 100은 약 +5.7 EV(실내).
+  graphics.rt.camera = false # true로 켬. 심도·모션블러는 dof / motion_blur = true일 때만 보입니다.
+  graphics.rt.aperture = 2.8 # f/0.7..32. 작을수록 배경이 흐리고(심도) 밝음.
+  graphics.rt.shutter_speed = 0.0166667 # 1/16000..30초(0.0166667 = 1/60초). 길수록 모션블러가 길고 밝음. 스크립트에서 1/60처럼 정수끼리 나누면 0이 되어 거부되니 1.0/60처럼 씁니다.
+  graphics.rt.iso = 100.0 # 25..409600. 높을수록 밝고 그레인이 커짐.
+  graphics.rt.focal_length = 35.0 # 4..1200 mm. 조리개 지름(초점거리/조리개)을 정합니다. 화각은 카메라 FOV가 정합니다.
+  graphics.rt.aperture_blades = 0 # 0 = 원형 보케, 3..16 = 조리개 날 수(다각형 보케).
+  # 렌즈(RT 전용): 실제 렌즈의 성격. 비네팅(cos^4 자연 감광 + 기계적 가림, 조리개를 열수록 강함), 방사 왜곡(Brown 모델, 화면을 채우도록 확대), 배율 색수차,
+  # 화면 가장자리 고양이 눈 보케(광학 비네팅), 렌즈 플레어(밝은 곳이 화면 중심을 지나 반사된 고스트와 헤일로), 아나모픽 가로 줄.
+  graphics.rt.lens = :none # :none(깨끗한 기존 화면) / :modern(약한 비네팅·플레어) / :vintage(소용돌이 보케, 따뜻한 플레어, 강한 비네팅) / :anamorphic(세로 타원 보케, 파란 가로 줄) / :wide(배럴 왜곡) / :fisheye(강한 배럴 왜곡).
+  graphics.rt.lens_flare = 1.0 # 0..2. 렌즈 플레어·가로 줄 세기(lens가 :none이면 효과 없음).
   # HDR 출력(RT 전용): Windows 설정에서 HDR이 켜진 모니터일 때만 동작하고, 아니면 SDR을 유지합니다. Raster로 바꾸면 SDR로 돌아갑니다.
   graphics.rt.hdri_map = "" # sky = false일 때 이 HDRI 파노라마("Assets/....hdr" / ".exr", 2:1)가 하늘(배경·간접광)이 됨. "" = 기본 그라데이션. 1024x512로 변환.
   graphics.rt.hdri_intensity = 1.0 # 0..10. HDRI 밝기.

@@ -5,6 +5,7 @@
 #include <map>
 #include "Engine/gameplay/GameServices.h"
 #include "Engine/core/Gamepad.h"
+#include "Engine/renderer/scene/Cinema.h"
 namespace e999 {
 enum class RendererMode { Raster, RayTracing };
 enum class PreviewScene { Gallery, Features, Materials };
@@ -26,6 +27,8 @@ struct EngineControls {
  bool rtAutoExposure=false,rtColorGrading=false;float rtAutoExposureSpeed=1.5f,rtSaturation=1,rtContrast=1,rtTemperature=0;bool rtLocalExposure=false;float rtLocalExposureStrength=.4f;
  bool rtSky=false;float rtTimeOfDay=10,rtSunAzimuth=0,rtLatitude=40,rtSunIntensity=1,rtSkyHaze=1,rtSunSize=.53f,rtClouds=0;
  bool rtHdr=false;float rtHdrPaperWhite=200,rtHdrPeak=1000;
+ // graphics.rt.look / film / camera / lens / volumetric clouds (Cinema.h).
+ RtCinema rtCinema;
  float rtMegaGeometryError=1;
  float rtExposure=0;bool rtGi=true,rtDenoise=true,rtRayReconstruction=false,rtNrd=false,rtReGir=false,rtReStirPt=false,rtMegaGeometry=false,rtReStirDi=false,rtReStirGi=false;unsigned rtBounces=3;
  bool vsync=false, bloom=true, ao=false, gtao=true, ssr=false, taa=true;

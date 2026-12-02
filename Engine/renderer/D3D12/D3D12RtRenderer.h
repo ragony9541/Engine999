@@ -3,6 +3,8 @@
 #include <cmath>
 #include "D3D12RaytracingScene.h"
 #include "Engine/renderer/scene/Atmosphere.h"
+#include "Engine/renderer/scene/Cinema.h"
+#include "Engine/renderer/scene/SkyImage.h"
 #include "Engine/renderer/resources/HdrImage.h"
 #include "Engine/renderer/FluidPass.h"
 #include <DirectXMath.h>
@@ -115,6 +117,12 @@ bool HdriActive()const{return m_Hdri&&!m_AtmosphereSettings.enabled;}
     void SetAdvancedGlass(bool enabled,float dispersion);
     void SetAdvancedVolume(bool enabled,float heightFalloff,float noiseAmount,float anisotropy,unsigned bounces);
     void SetDepthOfField(bool enabled,float focusDistance,float lensRadius);
+    // Looks, film, physical camera, lens character and volumetric clouds (Cinema.h). The camera replaces the lens radius
+    // (focal length / 2N), the shutter fraction (shutter x 60 fps) and, without auto exposure, the manual exposure.
+    // Volumetric clouds replace the clouds painted into the sky texture, so toggling them rebuilds the sky (context: its size may change).
+    void SetCinema(D3D12CommandContext& context,const RtCinema& cinema){cinema.Validate();const bool skyChange=cinema.volumetricClouds!=m_Cinema.volumetricClouds;m_Cinema=cinema;
+        if(skyChange&&m_AtmosphereSettings.enabled&&m_AtmosphereSettings.clouds>0){EnsureSkySize(&context);m_CloudLut=CloudyAtmosphere()?CloudySkyLut(m_Atmosphere,m_AtmosphereSettings.clouds,m_SkyWidth,m_SkyHeight):std::vector<DirectX::XMFLOAT4>{};++m_AtmosphereUpdates;m_Samples=0;}}
+    const RtCinema& Cinema()const{return m_Cinema;}
     void SetMotionBlur(D3D12CommandContext&,bool enabled,float shutterFraction);
     void SetMegaGeometryEnabled(D3D12CommandContext&,bool);
     UINT MegaGeometryClusters()const{return m_Acceleration.MegaGeometryClusters();}
@@ -196,7 +204,7 @@ private:
     bool m_AdvancedGlass=false;float m_GlassDispersion=0;
     bool m_AdvancedVolume=false;float m_VolumeHeightFalloff=.1f,m_VolumeNoise=.4f,m_VolumeAnisotropy=.3f;unsigned m_VolumeBounces=3;
     Microsoft::WRL::ComPtr<ID3D12Resource> m_VolumeHistory;
-    bool m_Dof=false,m_MotionBlur=false;float m_FocusDistance=6,m_LensRadius=.03f,m_ShutterFraction=.5f;
+    bool m_Dof=false,m_MotionBlur=false;float m_FocusDistance=6,m_LensRadius=.03f,m_ShutterFraction=.5f;RtCinema m_Cinema;
     std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>,4> m_PtStates;
     Microsoft::WRL::ComPtr<ID3D12Resource> m_PtReservoirs;bool m_ReStirPt=false,m_MegaGeometry=false;UINT64 m_PtDispatches=0;
     std::unique_ptr<D3D12Nrd> m_Nrd;bool m_UseNrd=false;
@@ -223,7 +231,7 @@ private:
     // use are copied (A-6). Static large scenes no longer re-upload every object each frame.
     std::array<void*,2> m_ObjectMapped{};std::array<std::vector<UINT>,2> m_ObjectDirty;std::array<std::vector<unsigned char>,2> m_ObjectDirtyFlag;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_Frames,m_Times;
-    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_SkyLut;Microsoft::WRL::ComPtr<ID3D12Resource> m_SkyTexture;D3D12_RESOURCE_STATES m_SkyTextureState=D3D12_RESOURCE_STATE_COMMON;UINT64 m_SkyTextureVersion=0;AtmosphereSettings m_AtmosphereSettings;AtmosphereState m_Atmosphere;UINT64 m_AtmosphereUpdates=0;std::shared_ptr<const HdrImage> m_Hdri;float m_HdriIntensity=1,m_HdriRotation=0;std::vector<DirectX::XMFLOAT4> m_HdriLut,m_SkyUpload;UINT m_SkyWidth=AtmosphereState::LutWidth,m_SkyHeight=AtmosphereState::LutHeight;void CreateSkyResources(UINT width,UINT height);std::vector<DirectX::XMFLOAT4> m_CloudLut;bool CloudyAtmosphere()const{return m_AtmosphereSettings.enabled&&m_AtmosphereSettings.clouds>0;}void EnsureSkySize(D3D12CommandContext* context);
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_SkyLut;Microsoft::WRL::ComPtr<ID3D12Resource> m_SkyTexture;D3D12_RESOURCE_STATES m_SkyTextureState=D3D12_RESOURCE_STATE_COMMON;UINT64 m_SkyTextureVersion=0;AtmosphereSettings m_AtmosphereSettings;AtmosphereState m_Atmosphere;UINT64 m_AtmosphereUpdates=0;std::shared_ptr<const HdrImage> m_Hdri;float m_HdriIntensity=1,m_HdriRotation=0;std::vector<DirectX::XMFLOAT4> m_HdriLut,m_SkyUpload;UINT m_SkyWidth=AtmosphereState::LutWidth,m_SkyHeight=AtmosphereState::LutHeight;void CreateSkyResources(UINT width,UINT height);std::vector<DirectX::XMFLOAT4> m_CloudLut;bool CloudyAtmosphere()const{return m_AtmosphereSettings.enabled&&m_AtmosphereSettings.clouds>0&&!m_Cinema.volumetricClouds;}void EnsureSkySize(D3D12CommandContext* context);
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,2> m_DecalBuffers;std::unordered_map<const Texture*,UINT> m_DecalSlots;
     float m_MegaGeometryError=1;bool m_Hdr=false;float m_HdrPaperWhite=200,m_HdrPeak=1000;
     bool m_SceneLobes=false;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_LobesState;

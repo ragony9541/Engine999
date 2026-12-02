@@ -90,8 +90,8 @@ struct LightGpu { XMFLOAT4 positionRange,colorIntensity,directionInner,options; 
 // strength, fade, texture slots, and the box's world U/V axes for normal mapping. 128 bytes.
 struct DecalGpu { XMFLOAT4 rows[3]; XMFLOAT4 color,material; XMUINT4 textures; XMFLOAT4 axisU,axisV; };
 static_assert(sizeof(DecalGpu)==128);
-struct FrameGpu { XMFLOAT4X4 inverse; XMFLOAT4 eye,parameters; XMFLOAT4 counts;XMFLOAT4X4 current,previous;XMFLOAT4 jitter,previousEye,pathOptions,lightingOptions,diOptions; XMFLOAT4 giOptions,postOptions,fogOptions,cameraForward,nrdOptions,regirOptions,ptOptions,lensOptions,motionOptions,volumeOptions,glassOptions,sharcOptions,skinOptions,exposureOptions,gradeOptions,sunDirection,sunIrradiance,skyOptions,hdrOptions,fluidOptions,toonOptions; };
-static_assert(sizeof(ObjectGpu)==368 && sizeof(LightGpu)==64 && sizeof(FrameGpu)==656);
+struct FrameGpu { XMFLOAT4X4 inverse; XMFLOAT4 eye,parameters; XMFLOAT4 counts;XMFLOAT4X4 current,previous;XMFLOAT4 jitter,previousEye,pathOptions,lightingOptions,diOptions; XMFLOAT4 giOptions,postOptions,fogOptions,cameraForward,nrdOptions,regirOptions,ptOptions,lensOptions,motionOptions,volumeOptions,glassOptions,sharcOptions,skinOptions,exposureOptions,gradeOptions,sunDirection,sunIrradiance,skyOptions,hdrOptions,fluidOptions,toonOptions,cinemaLook,cinemaLens,cinemaFlare,cinemaBokeh,cloudOptions,cloudLayer; };
+static_assert(sizeof(ObjectGpu)==368 && sizeof(LightGpu)==64 && sizeof(FrameGpu)==752);
 }
 D3D12RtRenderer::D3D12RtRenderer(const D3D12Device& device,bool omm,UINT ommLevel):m_Device(device.GetDevice()),m_Dlss(device.Dlss()),m_Omm(omm),m_OmmLevel(ommLevel) {
     if(ommLevel>8)throw std::invalid_argument("OMM subdivision level must be 0..8");
@@ -513,7 +513,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     // so a stationary SR camera must keep NRD instead of switching to raw samples.
     const bool settled=!m_ActiveQuality&&m_Accumulate&&m_Samples>=16&&std::memcmp(&vp,&m_LastVp,sizeof(vp))==0;const bool nrd=m_UseNrd&&!rr&&!settled;const bool filter=m_Denoise&&!rr&&!nrd;
     frame.skinOptions={m_SkinRandomWalk?1.f:0.f,m_SkinMeanFreePath,m_SkinAnisotropy,float(m_SkinSteps)};frame.lightingOptions={float(m_EmissiveCount),float(m_TextureFilter),m_Character?1.f:0.f,m_Ctf?1.f:0.f};frame.pathOptions={m_DiffuseGi?1.f:0.f,float(m_Bounces),(filter||nrd)?1.f:0.f,rr?1.f:0.f};frame.eye={eye.x,eye.y,eye.z,1}; frame.counts.x=float(scene.GetLights().size());
-    frame.counts.y=std::exp2(m_ExposureEV);frame.counts.z=float(m_Width);frame.counts.w=float(m_Height);frame.current=vp;frame.previous=m_HasHistory?m_LastVp:vp;frame.previousEye={m_HasHistory?m_PreviousEye.x:eye.x,m_HasHistory?m_PreviousEye.y:eye.y,m_HasHistory?m_PreviousEye.z:eye.z,1};
+    frame.counts.y=std::exp2(m_Cinema.camera&&!m_AutoExposure?std::clamp(m_ExposureEV+m_Cinema.CameraEv(),-14.f,14.f):m_ExposureEV);frame.counts.z=float(m_Width);frame.counts.w=float(m_Height);frame.current=vp;frame.previous=m_HasHistory?m_LastVp:vp;frame.previousEye={m_HasHistory?m_PreviousEye.x:eye.x,m_HasHistory?m_PreviousEye.y:eye.y,m_HasHistory?m_PreviousEye.z:eye.z,1};
     auto halton=[](UINT n,UINT base){float result=0,f=1;while(n){f/=base;result+=f*(n%base);n/=base;}return result;};bool guides=bool(m_Depth);frame.jitter={halton(UINT(m_Serial%64)+1,2)-.5f,halton(UINT(m_Serial%64)+1,3)-.5f,(m_ActiveQuality||(m_NativeHair&&m_HairReconstruction))?1.f:0.f,guides?1.f:0.f};bool reset=!m_HasHistory||XMVectorGetX(XMVector3Length(XMLoadFloat3(&eye)-XMLoadFloat3(&m_PreviousEye)))>3;
     if(scene.GetLights().size()>RT_MAX_LIGHTS)throw std::runtime_error("RT scene exceeds 16384 local lights.");
     // Light grid above RT_FULL_LIGHT_LOOP lights (RtSceneLimits.h): every point then only considers the lights that can reach it.
@@ -540,7 +540,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     }
     frame.diOptions={m_ReStir?1.f:0.f,reset?0.f:1.f,float(m_Serial%2),float(m_EmissiveTriangleCount)};
     frame.cameraForward={vp._14,vp._24,vp._34,0};frame.nrdOptions={nrd?1.f:0.f,0,0,0};frame.regirOptions={m_ReGir?1.f:0.f,lightGrid?1.f:0.f,0,0};frame.ptOptions={m_ReStirPt&&m_DiffuseGi&&m_Bounces>1?1.f:0.f,objectsChanged?1.f:0.f,m_GiPtTemporal?1.f:0.f,float(m_Serial%m_PtMotionRing+16*m_PtMotionRing)};
-    frame.lensOptions={m_FocusDistance,m_Dof?m_LensRadius:0.f,0,0};frame.motionOptions={m_MotionBlur?m_ShutterFraction:0.f,64,0,0};
+    frame.lensOptions={m_FocusDistance,m_Dof?(m_Cinema.camera?m_Cinema.ApertureRadius():m_LensRadius):0.f,0,0};frame.motionOptions={m_MotionBlur?(m_Cinema.camera?std::min(1.f,m_Cinema.shutterSpeed*60):m_ShutterFraction):0.f,64,0,0};
     frame.fogOptions={m_Fog?m_FogDensity:0.f,m_FogStart,.9f,m_AdvancedVolume?m_VolumeAnisotropy:0.f};frame.glassOptions={m_AdvancedGlass?1.f:0.f,m_AdvancedGlass?m_GlassDispersion:0.f,0,0};frame.volumeOptions={m_AdvancedVolume?float(m_VolumeBounces):0.f,m_VolumeHeightFalloff,m_VolumeNoise,.15f};if(nrd&&m_Samples)frame.nrdOptions.z=float(m_Samples)/float(m_Samples+1);
     frame.postOptions={m_Bloom?m_BloomStrength:0.f,1.f,.5f,m_AutoExposure?1.f:0.f};
     frame.fluidOptions={m_FluidVolume?1.f:0.f,m_FluidCellSize,m_FluidEmission,.6f};frame.toonOptions={m_ToonOutline&&m_Character?1.f:0.f,m_PixelsPerMetre,0,0};
@@ -548,6 +548,12 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
      frame.exposureOptions={m_AutoExposureSpeed,dt,m_ExposureEV,m_ExposureReset?1.f:0.f};if(m_AutoExposure)m_ExposureReset=false;}
     frame.gradeOptions={m_Saturation,m_Contrast,m_Temperature,m_ColorGrading?1.f:0.f};
     frame.hdrOptions={m_Hdr?1.f:0.f,m_HdrPaperWhite/80,m_HdrPeak/m_HdrPaperWhite,m_LocalExposure?m_LocalExposureStrength:0.f};
+    {// Cinema (Cinema.h, RtCinema.hlsli / RtLook.hlsli). Grain grows with ISO in camera mode (ISO 100 = the set grain).
+     const auto& c=m_Cinema;const auto lens=LensOf(c.lens);const float grain=std::clamp(c.filmGrain*(c.camera?std::max(1.f,1+std::log2(c.iso/100)*.35f):1.f),0.f,1.f);
+     frame.cinemaLook={float(c.look),float(c.film),c.filmStrength,grain};frame.cinemaLens={lens.vignette,lens.distortion,lens.aberration,m_WindTime};
+     frame.cinemaFlare={lens.ghosts*c.lensFlare,lens.streak*c.lensFlare,lens.warmth,c.camera?c.aperture:2.8f};frame.cinemaBokeh={float(c.apertureBlades),.3f,lens.catEye,lens.squeeze};
+     const float coverage=c.volumetricClouds&&m_AtmosphereSettings.enabled?m_AtmosphereSettings.clouds:0.f;
+     frame.cloudOptions={coverage,c.cloudDensity,c.cloudShadow,m_WindTime*c.cloudWind};frame.cloudLayer={m_WindTime*c.cloudWind*.35f,m_WindTime,1500,1800};}
     {const bool hdri=HdriActive(),sky=m_AtmosphereSettings.enabled||hdri;const auto& a=m_Atmosphere;const bool sun=m_AtmosphereSettings.enabled&&(a.sunIrradiance.x+a.sunIrradiance.y+a.sunIrradiance.z)>0;
      frame.sunDirection={a.sunDirection.x,a.sunDirection.y,a.sunDirection.z,a.sunCosine};frame.sunIrradiance={a.sunIrradiance.x,a.sunIrradiance.y,a.sunIrradiance.z,sun?1.f:0.f};frame.skyOptions={sky?1.f:0.f,float(m_SkyWidth),float(m_SkyHeight),0};
      // Projected decals (skyOptions.w = count). Decals whose maps were not prepared draw untextured.
@@ -634,7 +640,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     // Toon outline at render resolution, before DLSS, so the upscaler anti-aliases it with the rest of the image.
     if(m_ToonOutline&&m_Character){barrier.UAV.pResource=nullptr;list->ResourceBarrier(1,&barrier);list->SetPipelineState(m_ToonOutlineState.Get());list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);}
     mark(6);if(m_Dlss&&(m_ActiveQuality||(m_Multiplier>1&&m_Dlss->GenerationSupported()))){for(auto* texture:{m_Radiance.Get(),m_Depth.Get(),m_Motion.Get()})transition(texture,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_GuideRead=true;if(m_ActiveQuality&&(filter||nrd)){transition(m_Filtered.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_FilterRead=true;}if(rr){for(auto& guide:m_RrGuides)transition(guide.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_RrRead=true;}m_Dlss->Evaluate(list,(filter||nrd)?m_Filtered.Get():m_Radiance.Get(),m_Depth.Get(),m_Motion.Get(),m_Upscaled.Get(),vp,frame.previous,eye,frame.jitter.x,frame.jitter.y,reset,m_RrGuides[0].Get(),m_RrGuides[1].Get(),m_RrGuides[2].Get(),m_RrGuides[3].Get());}
-    mark(7);const bool bloom=(m_Bloom&&m_BloomStrength>0)||(m_LocalExposure&&m_LocalExposureStrength>0); /* the pyramid also carries local exposure luminance */const bool blur=m_MotionBlur&&m_ShutterFraction>0;
+    mark(7);const bool bloom=(m_Bloom&&m_BloomStrength>0)||(m_LocalExposure&&m_LocalExposureStrength>0)||(m_Cinema.lensFlare>0&&(LensOf(m_Cinema.lens).ghosts>0||LensOf(m_Cinema.lens).streak>0)); /* the pyramid also carries local exposure luminance */const bool blur=m_MotionBlur&&m_ShutterFraction>0;
     // Native + FG exposes radiance as an SDK SRV; post-processing reads it as UAV, then restores it.
     const bool post=m_AutoExposure||m_ColorGrading||m_Hdr;
     const bool fluid=bool(m_FluidPass);const bool restoreRadiance=m_GuideRead&&!m_ActiveQuality&&!filter&&!nrd&&(bloom||blur||post||fluid);

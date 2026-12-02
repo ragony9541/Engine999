@@ -67,6 +67,12 @@ cbuffer Frame : register(b0) {
     float4 hdrOptions; // scRGB HDR output, paper white / 80 nits, peak / paper white
     float4 fluidOptions; // NVIDIA Flow volume: enabled, Flow cell size (m), emission scale, smoke albedo
     float4 toonOptions; // toon outline pass enabled, render pixels per metre at 1 m
+    float4 cinemaLook; // look, film, film strength, grain (RtLook.hlsli)
+    float4 cinemaLens; // vignette, distortion k1, lateral aberration, frame time (s)
+    float4 cinemaFlare; // ghost strength, anamorphic streak strength, flare warmth, aperture f-number
+    float4 cinemaBokeh; // aperture blades (0 round), blade rotation, cat-eye strength, squeeze
+    float4 cloudOptions; // coverage (0 off), density scale, shadow strength, wind offset x (RtCinema.hlsli)
+    float4 cloudLayer; // wind offset z, time, base altitude, thickness
 };
 // Projected decals (C-7). rows: world -> unit box; color.a opacity; material: roughness,
 // metallic, normal strength, fade; textures: albedo / normal table slots; axisU/V for normals.
@@ -136,6 +142,7 @@ void SkyLightSample(uint k,inout uint seed,out float3 direction,out float3 radia
     [branch]if(k==0){direction=SampleSun(seed);pdf=SunPdf();radiance=sunIrradiance.rgb*pdf;distance=20000;}
     else{direction=SampleSky(seed);pdf=SkyPdf(direction);radiance=Sky(direction);distance=300;}
 }
+#include "RtCinema.hlsli"
 // BSDF-sampled rays that leave the scene: sun disk weighted against sun NEE (noNee: no NEE was taken).
 float PowerHeuristic(float a,float b);
 float3 SunMiss(float3 d,float bsdfPdf,bool noNee){[branch]if(sunIrradiance.w<.5)return 0;return SunDisk(d)*(noNee?1:PowerHeuristic(bsdfPdf,SunPdf()));}
@@ -599,6 +606,8 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
         q.TraceRayInline(scene,RAY_FLAG_NONE,1,ray); while(q.Proceed()){if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE&&AcceptAlpha(q.CandidateInstanceID(),(q.CandidatePrimitiveIndex()+q.CandidateGeometryIndex()),q.CandidateTriangleBarycentrics()))q.CommitNonOpaqueTriangleHit();}
         if(q.CommittedStatus()==COMMITTED_NOTHING) {
             float3 sky=Sky(ray.Direction)*(previousDelta?1:PowerHeuristic(previousPdf,SkyPdf(ray.Direction)))+SunMiss(ray.Direction,previousPdf,previousDelta);
+            // Volumetric clouds in front of the sky for camera rays and mirror-like reflections.
+            [branch]if(CloudsOn()&&(bounce==0||previousDelta)){const float4 cloud=CloudMarch(ray.Origin,ray.Direction,seed);sky=sky*cloud.a+cloud.rgb;}
 #if SHARC_UPDATE
             SharcUpdateMiss(cache,cacheState,sky);
 #endif
@@ -879,7 +888,7 @@ RayDesc CameraRay(uint2 pixel,inout uint seed){
     float2 ndc=(float2(pixel)+.5+jitter)/parameters.xy*float2(2,-2)+float2(-1,1);
     float4 farPoint=mul(float4(ndc,1,1),inverseVp);
     RayDesc ray; ray.Origin=eye.xyz; ray.Direction=normalize(farPoint.xyz/farPoint.w-eye.xyz); ray.TMin=.01; ray.TMax=300;
-    if(lensOptions.y>0){float3 forward=normalize(cameraForward.xyz),right=normalize(float3(currentVp._11,currentVp._21,currentVp._31)),up=normalize(float3(currentVp._12,currentVp._22,currentVp._32));float radius=sqrt(Random(seed))*lensOptions.y,angle=6.2831853*Random(seed);float3 focalPoint=ray.Origin+ray.Direction*(lensOptions.x/max(dot(ray.Direction,forward),1e-5));ray.Origin+=right*radius*cos(angle)+up*radius*sin(angle);ray.Direction=normalize(focalPoint-ray.Origin);}
+    if(lensOptions.y>0){float3 forward=normalize(cameraForward.xyz),right=normalize(float3(currentVp._11,currentVp._21,currentVp._31)),up=normalize(float3(currentVp._12,currentVp._22,currentVp._32));const float2 aperture=ApertureSample(seed,ndc)*lensOptions.y;float3 focalPoint=ray.Origin+ray.Direction*(lensOptions.x/max(dot(ray.Direction,forward),1e-5));ray.Origin+=right*aperture.x+up*aperture.y;ray.Direction=normalize(focalPoint-ray.Origin);}
     return ray;
 }
 #if SHARC_UPDATE
@@ -1120,13 +1129,15 @@ void ToonOutlineMain(uint3 dispatch:SV_DispatchThreadID){
     // DLSS RR: the line is a dark material, not dark lighting it would smooth away as noise.
     if(pathOptions.w>.5){rrDiffuseAlbedo[pixel]=float4(lerp(rrDiffuseAlbedo[pixel].rgb,.04.xxx,cover),1);rrSpecularAlbedo[pixel]=float4(lerp(rrSpecularAlbedo[pixel].rgb,0,cover),1);}
 }
+#include "RtLook.hlsli"
 [numthreads(8,8,1)]
 void ToneMain(uint3 dispatch:SV_DispatchThreadID){
-    uint2 pixel=dispatch.xy;if(any(pixel>=uint2(counts.zw)))return;float3 color=PostHdr(pixel)*SceneExposure();
-    color*=LocalExposure((float2(pixel)+.5)/counts.zw,color);
-    if(postOptions.x>0){float3 bloom=0;float2 uv=(float2(pixel)+.5)/counts.zw;for(uint level=0;level<6;++level)bloom+=BloomAt(level,uv);color+=bloom*(postOptions.x/6);}
+    uint2 pixel=dispatch.xy;if(any(pixel>=uint2(counts.zw)))return;const float2 uv=(float2(pixel)+.5)/counts.zw;float3 color=LensHdr(pixel)*SceneExposure();
+    color*=LocalExposure(uv,color);
+    if(postOptions.x>0){float3 bloom=0;for(uint level=0;level<6;++level)bloom+=BloomAt(level,uv);color+=bloom*(postOptions.x/6);}
+    color=LookScene((color+LensFlare(uv))*Vignette(uv));
     [branch]if(hdrOptions.x>.5){outputImage[pixel]=float4(HdrDisplay(WhiteBalance(color))*hdrOptions.y,1);return;}
-    outputImage[pixel]=float4(saturate(Srgb(Grade(Filmic(WhiteBalance(color))))+Dither(pixel)/255),1);
+    outputImage[pixel]=float4(saturate(Srgb(LookDisplay(Grade(Filmic(WhiteBalance(color))),pixel))+Dither(pixel)/255),1);
 }
 
 // RT-owned edge-aware spatial filter. Raw accumulation is never fed back from filtered pixels.

@@ -17,4 +17,5 @@ float3 ShadowTransmittanceFrame(float3 origin,float3 target,bool previous){if(gl
 }
 
 // Current-frame shadows also pass through NVIDIA Flow smoke (RtFluid.hlsli).
-float3 ShadowTransmittance(float3 origin,float3 target){float3 v=ShadowTransmittanceFrame(origin,target,false);return any(v>0)?v*FluidShadow(origin,target):v;}
+// Rays toward the sun (20 km samples) also pass under the volumetric cloud layer (RtCinema.hlsli).
+float3 ShadowTransmittance(float3 origin,float3 target){float3 v=ShadowTransmittanceFrame(origin,target,false);[branch]if(any(v>0)){v*=FluidShadow(origin,target);[branch]if(CloudsOn()&&dot(target-origin,target-origin)>1e8)v*=CloudShadow(origin);}return v;}
