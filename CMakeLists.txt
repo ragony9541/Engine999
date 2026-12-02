@@ -132,6 +132,7 @@ add_library(EngineRuntime STATIC
     Engine/authoring/ProjectDocument.cpp
     Engine/scripting/RubyRunner.h
     Engine/scripting/RubyRunner.cpp
+    Engine/scripting/NativeModule.cpp
     Engine/core/FileSystem.cpp
     Engine/core/FileSystem.h
     Engine/core/Input.cpp
@@ -751,6 +752,9 @@ add_dependencies(Editor StudioAssets)
 add_custom_target(EditorAssets ALL
  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Editor" "$<TARGET_FILE_DIR:Editor>/Assets/Editor" VERBATIM)
 add_dependencies(Editor EditorAssets)
+add_custom_target(EngineSdk ALL
+ COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Sdk" "$<TARGET_FILE_DIR:Editor>/Sdk" VERBATIM)
+add_dependencies(Editor EngineSdk)
 add_custom_target(EditorDocs ALL
  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Docs" "$<TARGET_FILE_DIR:Editor>/Docs" VERBATIM)
 add_dependencies(Editor EditorDocs)
@@ -1109,6 +1113,15 @@ if(BUILD_TESTING)
  endif()
  add_test(NAME ScriptBreakpointTests COMMAND ScriptBreakpointTests)
  set_tests_properties(ScriptBreakpointTests PROPERTIES TIMEOUT 120)
+ add_executable(NativeModuleTests Tests/NativeModuleTests.cpp)
+ target_sources(NativeModuleTests PRIVATE Engine/core/GameRuntime.manifest)
+ target_link_libraries(NativeModuleTests PRIVATE EngineRuntime)
+ add_dependencies(NativeModuleTests StudioAssets EngineSdk)
+ if(TARGET RubyRuntime)
+  add_dependencies(NativeModuleTests RubyRuntime)
+ endif()
+ add_test(NAME NativeModuleTests COMMAND NativeModuleTests)
+ set_tests_properties(NativeModuleTests PROPERTIES TIMEOUT 300)
  set_tests_properties(GameplayRuntimeTests PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
  add_executable(RubyProtocolScaleTests Tests/RubyProtocolScaleTests.cpp)
  target_link_libraries(RubyProtocolScaleTests PRIVATE EngineRuntime)

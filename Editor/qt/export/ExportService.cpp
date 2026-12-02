@@ -3,6 +3,7 @@
 #include <fstream>
 #include <sstream>
 #include "Engine/authoring/ProjectDocument.h"
+#include "Engine/scripting/NativeModule.h"
 #include "Engine/gameplay/GameServices.h"
 #include "Engine/renderer/resources/TextureCooking.h"
 #include <windows.h>
@@ -106,7 +107,7 @@ ExportReport ExportService::Game(const std::filesystem::path& runtime,const std:
  // Neural Shading variant; rt.neural_shading falls back to the analytic BRDF on players' PCs.
  files.erase(std::remove_if(files.begin(),files.end(),[](const package::Source& file){return file.name=="Shaders/PureRtNeural.cso";}),files.end());
  TrimUnusedRuntimes(files,document.root/"Scripts");
- Add(files,metadata.path,"Project/Game.e999project");Add(files,EnsureGameIdentity(document.root),"Project/Game.id");Tree(files,document.root/"Scripts","Project/Scripts");Tree(files,document.root/"Assets","Project/Assets",false,true);
+ Add(files,metadata.path,"Project/Game.e999project");Add(files,EnsureGameIdentity(document.root),"Project/Game.id");Tree(files,document.root/"Scripts","Project/Scripts");{/* Native game module: built here when stale; the game ships only the DLL (sources stay in the project). */std::string nativeLog;if(std::filesystem::is_directory(document.root/"Native")){Need(NativeModule::EnsureBuilt(document.root,nativeLog),("Native C++ module did not build:\n"+nativeLog).c_str());Add(files,document.root/"Native/bin/Game.dll","Project/Native/bin/Game.dll");}}Tree(files,document.root/"Assets","Project/Assets",false,true);
  // Baked lighting is named after the scene (Lighting/<scene>.e999light). Ship every bake under its own
  // name and, because the main scene ships as Game.e999project, a Game.e999light copy of the main bake.
  {auto mainName=std::filesystem::u8path(document.session.sceneName.empty()?std::string("Scene"):document.session.sceneName).filename();mainName.replace_extension(".e999light");
@@ -119,7 +120,7 @@ namespace {
 std::vector<package::Source> EditorFiles(const std::filesystem::path& runtime){
  std::vector<package::Source> files;Runtime(files,runtime);Add(files,runtime/"Editor.exe","Editor.exe");Add(files,runtime/"HairConverter.exe","HairConverter.exe");Add(files,runtime/"mikktspace.license.txt","mikktspace.license.txt");Add(files,runtime/"EyeConverter.exe","EyeConverter.exe");Add(files,runtime/"GameLauncher.exe","GameLauncher.exe");Add(files,runtime/"GameExporter.exe","GameExporter.exe");Add(files,runtime/"Runtime/release.ready","Runtime/release.ready");
  for(auto& entry:std::filesystem::directory_iterator(runtime)){auto name=entry.path().filename().wstring();if(entry.is_regular_file()&&name.rfind(L"Qt6",0)==0&&entry.path().extension()==L".dll"&&name.find(L"d.dll")==std::wstring::npos)Add(files,entry.path(),package::Utf8(entry.path().filename()));}
- for(auto name:{"platforms","styles","imageformats","iconengines","networkinformation","tls"})Tree(files,runtime/name,name,false);Tree(files,runtime/"Assets/Editor","Assets/Editor");Tree(files,runtime/"Assets/Studio","Assets/Studio");Tree(files,runtime/"Assets/PhysicsDemo","Assets/PhysicsDemo",false);Tree(files,runtime/"Assets/PhysicsShowcase","Assets/PhysicsShowcase",false);Tree(files,runtime/"Assets/GameplayDemo","Assets/GameplayDemo",false);Tree(files,runtime/"Assets/GameSystemsDemo","Assets/GameSystemsDemo",false);Tree(files,runtime/"Assets/SkeletalDemo","Assets/SkeletalDemo",false);Tree(files,runtime/"Assets/GameplayAdvancedDemo","Assets/GameplayAdvancedDemo",false);Tree(files,runtime/"Assets/RtDlssDemo","Assets/RtDlssDemo",false);Tree(files,runtime/"Runtime/VC","Runtime/VC");
+ for(auto name:{"platforms","styles","imageformats","iconengines","networkinformation","tls"})Tree(files,runtime/name,name,false);Tree(files,runtime/"Assets/Editor","Assets/Editor");Tree(files,runtime/"Assets/Studio","Assets/Studio");Tree(files,runtime/"Assets/PhysicsDemo","Assets/PhysicsDemo",false);Tree(files,runtime/"Assets/PhysicsShowcase","Assets/PhysicsShowcase",false);Tree(files,runtime/"Assets/GameplayDemo","Assets/GameplayDemo",false);Tree(files,runtime/"Assets/GameSystemsDemo","Assets/GameSystemsDemo",false);Tree(files,runtime/"Assets/SkeletalDemo","Assets/SkeletalDemo",false);Tree(files,runtime/"Assets/GameplayAdvancedDemo","Assets/GameplayAdvancedDemo",false);Tree(files,runtime/"Assets/RtDlssDemo","Assets/RtDlssDemo",false);Tree(files,runtime/"Runtime/VC","Runtime/VC");Tree(files,runtime/"Sdk","Sdk");
  // Ship user guides only; engine design and research notes stay in the source tree.
  for(auto name:{"ScriptGuide.md","EditorUserGuide.md","EditorSaving.md","EditorWorkflow.md","SceneEditing.md","SceneLightingCamera.md","SceneTransforms.md","Gameplay.md","GameSystems.md","SkeletalAnimation.md","ProductionTools.md","Exporting.md","E999Converter.md","AnatomicalEye.md","GpuCompatibility.md","GraphicsReference.md"})if(std::filesystem::is_regular_file(runtime/"Docs"/name))Add(files,runtime/"Docs"/name,std::string("Docs/")+name);
  // Experimental RTX Neural Shading for development only: Agility 1.721.3-preview runtime and the RTXNS model.

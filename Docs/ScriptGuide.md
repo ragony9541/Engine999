@@ -261,6 +261,22 @@ end
 
 세부 옵션(`graphics.raster.ssr`, `graphics.rt.bounces` 등 약 140개)은 바꾸지 않는 것을 권장합니다. 꼭 필요하면 `Docs/GraphicsReference.md`에서 줄을 복사해 preset 줄 **아래**에 붙이세요. Raster와 RT 설정은 따로 저장되고, preset 줄보다 아래에 쓴 줄이 우선합니다.
 
+장면 분위기용 RT 옵션(RT에서만 보임)도 같은 방식으로 씁니다. 화면 색, 필름 느낌, 렌즈, 구름을 한 줄씩 바꿉니다.
+
+```ruby
+def configure_graphics
+  graphics.preset = :auto
+  graphics.clouds = 0.5                # 입체 구름(덮인 정도) + 구름 그림자
+  graphics.rt.look = :golden_hour      # 색과 빛 스타일 (:natural / :vivid / :teal_orange ...)
+  graphics.rt.film = :portra           # 필름 색 (:none / :ektar / :vision3 ...)
+  graphics.rt.film_grain = 0.2         # 필름 그레인
+  graphics.rt.lens = :vintage          # 렌즈 성격 (:modern / :anamorphic / :wide ...)
+  graphics.rt.camera = true            # 조리개·셔터·ISO로 심도와 모션블러를 정함
+  graphics.rt.aperture = 1.8
+end
+```
+
+값과 범위는 `Docs/GraphicsReference.md`의 "입체 구름", "룩·필름", "물리 카메라", "렌즈" 부분에 있습니다.
 ### 이동과 물리
 
 ```ruby
@@ -393,6 +409,49 @@ end
 
 장면을 바꾸면 스크립트가 처음부터 다시 시작합니다. 이어 가야 할 값은 `state`에 넣으세요.
 
+### C++ 네이티브 모듈 (엔진 직접 다루기)
+
+Ruby는 게임 규칙처럼 가벼운 로직에 쓰고, 무겁거나 엔진 쪽에 가까운 일은 C++로 씁니다. 프로젝트 폴더에 `Native` 폴더를 만들고 `.cpp` 파일을 넣으면, Run을 누를 때 엔진이 설치된 Visual Studio("C++를 사용한 데스크톱 개발")로 `Native/bin/Game.dll`을 만들어 함께 실행합니다. 소스가 바뀐 경우에만 다시 빌드하고, 컴파일 오류는 출력 창에 나옵니다(전체 로그: `Native/bin/obj/build.log`).
+
+C++ 모듈은 엔진 프로세스 안에서 매 프레임 Ruby 다음에 실행됩니다. 할 수 있는 일:
+
+- 물체 찾기, 위치·회전·크기 읽고 쓰기, 켜고 끄기 (Ruby의 `entity`와 같은 물체)
+- 그래픽·엔진 설정 바꾸기: `Engine.rb`와 같은 키(`graphics.rt.lens` → `"rt_lens"`, `graphics.lod` → `"lod"`, `graphics.rt.mega_geometry_error` → `"rt_mega_geometry_error"`)
+- 키 입력 읽기, Ruby와 메시지 주고받기
+
+API는 엔진 폴더의 `Sdk/include/Engine999/Game.h`에 있습니다. 가장 작은 모듈:
+
+```cpp
+// Native/Game.cpp
+#include <Engine999/Game.h>
+static uint64_t box = 0;
+static void Start(const E999Api* api) { box = api->find(api->context, "Box"); }
+static void Update(const E999Api* api, double dt) {
+  float p[3];
+  if (api->get_position(api->context, box, p)) { p[1] += float(dt); api->set_position(api->context, box, p); }
+}
+static void Message(const E999Api* api, const char* event, const char* payload) {
+  api->send(api->context, "pong", payload);   // Ruby의 on_native로 답장
+}
+E999_GAME_MODULE_EXPORT const E999GameModule* E999GetGameModule(uint32_t version) {
+  static E999GameModule module{E999_GAME_API_VERSION, sizeof(E999GameModule), Start, Update, nullptr, Message};
+  return version == E999_GAME_API_VERSION ? &module : nullptr;
+}
+```
+
+Ruby 쪽에서는 `native.message`로 보내고 `on_native`로 받습니다.
+
+```ruby
+def start
+  native.message('ping', 'hello')
+end
+
+def on_native(event, payload)
+  puts "C++: #{event} #{payload}"
+end
+```
+
+C++ 코드는 엔진과 같은 프로세스에서 돌기 때문에, 잘못된 포인터 접근은 게임 전체를 멈춥니다. 규칙과 연출은 Ruby, 대량 계산과 엔진 설정 조절은 C++로 나누는 것을 권장합니다.
 ## 6. 문제가 생겼을 때
 
 | 증상 | 확인할 것 |
