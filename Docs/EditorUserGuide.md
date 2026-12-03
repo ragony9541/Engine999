@@ -960,12 +960,15 @@ Windows x64 대상이며 Windows 10/11 시스템 파일과 GPU 드라이버는 �
 | Project | Open project folder, Reload project from disk, New scene, Save and validate project, Export diagnostic report, Export game as one EXE, Export editor development kit |
 | Scene | Create editable scene, Undo, Redo, Duplicate selected object, Delete selected object, Focus selected object, Return from asset preview to scene |
 | Run | Run, Stop, Pause / resume, Advance one frame, Retry preview |
-| View | 각 패널 표시, Tools 도구 모음, Reset layout, Reload theme, Copy selected issue, Clear issue list, Open session logs |
+| View | 각 패널 표시, Tools 도구 모음, Reset layout, Reload theme, Copy selected issue, Clear issue list, Open session logs, Game UI preview, Command palette, Discord status |
 
 ### 단축키
 
 | 키 | 동작 |
 |---|---|
+| **Ctrl+P** | **Command palette**: 메뉴 명령·장면 물체·스크립트·장면·모델/프리팹을 이름 일부로 찾아 바로 실행 (아래 설명) |
+| Ctrl+U | Game UI preview 켜기·끄기 (13장) |
+| Ctrl+F | Hierarchy 검색 칸 |
 | Ctrl+S | 현재 코드 저장, Viewport에서는 프로젝트 저장 |
 | Ctrl+Shift+S | 전체 저장 |
 | Ctrl+Alt+S | 코드 다른 이름 저장 |
@@ -987,6 +990,22 @@ Windows x64 대상이며 Windows 10/11 시스템 파일과 GPU 드라이버는 �
 | 오른쪽 버튼 누른 채 마우스 | 자유 카메라 회전 |
 | V 또는 오른쪽 버튼 누른 채 WASD / QE / Shift | 자유 카메라 이동 · 가속 (누르고 있을 때만 이동. 놓으면 W / E / R은 기즈모 키) |
 | 마우스 휠 (뷰포트 위) | 카메라 앞뒤 이동, 한 칸에 1 m |
+
+### Command palette (Ctrl+P)
+
+이름 일부만 쳐서 무엇이든 찾아 실행하는 창입니다. 글자를 띄엄띄엄 써도 됩니다(gup → Game UI preview). 띄어 쓴 단어는 모두 맞아야 합니다.
+
+| 결과 종류 | Enter를 누르면 |
+|---|---|
+| Command | 그 메뉴 항목 실행 (오른쪽에 메뉴 위치·단축키·켜짐/꺼짐 표시) |
+| Object | Hierarchy에서 선택하고 카메라를 맞춤 (검색 칸은 지워짐) |
+| Script | VS Code로 열기 |
+| Scene | 그 장면 열기 |
+| Asset | 모델·프리팹을 보고 있는 화면 앞에 배치 |
+
+- 맨 앞에 `>`를 쓰면 명령만, `@`를 쓰면 장면 물체만 찾습니다.
+- 빈 칸일 때는 최근에 고른 항목(최대 12개)이 먼저 나오고, 그다음에 명령이 나옵니다.
+- ↑↓로 고르고 Enter로 실행, Esc로 닫습니다.
 
 단축키는 Viewport를 클릭해 둔 상태에서도 동작합니다. 숫자나 글자 칸에 입력 중일 때는 그 칸이 Delete·F 같은 키를 먼저 씁니다. 실행 중에는 Shift+F5(Stop)와 디버거 키만 에디터가 가져가고 나머지 키는 게임에 갑니다. 버튼에 마우스를 올리면 단축키가 표시됩니다.
 

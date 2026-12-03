@@ -20,6 +20,11 @@
 #include "Editor/qt/EditorTiming.h"
 #include "tools/ProductionTools.h"
 #include "tools/DlssDock.h"
+#include "tools/CommandPalette.h"
+#include <QPointer>
+#include <QMenuBar>
+#include <QLineEdit>
+#include <QSettings>
 #include "storage/SaveService.h"
 #include "export/ExportService.h"
 #include "scene/SceneTools.h"
@@ -115,6 +120,9 @@ QtStudioApplication::QtStudioApplication(bool test,const std::filesystem::path& 
  SetupUiPreview();SetupDiscord();
 }
 void QtStudioApplication::SetupUiPreview(){
+ m_PaletteAction=m_Ui->viewMenu->addAction("Command palette...");m_PaletteAction->setObjectName("commandPalette");m_PaletteAction->setShortcut(QKeySequence("Ctrl+P"));
+ m_PaletteAction->setToolTip("Find and run any menu command, select a scene object, open a script or scene, place a model.");
+ connect(m_PaletteAction,&QAction::triggered,this,[this]{ShowPalette();});
  m_UiPreview=m_Ui->viewMenu->addAction("Game UI preview");m_UiPreview->setObjectName("uiPreview");m_UiPreview->setCheckable(true);m_UiPreview->setShortcut(QKeySequence("Ctrl+U"));
  m_UiPreview->setToolTip("Draw the game's ui (labels, buttons, bars) over the edit viewport without Run. The scripts run on a copy of the scene.");
  if(!m_Test){QSettings settings;m_UiPreview->setChecked(settings.value("view/uiPreview",false).toBool());}
@@ -133,6 +141,47 @@ void QtStudioApplication::UpdateUiPreview(){
  m_UiRuby.Tick(m_UiSession,dt,output);
  if(!output.empty()){auto message=QString::fromUtf8(output).trimmed();if(message!=m_UiError){m_UiError=message;Log("Game UI preview stopped (fix the script and save to retry):\n"+message);}}
  if(!m_Control.uiPreview||m_Control.gameUi!=m_UiControls.gameUi||m_Control.uiFonts!=m_UiControls.uiFonts){m_Control.gameUi=m_UiControls.gameUi;m_Control.uiFonts=m_UiControls.uiFonts;m_Control.uiPreview=true;}}
+std::vector<PaletteEntry> QtStudioApplication::PaletteEntries(){
+ std::vector<PaletteEntry> entries;
+ std::function<void(QMenu*,const QString&)> walk=[&](QMenu* menu,const QString& path){
+  for(auto* action:menu->actions()){
+   if(action->isSeparator()||!action->isVisible())continue;auto text=action->text();text.remove('&');if(text.isEmpty())continue;
+   if(action->menu()){walk(action->menu(),path+" > "+text);continue;}
+   if(!action->isEnabled()||action==m_PaletteAction)continue;
+   QString detail=path;if(!action->shortcut().isEmpty())detail+="   "+action->shortcut().toString(QKeySequence::NativeText);if(action->isCheckable())detail+=action->isChecked()?"   (on)":"   (off)";
+   entries.push_back({"Command",text,detail,[action=QPointer<QAction>(action)]{if(action&&action->isEnabled())action->trigger();}});}};
+ for(auto* top:menuBar()->actions())if(top->menu()&&top->isVisible()){auto name=top->text();name.remove('&');walk(top->menu(),name);}
+ // Scene objects: select in the hierarchy (the search filter is cleared) and focus the view on them.
+ if(!m_Playing&&!m_ViewAsset&&!m_Project.session.gallery)if(auto* tree=findChild<QTreeWidget*>("sceneObjects"))
+  for(QTreeWidgetItemIterator it(tree);*it;++it){
+   const auto id=(*it)->data(0,Qt::UserRole).toULongLong();QString path;for(auto* parent=(*it)->parent();parent;parent=parent->parent())path=parent->text(0)+(path.isEmpty()?"":" / "+path);
+   const auto* object=[&]()->const AuthoringObject*{for(auto& o:m_Project.session.objects)if(o.id==id)return &o;return nullptr;}();if(!object)continue;
+   QString detail=(*it)->text(1);if(!object->script.empty())detail+="   "+QString::fromUtf8(object->script.c_str());if(!path.isEmpty())detail+="   in "+path;
+   entries.push_back({"Object",(*it)->text(0),detail,[this,id]{
+    if(m_Playing)return;if(auto* search=findChild<QLineEdit*>("sceneSearch"))search->clear();auto* tree=findChild<QTreeWidget*>("sceneObjects");if(!tree)return;
+    for(QTreeWidgetItemIterator it(tree);*it;++it)if((*it)->data(0,Qt::UserRole).toULongLong()==id){tree->clearSelection();tree->setCurrentItem(*it);(*it)->setSelected(true);tree->scrollToItem(*it);m_Ui->hierarchyDock->raise();if(m_Ui->focusObject->isEnabled())m_Ui->focusObject->trigger();break;}}});}
+ std::error_code error;const auto root=m_Project.root;
+ if(!root.empty()&&std::filesystem::is_directory(root,error)){
+  QDir scripts(Text(root/"Scripts"));
+  for(auto& name:scripts.entryList({"*.rb"},QDir::Files,QDir::Name))entries.push_back({"Script",name,"Scripts/"+name+"   open in VS Code",[this,file=root/"Scripts"/name.toStdWString()]{OpenFile(file);}});
+  for(auto& name:QDir(Text(root)).entryList({"*.e999project"},QDir::Files,QDir::Name)){
+   const bool current=name==Text(m_Project.file.filename());
+   entries.push_back({"Scene",name,current?"current scene":"open this scene",[this,file=root/name.toStdWString()]{if(m_Playing||m_Exporting||file==m_Project.file)return;LoadProject(file);}});}
+  // Models and prefabs: placed in front of the editor view (like a drop on the viewport).
+  int count=0;QDirIterator assets(Text(root/"Assets"),{"*.E999","*.e999","*.glb","*.e999prefab"},QDir::Files,QDirIterator::Subdirectories);
+  while(assets.hasNext()&&count<4000){const auto absolute=assets.next();const auto relative=QDir(Text(root)).relativeFilePath(absolute);++count;
+   entries.push_back({"Asset",QFileInfo(absolute).fileName(),relative+"   place in front of the view",[this,relative]{
+    if(m_Playing||m_ViewAsset||!m_SceneTools)return;const auto point=m_SceneTools->spawnPoint?m_SceneTools->spawnPoint():std::nullopt;
+    m_SceneTools->PlaceAt(relative,point?*point:std::array<float,3>{0,0,0});}});}}
+ return entries;}
+void QtStudioApplication::ShowPalette(){
+ if(m_Exporting)return;
+ QSettings settings;QStringList recent=m_Test?QStringList{}:settings.value("palette/recent").toStringList();
+ CommandPalette palette(this,PaletteEntries(),recent);
+ if(palette.exec()!=QDialog::Accepted||palette.Chosen()<0)return;
+ const auto entry=palette.Entry(palette.Chosen());
+ if(!m_Test){recent.removeAll(PaletteKey(entry));recent.prepend(PaletteKey(entry));while(recent.size()>12)recent.removeLast();settings.setValue("palette/recent",recent);}
+ Guard([&]{entry.run();});}
 QtStudioApplication::~QtStudioApplication(){m_Ruby.Stop();m_PreviewRuby.Stop();m_UiRuby.Stop();if(m_Discord)m_Discord->Stop();if(m_Dap)vscode::RemoveBridge();}
 /* Discord Rich Presence: View > Discord status shows "Editing" / "Playing a scene" with the elapsed time; the project
    name is added only when View > Show project name on Discord is also ticked (private projects stay private).
@@ -437,7 +486,14 @@ void QtStudioApplication::SceneSmoke(const EngineStatus& status){
    /* Game UI preview: Engine.rb start draws a label in the edit viewport; its save goes to the scratch folder, physics commands are ignored and the scene is not touched. */
    if(status.gameUiNodes!=0)throw std::runtime_error("Edit preview drew game UI while the UI preview was off.");m_UiPreview->setChecked(true);m_UiTestRevision=m_Project.session.revision;WriteScript(m_Project.root/"Scripts/Engine.rb",Read(Bin()/"Assets/Studio/Engine.rb")+"\ndef start\n  ui.label('uiPreviewTest', 'UI preview', rect: [20, 20, 300, 40])\n  state['ui_preview'] = 1\n  state.save\n  physics.time_scale = 0.5\nend\n");m_TestChange=GetTickCount64();m_Phase=11;}
  else if(m_Phase==11){if(GetTickCount64()-m_TestChange>20000)throw std::runtime_error("Game UI preview did not draw: "+m_UiError.toStdString()+" (gallery "+std::to_string(m_Project.session.gallery)+", asset "+std::to_string(m_ViewAsset)+", reload "+std::to_string(m_Reload)+", wanted "+std::to_string(m_UiWanted)+", dirty "+std::to_string(m_UiDirty)+", revision "+std::to_string(m_Project.session.revision)+", runner "+std::to_string(m_UiRuby.Active())+", ready "+std::to_string(m_UiRuby.Ready())+", staged "+std::to_string(m_UiControls.gameUi.size())+", control "+std::to_string(m_Control.gameUi.size())+", drawn "+std::to_string(status.gameUiNodes)+")");if(status.gameUiNodes>=1&&m_Control.gameUi.count("uiPreviewTest")){if(m_Playing||!m_Control.paused||status.simulationSeconds!=0||m_Project.session.physicsTimeScale!=1.f||m_Project.session.revision!=m_UiTestRevision)throw std::runtime_error("Game UI preview changed the scene or started the simulation.");m_UiPreview->setChecked(false);m_TestChange=GetTickCount64();m_Phase=12;}}
- else if(m_Phase==12){if(GetTickCount64()-m_TestChange>10000)throw std::runtime_error("Game UI preview stayed on screen.");if(status.gameUiNodes==0&&!m_UiRuby.Active()){WriteScript(m_Project.root/"Scripts/Engine.rb",Read(Bin()/"Assets/Studio/Engine.rb"));Log("Game UI preview (Ctrl+U) passed.");m_Control.running=false;m_Reload=false;}}
+ else if(m_Phase==12){if(GetTickCount64()-m_TestChange>10000)throw std::runtime_error("Game UI preview stayed on screen.");if(status.gameUiNodes==0&&!m_UiRuby.Active()){WriteScript(m_Project.root/"Scripts/Engine.rb",Read(Bin()/"Assets/Studio/Engine.rb"));Log("Game UI preview (Ctrl+U) passed.");
+   /* Command palette entries: commands, objects (select), scripts (VS Code), scenes. */
+   auto entries=PaletteEntries();auto find=[&](const QString& kind,const QString& text)->const PaletteEntry*{for(auto& e:entries)if(e.kind==kind&&(text.isEmpty()||e.text==text))return &e;return nullptr;};
+   if(!find("Command","Game UI preview")||!find("Command","Save all")||!find("Script","Engine.rb")||!find("Scene",Text(m_Project.file.filename())))throw std::runtime_error("Command palette entries missing.");
+   auto* object=find("Object","");if(!object)throw std::runtime_error("Command palette lists no scene objects.");findChild<QTreeWidget*>("sceneObjects")->setCurrentItem(nullptr);if(m_Project.session.selected!=0)throw std::runtime_error("Selection was not cleared.");
+   object->run();if(m_Project.session.selected==0)throw std::runtime_error("Command palette did not select the object.");
+   m_LastOpened.clear();find("Script","Engine.rb")->run();if(m_LastOpened!=std::filesystem::absolute(m_Project.root/"Scripts/Engine.rb").lexically_normal())throw std::runtime_error("Command palette did not open the script.");
+   Log("Command palette (Ctrl+P) passed.");m_Control.running=false;m_Reload=false;}}
 }
 void QtStudioApplication::ProductionSmoke(const EngineStatus& status){
  if(status.frames<=8)return;

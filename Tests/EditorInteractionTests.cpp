@@ -5,6 +5,8 @@
 #include "Engine/core/BackgroundMode.h"
 #include "Editor/qt/scene/SceneTools.h"
 #include "Editor/qt/tools/GraphicsDock.h"
+#include "Editor/qt/tools/CommandPalette.h"
+#include <QKeyEvent>
 #include "Editor/qt/scene/ViewportGizmo.h"
 #include "Editor/qt/scene/ViewportDropTarget.h"
 #include "Engine/assets/E999File.h"
@@ -40,6 +42,21 @@
 using namespace e999;
 static void Require(bool v,const char* text){if(!v)throw std::runtime_error(text);}
 int main(int argc,char** argv){QApplication app(argc,argv);try{
+ {// Command palette: fuzzy ranking, prefixes, recent entries, keyboard choice.
+  Require(PaletteScore("gup","Game UI preview")>0&&PaletteScore("xyz","Game UI preview")<0,"Palette subsequence match failed");
+  Require(PaletteScore("preview","Game UI preview")>PaletteScore("gup","Game UI preview"),"Substring must outrank a scattered match");
+  Require(PaletteScore("ui prev","Game UI preview")>0&&PaletteScore("ui zz","Game UI preview")<0,"Every query word must match");
+  Require(PaletteScore("save","Save")>PaletteScore("save","Save project as..."),"Shorter exact text must rank first");
+  int ran=-1;std::vector<PaletteEntry> entries{{"Command","Save","File",[&]{ran=0;}},{"Command","Save project as...","File",[&]{ran=1;}},{"Object","Player","Mesh   Player.rb",[&]{ran=2;}},{"Script","Player.rb","Scripts/Player.rb",[&]{ran=3;}},{"Command","Game UI preview","View   Ctrl+U",[&]{ran=4;}}};
+  auto rank=PaletteRank(entries,"player");Require(rank.size()==2&&rank[0]==2,"Palette did not find objects and scripts");
+  Require(PaletteRank(entries,"@player")==std::vector<int>{2},"@ must keep objects only");Require(PaletteRank(entries,">player").empty()&&PaletteRank(entries,">save").size()==2,"> must keep commands only");
+  Require(PaletteRank(entries,"mesh").size()==1,"Detail text must match too");
+  Require(PaletteRank(entries,"").size()==3,"Empty query must list commands");Require(PaletteRank(entries,"",{PaletteKey(entries[3])})[0]==3,"Recent entry must come first");
+  Require(PaletteRank(entries,"save",{PaletteKey(entries[1])})[0]==1,"Recent entry must win a close match");
+  QWidget host;host.resize(800,600);CommandPalette palette(&host,entries,{});palette.Edit()->setText("gui pre");Require(palette.Rows()==1,"Palette list did not filter");
+  palette.Choose();Require(palette.Chosen()==4,"Palette chose the wrong row");palette.Entry(palette.Chosen()).run();Require(ran==4,"Palette entry did not run");
+  CommandPalette arrows(&host,entries,{});arrows.Edit()->setText("save");QKeyEvent down(QEvent::KeyPress,Qt::Key_Down,Qt::NoModifier);QApplication::sendEvent(arrows.Edit(),&down);
+  QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);QApplication::sendEvent(arrows.Edit(),&enter);Require(arrows.Chosen()==1,"Arrow + Enter did not choose the second row");}
  QTemporaryDir directory;Require(directory.isValid(),"Temporary project directory failed");ProjectDocument project;project.Empty();project.root=directory.path().toStdWString();project.file=project.root/"Test.e999project";project.session.assetRoot=project.root;std::filesystem::create_directories(project.root/"Assets");project.Add(0);auto original=project.Selected()->position;
  QWidget owner;owner.resize(1000,700);QWidget hierarchy(&owner),inspector(&owner),assets(&owner);SceneTools tools(project,&hierarchy,&inspector,&assets);tools.Sync(false,true);
  auto* x=inspector.findChild<QDoubleSpinBox*>("Position0");Require(x,"Position field missing");x->setValue(3);Require(project.Selected()->position[0]==3,"Inspector must apply before editingFinished or Apply button");x->setValue(4);Require(project.Selected()->position[0]==4,"Continuous inspector editing failed");QMetaObject::invokeMethod(x,"editingFinished",Qt::DirectConnection);tools.Undo();Require(project.Selected()->position==original,"One inspector edit must be one undo");tools.Redo();Require(project.Selected()->position[0]==4,"Inspector redo failed");
@@ -149,5 +166,5 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
    exposureBox->setValue(1.5);Require(dockControls.rtExposure==1.5f,"Spin box did not apply live");emit exposureBox->editingFinished();Require(readScript().find("graphics.rt.exposure = 1.5 # ev")!=std::string::npos&&writes==2,"Enter did not save the number");
    std::filesystem::remove_all(dockRoot);}
   Require(lines.contains("  graphics.use_rt = false # renderer\n")&&lines.contains("  graphics.raster.ssr = false # reflections\n")&&lines.contains("  graphics.rt.bounces = 1 # depth\n")&&lines.contains("  graphics.rt.dlss_quality = :performance\n")&&lines.contains("  # graphics.preset = :ultra # note\n")&&lines.count("graphics.preset")==1&&lines.endsWith("end\n"),"Per-line preset values not written");}
- std::cout<<"Audio source node + format 11 / Multi-selection edit / Asset icons / Material extras inspector + format 10 / Material graph editor / inspector graph / Immediate inspector / grouped undo redo / real plane asset / native URL drag / positioned placement / OLE target / point spot camera shapes / deselected helper visibility / ground ray passed\n";return 0;
+ std::cout<<"Command palette / Audio source node + format 11 / Multi-selection edit / Asset icons / Material extras inspector + format 10 / Material graph editor / inspector graph / Immediate inspector / grouped undo redo / real plane asset / native URL drag / positioned placement / OLE target / point spot camera shapes / deselected helper visibility / ground ray passed\n";return 0;
  }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}
