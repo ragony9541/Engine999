@@ -20,6 +20,20 @@ need(b.param(:bad,4)==4,'unreadable value falls back to the default')
 need(b.param(:jump,2.0,0..10)==2.0&&b.param(:power,50,0..10)==10,'default and range clamp')
 b.instance_variable_set(:@speed,1.25);need(b.param(:speed,5.0)==1.25,'hot reload keeps the current value')
 begin;b.param('Speed',1);need(false,'capital name accepted');rescue ArgumentError;end
+# New-script templates (Inspector "New..." / File > New script): header line, valid Ruby, params typed, Rotator runs.
+templates=Dir[File.expand_path('../Assets/Studio/ScriptTemplates/*.rb',__dir__)].sort
+need(templates.map { |f| File.basename(f) }.include?('Empty.rb')&&templates.size>=4,"templates: #{templates}")
+templates.each do |file|
+  text=File.read(file,encoding:'UTF-8')
+  need(text.lines.first=~/\A# Template: [^|]+\| \S/,"template header: #{file}")
+  need(text.include?('__NAME__'),"template name placeholder: #{file}")
+  RubyVM::InstructionSequence.compile(text.gsub('__NAME__','Test'),file)
+  b=StudioBehaviour.new(nil);b.instance_variable_set(:@__params,{});text.each_line { |line| b.instance_eval(line,file) if line.start_with?('param ') }
+end
+spinner=Struct.new(:rotation).new([0.0,0.0,0.0])
+rotator=StudioBehaviour.new(spinner);rotator.instance_variable_set(:@__params,StudioBehaviour.params('speed=2'.unpack1('H*')))
+rotator.instance_eval(File.read(templates.find { |f| f.end_with?('Rotator.rb') },encoding:'UTF-8'))
+rotator.update(0.5);need((spinner.rotation[1]-1.0).abs<1e-9,"rotator template: #{spinner.rotation}")
 Dir.mktmpdir do |dir|
   script=File.join(dir,'Player.rb')
   File.write(script,<<~RUBY)

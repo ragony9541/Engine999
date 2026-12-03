@@ -257,7 +257,7 @@ Inspector는 **선택한 물체의 종류에 맞는 항목만** 표시합니다.
 | Roughness | 표면 거칠기 |
 | Metallic | 금속성 |
 | Albedo / Normal / Roughness / Metallic maps | 색·표면 방향·거칠기·금속성 텍스처 |
-| Ruby script | 객체 Ruby 파일 연결. None은 연결 없음 |
+| Ruby script | 객체 Ruby 파일 연결. None은 연결 없음. **New...**: 템플릿으로 새 스크립트를 만들어 선택 물체에 연결하고 VS Code로 엶(이름은 물체 이름에서 제안). **Open**: 연결된 스크립트를 VS Code로 엶 |
 | Script values | 연결한 스크립트의 `param :speed, 4.0, 0..20` 줄마다 생기는 칸. 바꾼 값만 저장(굵은 이름), ↺로 기본값 복귀 (`ScriptGuide.md` 4장) |
 | GPU rigid body | 물리 없음 / Static / Dynamic / Kinematic |
 | Mass / Friction / Restitution | 질량 / 마찰 / 반발 |
@@ -388,7 +388,15 @@ Refresh instance는 루트 배치 변환을 유지하지만 자식의 로컬 수
 스크립트는 **VS Code**에서 편집합니다. 에디터 안의 코드 탭은 없어졌습니다. VS Code가 없다면 code.visualstudio.com에서 설치하세요.
 
 - **File → Open in VS Code**(툴바 **Open in VS Code**)는 프로젝트 폴더를 VS Code로 엽니다.
-- **New script**로 Scripts 안에 Ruby 파일을 만들면 VS Code에서 바로 열립니다.
+- **File → New script** 또는 Inspector Ruby script 줄의 **New...**는 이름과 템플릿을 묻고 Scripts 안에 파일을 만든 뒤 VS Code에서 엽니다. 이미 있는 파일은 덮어쓰지 않습니다.
+
+  | 템플릿 | 내용 |
+  |---|---|
+  | Empty object script | `start` / `update` 뼈대와 `param` 한 줄 |
+  | Rotator | Y축으로 회전(Speed를 Inspector에서 조절) |
+  | Player character | 캡슐 캐릭터 뼈대. 쓸 API와 순서만 주석으로 안내(움직임은 직접 작성) |
+  | Trigger zone | 들어옴·나감을 알리는 영역(`on_trigger_enter` / `on_trigger_exit`) |
+  | HUD (screen UI) | 화면 글자·버튼 뼈대. Ctrl+U로 Run 없이 배치 확인 |
 - Project 목록에서 파일을 더블클릭하거나 Issues 항목을 더블클릭해도 VS Code가 그 파일과 그 줄을 엽니다.
 
 처음 열 때 에디터가 **Engine999 VS Code extension**을 VS Code에 설치합니다. 업데이트된 에디터라면 새 버전으로 다시 설치합니다. 직접 설치하려면 **File → Install VS Code extension**을 쓰세요. 이미 열려 있던 VS Code 창은 한 번 다시 열어야(Reload Window) extension이 켜집니다.

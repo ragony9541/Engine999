@@ -21,6 +21,10 @@ public:
  SceneTools(ProjectDocument&,QWidget* hierarchy,QWidget* inspector,QWidget* assets);
  std::function<void(const QString&)> error;std::function<void(bool)> changed;std::function<void(const std::string&)> preview;std::function<void()> focus;
  std::function<void(std::uint64_t)> cameraView;std::function<AuthoringObject()> captureView;
+ // Inspector script row: New... (template dialog in the app) and Open (VS Code).
+ std::function<void()> newScript;std::function<void(const QString&)> openScript;
+ // Attaches Scripts/<file> to the selection (every selected object), one undo step.
+ void AttachScript(const QString& file);
  // World point a little in front of the editor view (new lights / primitives appear there); empty before the first frame.
  std::function<std::optional<std::array<float,3>>()> spawnPoint;
  void SavePrefab();void UpdatePrefab();void ApplyPrefab();void UnlinkPrefab();
