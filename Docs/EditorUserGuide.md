@@ -462,6 +462,7 @@ end
 | 실행 중 ESC | 실행 종료. 드래그 중 ESC는 기즈모 취소 |
 | Run → Pause / resume | 시뮬레이션 정지/재개 |
 | Run → Advance one frame | 정지 상태에서 시뮬레이션 한 틱 진행 |
+| Run → Keep transforms from Run... (Ctrl+K) | Run 중에 누르면 그 순간 편집 장면과 위치·회전·크기가 다른 물체를 기억. Stop 후 목록에서 체크한 물체만 그 자리로 옮김(Undo 한 번으로 되돌림). 물리로 쌓은 더미, Run 중 맞춘 위치를 장면에 남길 때 사용. Run 중 생긴 물체(spawn)와 다른 장면으로 넘어간 경우는 제외 |
 | Run → Retry preview | 처리 가능한 미리보기 실패 이후 다시 시작 |
 
 Run은 편집 장면의 복사본을 사용합니다. 실행 중 이동·물리·생성·삭제를 원본 배치에 저장하지 않습니다. 장면·에셋 편집은 실행 중 잠깁니다. Ruby 파일은 실행 중에도 VS Code에서 고쳐서 저장하면 바로 적용됩니다(12장 핫 리로드).
@@ -970,7 +971,7 @@ Windows x64 대상이며 Windows 10/11 시스템 파일과 GPU 드라이버는 �
 |---|---|
 | Project | Open project folder, Reload project from disk, New scene, Save and validate project, Export diagnostic report, Export game as one EXE, Export editor development kit |
 | Scene | Create editable scene, Undo, Redo, Duplicate selected object, Delete selected object, Focus selected object, Return from asset preview to scene, Drop to ground |
-| Run | Run, Stop, Pause / resume, Advance one frame, Retry preview |
+| Run | Run, Stop, Pause / resume, Advance one frame, Retry preview, Keep transforms from Run |
 | View | 각 패널 표시, Tools 도구 모음, Reset layout, Reload theme, Copy selected issue, Clear issue list, Open session logs, Game UI preview, Command palette, Discord status |
 
 ### 단축키
@@ -979,6 +980,7 @@ Windows x64 대상이며 Windows 10/11 시스템 파일과 GPU 드라이버는 �
 |---|---|
 | **Ctrl+P** | **Command palette**: 메뉴 명령·장면 물체·스크립트·장면·모델/프리팹을 이름 일부로 찾아 바로 실행 (아래 설명) |
 | Ctrl+U | Game UI preview 켜기·끄기 (13장) |
+| Ctrl+K (Run 중) | Keep transforms from Run: 지금 위치를 기억했다가 Stop 후 고른 물체에 적용 (13장) |
 | Ctrl+F | Hierarchy 검색 칸 |
 | Ctrl+S | 현재 코드 저장, Viewport에서는 프로젝트 저장 |
 | Ctrl+Shift+S | 전체 저장 |
@@ -1020,7 +1022,7 @@ Windows x64 대상이며 Windows 10/11 시스템 파일과 GPU 드라이버는 �
 - 빈 칸일 때는 최근에 고른 항목(최대 12개)이 먼저 나오고, 그다음에 명령이 나옵니다.
 - ↑↓로 고르고 Enter로 실행, Esc로 닫습니다.
 
-단축키는 Viewport를 클릭해 둔 상태에서도 동작합니다. 숫자나 글자 칸에 입력 중일 때는 그 칸이 Delete·F 같은 키를 먼저 씁니다. 실행 중에는 Shift+F5(Stop)와 디버거 키만 에디터가 가져가고 나머지 키는 게임에 갑니다. 버튼에 마우스를 올리면 단축키가 표시됩니다.
+단축키는 Viewport를 클릭해 둔 상태에서도 동작합니다. 숫자나 글자 칸에 입력 중일 때는 그 칸이 Delete·F 같은 키를 먼저 씁니다. 실행 중에는 Shift+F5(Stop), Ctrl+K(Keep transforms)와 디버거 키만 에디터가 가져가고 나머지 키는 게임에 갑니다. 버튼에 마우스를 올리면 단축키가 표시됩니다.
 
 조명·카메라·데칼·오디오는 **지금 보는 화면 3 m 앞**에 생깁니다. Camera는 지금 보는 위치와 방향 그대로 놓입니다. 모델과 프리팹 배치는 이전과 같습니다. 게임플레이 키는 프로젝트 Ruby 설정을 따릅니다.
 

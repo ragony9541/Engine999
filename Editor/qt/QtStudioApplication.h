@@ -70,7 +70,12 @@ private:
  /* New script from a template (Assets/Studio/ScriptTemplates/*.rb, first line "# Template: Title | description"):
     File > New script and the Inspector's New... button. WriteScriptFromTemplate never overwrites a file. */
  std::filesystem::path WriteScriptFromTemplate(const QString& name,const QString& templateFile);
- void NewScriptDialog(bool attach);QAction* m_PaletteAction=nullptr;
+ void NewScriptDialog(bool attach);
+ /* Run > Keep transforms from Run (Ctrl+K, during Run): captures the scene objects whose position / rotation / scale
+    differ from the edited scene; after Stop a checklist applies the chosen ones as one undo step. */
+ struct KeptTransform{std::uint64_t id=0;QString name;std::array<float,3> position{},rotation{},scale{};float moved=0;};
+ std::vector<KeptTransform> m_Kept;std::filesystem::path m_KeptScene;QAction* m_KeepAction=nullptr;bool m_KeptOffer=false;
+ void CaptureRunTransforms();void OfferKeptTransforms();unsigned ApplyKeptTransforms(const std::vector<std::uint64_t>& ids);QAction* m_PaletteAction=nullptr;
  void SetupDiscord();void UpdateDiscord();std::unique_ptr<DiscordPresence> m_Discord;QAction* m_DiscordStatus=nullptr;QAction* m_DiscordProject=nullptr;long long m_DiscordStart=0;QString m_DiscordError;
  std::unique_ptr<ViewportGizmo> m_Gizmo;std::unique_ptr<ViewportDropTarget> m_ViewportDrop;void DropAssets(const QStringList&,QPointF);
  std::unique_ptr<SceneTools> m_SceneTools;AuthoringSession m_AssetPreview;bool m_ViewAsset=false,m_FocusRequested=false;QString m_LastAssetError;
