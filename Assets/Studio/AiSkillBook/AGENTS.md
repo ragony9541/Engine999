@@ -101,6 +101,8 @@ The VS Code Engine999 extension also completes `ui.`, `input.` ... and shows eac
 
 - The owner runs the game in the Engine999 editor (Run, or **F5 in VS Code** with the Engine999 extension).
   Saving a script while the game runs hot-reloads it (variables kept, `start` not called again).
+- UI layout can be checked without Run: **View > Game UI preview** (Ctrl+U) in the editor draws the `ui` nodes over
+  the edit viewport (scripts run on a scene copy; physics, audio and input are off there).
 - **F9** in VS Code sets breakpoints; a stopped line shows its local and `@instance` variables.
 - Errors appear in the editor's Console and Issues panel (double-click opens VS Code at the line). Script errors
   carry `at File.rb:line`, `Did you mean: ...?` and a `Hint:` line; ask the owner to paste the whole entry.

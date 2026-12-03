@@ -55,6 +55,10 @@ private:
  QByteArray m_ProjectDisk;ULONGLONG m_NoticeUntil=0;
  bool m_Exporting=false;
  /* Discord Rich Presence (View > Discord status, off by default; the project name only when also ticked). */
+ /* View > Game UI preview (Ctrl+U): the game scripts run on a copy of the scene (RubyRunner uiOnly) and their `ui`
+    nodes are drawn over the edit viewport. Restarts after a script save or a scene edit; never during Run. */
+ void SetupUiPreview();void UpdateUiPreview();QAction* m_UiPreview=nullptr;RubyRunner m_UiRuby;EngineControls m_UiControls;AuthoringSession m_UiSession;
+ bool m_UiDirty=true,m_UiWanted=false;ULONGLONG m_UiChanged=0,m_UiLast=0;std::uint64_t m_UiRevision=0,m_UiTestRevision=0;QString m_UiError;
  void SetupDiscord();void UpdateDiscord();std::unique_ptr<DiscordPresence> m_Discord;QAction* m_DiscordStatus=nullptr;QAction* m_DiscordProject=nullptr;long long m_DiscordStart=0;QString m_DiscordError;
  std::unique_ptr<ViewportGizmo> m_Gizmo;std::unique_ptr<ViewportDropTarget> m_ViewportDrop;void DropAssets(const QStringList&,QPointF);
  std::unique_ptr<SceneTools> m_SceneTools;AuthoringSession m_AssetPreview;bool m_ViewAsset=false,m_FocusRequested=false;QString m_LastAssetError;

@@ -395,6 +395,13 @@ end
 
 `ui.panel`, `ui.progress`, `ui.image`, `ui.text_input`, `ui.scroll_list`, 자동 배치 `ui.stack` / `ui.grid`도 있습니다.
 
+**Run 없이 배치 보기:** 에디터에서 **View → Game UI preview** (Ctrl+U)를 켜면 편집 화면 위에 UI가 그려집니다. 스크립트를 저장할 때마다 다시 그려집니다.
+
+- 미리보기 중에도 스크립트의 `start` / `update`는 장면 **복사본**에서 실행됩니다. 그래서 원래 장면은 바뀌지 않습니다.
+- 물리·소리·장면 이동·네트워크 명령은 무시됩니다.
+- `state.save`는 임시 폴더에 저장되고, 키 입력과 클릭은 들어오지 않습니다.
+- 에러가 나면 Console에 나오고 미리보기가 멈춥니다. 고쳐서 저장하면 다시 시작합니다.
+
 ### 소리
 
 ```ruby

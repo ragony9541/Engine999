@@ -16,7 +16,10 @@ namespace e999 {
 class RubyRunner {
 public:
  ~RubyRunner(){Stop();}
- void Start(const std::filesystem::path& root,const AuthoringSession&,EngineControls* graphics=nullptr,bool preview=false,int previewRenderer=0);
+ // uiOnly (editor Game UI preview): runs the game scripts on a session copy with saves in a
+ // scratch folder and keeps only UI, entity and error replies; every other command is ignored.
+ void Start(const std::filesystem::path& root,const AuthoringSession&,EngineControls* graphics=nullptr,bool preview=false,int previewRenderer=0,bool uiOnly=false);
+ bool UiOnly()const{return m_UiOnly;}
  void Stop();
  // Editor breakpoints: absolute script path -> 1-based lines (empty set clears); sent with the next tick.
  void SetBreakpoints(const std::map<std::filesystem::path,std::set<int>>& breakpoints);
@@ -45,7 +48,7 @@ private:
  ULONGLONG m_Sent=0;
  double m_Accumulated=0;
  std::array<bool,256> m_Pressed{};float m_MouseX=0,m_MouseY=0,m_Wheel=0;std::string m_Text,m_BreakpointPacket;std::map<std::filesystem::path,std::set<int>> m_Breakpoints;
- EngineControls* m_Graphics=nullptr;bool m_Ready=false;bool m_Preview=false;
+ EngineControls* m_Graphics=nullptr;bool m_Ready=false;bool m_Preview=false,m_UiOnly=false;
  // Script networking (NET commands); created on first use, closed by Stop().
  std::unique_ptr<GameNetwork> m_Network;std::vector<std::string> m_NetErrors;
  void NetCommand(const std::string& line);void NetTick(std::ostream&);
