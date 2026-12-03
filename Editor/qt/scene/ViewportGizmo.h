@@ -9,6 +9,7 @@
 #include <QStringList>
 #include "Engine/core/ViewportOverlay.h"
 #include "Engine/authoring/AssetBounds.h"
+#include "Editor/qt/scene/ScenePick.h"
 #include <functional>
 #include <map>
 #include <optional>
@@ -23,7 +24,13 @@ public:
  bool nativeComposite=false;ViewportOverlay RenderOverlay(unsigned width,unsigned height);void Draw(QPainter&);
  std::function<void()> changed,settled;std::function<void(const QString&)> error;
  std::function<void(const QStringList&,QPointF)> dropped;std::function<void(int,QPointF,int)> navigation;
+ // Drop point: the surface under the cursor (ScenePicker), else the y = 0 ground plane.
  bool Placement(QPointF,std::array<float,3>&)const;
+ // Left click on no handle / icon: picks the surface under the cursor; select(id, ctrl) gets the target (0 = empty space).
+ std::function<void(std::uint64_t,bool)> select;ScenePicker& Picker(){return m_Picker;}
+ // Surface under a viewport point (widget coordinates), as a click would pick it.
+ std::optional<SurfaceHit> SurfaceAt(QPointF point)const{std::array<float,3> origin,direction;if(!Ray(point,origin,direction))return std::nullopt;return m_Picker.Cast(origin,direction);}
+ bool RayAt(QPointF point,std::array<float,3>& origin,std::array<float,3>& direction)const{return Ray(point,origin,direction);}
  size_t SymbolCount()const{return m_Symbols.size();}
  void Update(const EngineStatus&,QWidget* viewport,bool enabled);void Cancel();
  QPointF RotationPoint(int axis,int quarter)const{return m_Rings[axis].value(quarter*16,m_Pivot);}
@@ -42,7 +49,7 @@ private:
  ViewportOverlay NativeOverlay(unsigned,unsigned);std::shared_ptr<const std::vector<std::uint8_t>> m_LabelPixels;double m_LabelScaleX=0,m_LabelScaleY=0;unsigned m_LabelWidth=0,m_LabelHeight=0;
  ViewportOverlay m_CachedOverlay;unsigned m_CachedWidth=0,m_CachedHeight=0;std::uint64_t m_BuildVersion=0,m_PixelVersion=~std::uint64_t(0),m_UpdateRevision=0,m_UpdateSelected=0;int m_UpdateMode=-1,m_UpdateDrag=-2;bool m_UpdateAxes=false;
  bool Project(const std::array<float,3>& world,QPointF&)const;void Rebuild();
- bool Ray(QPointF,std::array<float,3>& origin,std::array<float,3>& direction)const;
+ bool Ray(QPointF,std::array<float,3>& origin,std::array<float,3>& direction)const;void SurfaceClick(QPointF);
  bool PlaneHit(QPointF,std::array<float,3>&)const;
  std::array<float,3> m_WorldPivot{},m_MoveAxes[3]{},m_PlaneNormal{},m_PlaneOrigin{},m_HitStart{},m_StartWorld{},m_CenterLocal{};
  std::uint64_t m_CenterId=0;QPolygonF m_Planes[3];
@@ -52,5 +59,6 @@ private:
  int m_Hover=-1,m_DragCode=-1;std::vector<bool> m_RingFront[3];QPolygonF m_ViewRing;std::array<float,3> m_RotationAxis{};QPointF m_RotationTangent;double m_RotationScale=100;
  bool Hot(int code)const{return m_Drag>=0?m_DragCode==code:m_Hover==code;}
  ProjectDocument& m_Project;QWidget* m_Owner;EngineStatus m_Status;QPointF m_Pivot,m_Axis[3],m_Start;QPolygonF m_Rings[3];float m_Length=1;int m_Drag=-1,m_Operation=0;std::uint64_t m_Id=0;AuthoringObject m_Before;bool m_WasDirty=false;QPointF m_Direction;double m_RotationStart=0;bool m_Valid=false;
+ ScenePicker m_Picker;
 };
 }

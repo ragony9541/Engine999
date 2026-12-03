@@ -6,6 +6,7 @@
 #include "Editor/qt/scene/SceneTools.h"
 #include "Editor/qt/tools/GraphicsDock.h"
 #include "Editor/qt/tools/CommandPalette.h"
+#include "Editor/qt/scene/ScenePick.h"
 #include <QKeyEvent>
 #include "Editor/qt/scene/ViewportGizmo.h"
 #include "Editor/qt/scene/ViewportDropTarget.h"
@@ -166,5 +167,23 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
    exposureBox->setValue(1.5);Require(dockControls.rtExposure==1.5f,"Spin box did not apply live");emit exposureBox->editingFinished();Require(readScript().find("graphics.rt.exposure = 1.5 # ev")!=std::string::npos&&writes==2,"Enter did not save the number");
    std::filesystem::remove_all(dockRoot);}
   Require(lines.contains("  graphics.use_rt = false # renderer\n")&&lines.contains("  graphics.raster.ssr = false # reflections\n")&&lines.contains("  graphics.rt.bounces = 1 # depth\n")&&lines.contains("  graphics.rt.dlss_quality = :performance\n")&&lines.contains("  # graphics.preset = :ultra # note\n")&&lines.count("graphics.preset")==1&&lines.endsWith("end\n"),"Per-line preset values not written");}
- std::cout<<"Command palette / Audio source node + format 11 / Multi-selection edit / Asset icons / Material extras inspector + format 10 / Material graph editor / inspector graph / Immediate inspector / grouped undo redo / real plane asset / native URL drag / positioned placement / OLE target / point spot camera shapes / deselected helper visibility / ground ray passed\n";return 0;
+ {// Scene picking (viewport click, drop point, Drop to ground): primitives, a model, groups, skips.
+  ProjectDocument scene;scene.Empty();scene.root=project.root;scene.file=project.root/"Pick.e999project";scene.session.assetRoot=project.root;scene.session.objects.clear();
+  auto add=[&](std::uint64_t id,unsigned primitive,std::array<float,3> position,std::array<float,3> scale,std::uint64_t parent=0,std::string model={}){AuthoringObject o;o.id=id;o.primitive=primitive;o.position=position;o.scale=scale;o.parent=parent;o.model=model;o.name="N"+std::to_string(id);o.color={1,1,1};scene.session.objects.push_back(o);};
+  add(1,0,{0,0,0},{8,1,8});add(2,1,{0,3,0},{1,1,1});add(3,3,{2,0,0},{1,1,1});add(4,0,{0,2,0},{1,1,1},3);add(5,2,{-20,1,0},{1,1,1},0,"Assets/Primitives/BasicFloor.E999");
+  ScenePicker picker(scene);
+  auto hit=picker.Cast({0,10,0},{0,-1,0});Require(hit&&hit->id==2&&std::abs(hit->point[1]-3.5f)<1e-4f&&hit->normal[1]>.99f,"Ray must hit the sphere top");
+  hit=picker.Cast({0,10,0},{0,-2,0},100000,[](std::uint64_t id){return id==2;});Require(hit&&hit->id==1&&std::abs(hit->point[1]-.5f)<1e-4f&&std::abs(hit->distance-9.5f)<1e-4f,"Skip + unnormalised direction failed");
+  hit=picker.Cast({0,-10,0},{0,1,0});Require(hit&&hit->id==1&&std::abs(hit->point[1]+.5f)<1e-4f&&hit->normal[1]<-.99f,"Normal must face the ray");
+  Require(!picker.Cast({100,10,0},{0,-1,0}),"Empty space must miss");Require(!picker.Cast({0,10,0},{0,-1,0},3),"Max distance ignored");
+  hit=picker.Cast({-20,5,0},{0,-1,0});Require(hit&&hit->id==5&&std::abs(hit->point[1]-1)<1e-4f,"Model triangles not hit");
+  hit=picker.Cast({2,10,0},{0,-1,0});Require(hit&&hit->id==4&&std::abs(hit->point[1]-2.5f)<1e-4f,"Child of a moved group not hit in world space");
+  Require(picker.ClickTarget(4,0)==3&&picker.ClickTarget(4,3)==4&&picker.ClickTarget(4,4)==4&&picker.ClickTarget(2,3)==2,"Click must pick the group first, then the child");
+  auto box=picker.Bounds(3);Require(box&&std::abs(box->lo[1]-1.5f)<1e-4f&&std::abs(box->hi[0]-2.5f)<1e-4f,"Group bounds must cover its children");Require(!picker.Bounds(99),"Unknown id has no bounds");
+  // Drop to ground: the group's cube and the raised sphere land on the floor top (0.5); the model floor has nothing below and drops to y = 0.
+  scene.session.objects[1].position={0,7,0};auto moved=picker.DropToGround({3,2,5});Require(moved.size()==3,"Drop to ground moved the wrong count");
+  Require(std::abs(picker.Bounds(3)->lo[1]-.5f)<1e-4f&&std::abs(scene.session.objects[2].position[1]+1)<1e-4f,"Group must rest on the floor");
+  Require(std::abs(scene.session.objects[1].position[1]-1)<1e-4f,"Sphere must rest on the floor");Require(std::abs(picker.Bounds(5)->lo[1])<1e-4f,"Object above empty space drops to y = 0");
+  Require(picker.DropToGround({2}).empty(),"Resting object moved again");
+  scene.session.objects[3].rotation={0,0,0};scene.session.objects[2].scale={2,2,2};scene.session.objects[2].position={2,4,0};moved=picker.DropToGround({4});Require(moved.size()==1&&std::abs(picker.Bounds(4)->lo[1]-.5f)<1e-4f&&scene.session.objects[2].position[1]==4,"Child must drop alone in world space under a scaled parent");} std::cout<<"Command palette / Scene picking / Audio source node + format 11 / Multi-selection edit / Asset icons / Material extras inspector + format 10 / Material graph editor / inspector graph / Immediate inspector / grouped undo redo / real plane asset / native URL drag / positioned placement / OLE target / point spot camera shapes / deselected helper visibility / ground ray passed\n";return 0;
  }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

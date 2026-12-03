@@ -30,7 +30,7 @@ public:
  // Sets (or with reset, clears) one value on the selection and every selected object using the same script.
  void SetParam(const ScriptParam&,const QString& value,bool reset=false);
  void Group();void Ungroup();
- void Sync(bool playing,bool force=false,bool previewing=false);void RefreshAssets();void ImportFiles(const QStringList&);void EditScene();void Add(unsigned);void Duplicate();void Remove();void Undo();void Redo();void Place();void PlaceAt(const QString&,const std::array<float,3>&);void Apply(bool live=false);
+ void Sync(bool playing,bool force=false,bool previewing=false);void RefreshAssets();void ImportFiles(const QStringList&);void EditScene();void Add(unsigned);void Duplicate();void Remove();void Undo();void Redo();void Place();void PlaceAt(const QString&,const std::array<float,3>&,bool rest=false);void Apply(bool live=false);
 private:
  QIcon AssetIcon(const QString& absolute,const QString& relative);QHash<QString,std::pair<qint64,QIcon>> m_Icons;
  static void CopyChanged(const AuthoringObject& before,const AuthoringObject& after,AuthoringObject& target);

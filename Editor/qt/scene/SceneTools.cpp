@@ -3,6 +3,7 @@
 #endif
 #include <Windows.h>
 #include "SceneTools.h"
+#include "Engine/authoring/AssetBounds.h"
 #include "Editor/qt/EditorTiming.h"
 #include <QSettings>
 #include <QCryptographicHash>
@@ -281,14 +282,14 @@ void SceneTools::CreateTerrain(){
  ++m_Project.session.assets;m_Project.session.Changed(true);RefreshAssets();Place();
 }
 void SceneTools::Place(){if(m_Playing||(!Model(m_SelectedAsset)&&!Prefab(m_SelectedAsset)))return;if(m_Project.session.gallery){EditScene();if(m_Project.session.gallery)return;}if(Prefab(m_SelectedAsset))m_Project.Instantiate(m_SelectedAsset.toStdString(),ReadSceneFile(m_Project.root/std::filesystem::u8path(m_SelectedAsset.toStdString())));else{E999File::Load(m_Project.root/std::filesystem::u8path(m_SelectedAsset.toStdString()));m_Project.AddModel(m_SelectedAsset.toStdString());}if(changed)changed(false);Sync(false,true);if(focus)focus();}
-void SceneTools::PlaceAt(const QString& reference,const std::array<float,3>& position){
+void SceneTools::PlaceAt(const QString& reference,const std::array<float,3>& position,bool rest){
  if(m_Playing||m_Previewing)throw std::runtime_error("Stop Run and return to the scene before dropping assets.");
  if(m_Project.session.gallery)throw std::runtime_error("Create an editable scene before placing assets.");
  if(!ProjectDocument::AssetPath(reference.toStdString()))throw std::runtime_error("Drop an asset inside this project.");
  if(Image(reference)){m_SelectedAsset=reference;Assign(0);return;}
  if(!Model(reference)&&!Prefab(reference))throw std::runtime_error("Drop an E999 model or prefab into the viewport.");
  if(Prefab(reference)){m_Project.Instantiate(reference.toStdString(),ReadSceneFile(m_Project.root/std::filesystem::u8path(reference.toStdString())),position);}
- else{E999File::Load(m_Project.root/std::filesystem::u8path(reference.toStdString()));if(m_Project.session.objects.size()>=hierarchy::MaxSceneNodes)throw std::runtime_error("Scene supports "+std::to_string(hierarchy::MaxSceneNodes)+" nodes.");AuthoringObject node;node.id=m_Project.session.nextId;for(auto& o:m_Project.session.objects)node.id=std::max(node.id,o.id+1);node.primitive=2;node.model=reference.toStdString();node.name=std::filesystem::u8path(node.model).stem().u8string();node.color={1,1,1};node.position=position;m_Project.session.objects.push_back(node);m_Project.session.selected=node.id;m_Project.Commit();}
+ else{E999File::Load(m_Project.root/std::filesystem::u8path(reference.toStdString()));if(m_Project.session.objects.size()>=hierarchy::MaxSceneNodes)throw std::runtime_error("Scene supports "+std::to_string(hierarchy::MaxSceneNodes)+" nodes.");AuthoringObject node;node.id=m_Project.session.nextId;for(auto& o:m_Project.session.objects)node.id=std::max(node.id,o.id+1);node.primitive=2;node.model=reference.toStdString();node.name=std::filesystem::u8path(node.model).stem().u8string();node.color={1,1,1};node.position=position;/* rest: the model's lowest point sits on the drop point (surface under the cursor) */if(rest)try{const auto bounds=AssetBounds::Load(m_Project.root/std::filesystem::u8path(node.model));node.position[1]-=bounds.center[1]-bounds.extent[1];}catch(const std::exception&){}m_Project.session.objects.push_back(node);m_Project.session.selected=node.id;m_Project.Commit();}
  if(changed)changed(false);Sync(false,true);
 }
 void SceneTools::Assign(int slot){if(m_Playing||!Image(m_SelectedAsset)||!m_Project.Selected())return;auto& object=*m_Project.Selected();if(object.primitive>=3&&!(object.primitive==7&&slot<2))throw std::runtime_error(object.primitive==7?"Decals use the albedo and normal maps.":"Groups do not have materials. Select a mesh child.");std::string* references[]={&object.albedo,&object.normal,&object.roughnessMap,&object.metallicMap,&object.heightMap};*references[slot]=m_SelectedAsset.toStdString();Commit();}

@@ -199,6 +199,9 @@ Scene objects 목록 또는 Viewport의 물체를 클릭해 선택합니다. 물
 | Focus | 선택한 물체에 시점 맞춤 |
 | Undo / Redo | 장면 변경 되돌리기 / 다시 적용 |
 | Ctrl/Shift로 목록 선택 | 여러 물체 선택 |
+| Viewport 클릭 | 커서 아래 물체 선택(메시 모양대로). 그룹·프리팹 안의 물체는 처음에 바깥 그룹이 잡히고, 그 상태에서 다시 누르면 누른 물체가 잡힘. 빈 곳을 누르면 선택 해제 |
+| Ctrl+Viewport 클릭 | 선택에 더하기 / 빼기 |
+| Drop to ground (End) | 선택 물체를 바로 아래 표면(다른 물체) 위로 내려놓음. 아래에 아무것도 없으면 Y=0 바닥. 여러 개를 고르면 낮은 것부터 내려 서로 쌓임. Undo 한 번으로 되돌림 |
 
 갤러리의 물체를 직접 편집하는 방식이 아닙니다. Editable scene으로 바꾸면 테스트 갤러리 대신 제작 장면을 사용하며, 직후 Undo로 이전 장면을 복원할 수 있습니다.
 
@@ -304,7 +307,7 @@ Hierarchy 위의 **Search objects** 칸(Ctrl+F)은 이름·종류·스크립트 
 
 ### 드래그 앤 드롭
 
-편집 장면에 모델/프리팹을 드롭하면 마우스 아래 Y=0 평면에 놓습니다. 바닥을 향하지 않는 시점에서는 화면 앞 10 단위에 놓습니다. 이미 존재하는 다른 물체 표면에 자동으로 붙이는 배치는 아닙니다.
+편집 장면에 모델/프리팹을 드롭하면 마우스 아래 **물체 표면**(바닥 모델, 상자, 지형 등) 위에 놓습니다. 모델은 가장 낮은 점이 그 표면에 닿게 올려 놓습니다. 커서 아래에 물체가 없으면 Y=0 평면에 놓고, 바닥을 향하지 않는 시점에서는 화면 앞 10 단위에 놓습니다.
 
 외부 GLB/E999/텍스처를 드롭하면 프로젝트에 가져온 뒤 배치하거나 할당합니다. 텍스처는 선택한 메시의 Albedo에 적용합니다. Run 중이거나 에셋 단독 미리보기 상태라면 먼저 Stop/Return to scene을 사용하세요.
 
@@ -958,7 +961,7 @@ Windows x64 대상이며 Windows 10/11 시스템 파일과 GPU 드라이버는 �
 | 메뉴 | 항목 |
 |---|---|
 | Project | Open project folder, Reload project from disk, New scene, Save and validate project, Export diagnostic report, Export game as one EXE, Export editor development kit |
-| Scene | Create editable scene, Undo, Redo, Duplicate selected object, Delete selected object, Focus selected object, Return from asset preview to scene |
+| Scene | Create editable scene, Undo, Redo, Duplicate selected object, Delete selected object, Focus selected object, Return from asset preview to scene, Drop to ground |
 | Run | Run, Stop, Pause / resume, Advance one frame, Retry preview |
 | View | 각 패널 표시, Tools 도구 모음, Reset layout, Reload theme, Copy selected issue, Clear issue list, Open session logs, Game UI preview, Command palette, Discord status |
 
@@ -981,6 +984,8 @@ Windows x64 대상이며 Windows 10/11 시스템 파일과 GPU 드라이버는 �
 | F | 선택 물체로 카메라 이동(Focus) |
 | Alt+1 / 2 / 3 / 4 / 5 | Point light / Spot light / Camera / Decal / Audio 추가 |
 | Ctrl+G / Ctrl+Shift+G | 선택 물체 묶기 / 묶음 풀기 |
+| End | 선택 물체를 아래 표면에 내려놓기(Drop to ground) |
+| Viewport 클릭 / Ctrl+클릭 | 물체 선택 / 선택에 더하기·빼기 |
 | Ctrl+Shift+C | 지금 보는 화면을 카메라에 저장(Capture view) |
 | Home | 카메라 미리보기에서 자유 카메라로 돌아가기(Free view) |
 | Ctrl/Shift+목록 클릭 | 여러 물체 선택 |

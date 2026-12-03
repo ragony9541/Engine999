@@ -62,7 +62,11 @@ private:
  bool m_UiDirty=true,m_UiWanted=false;ULONGLONG m_UiChanged=0,m_UiLast=0;std::uint64_t m_UiRevision=0,m_UiTestRevision=0;QString m_UiError;
  /* Command palette (View > Command palette, Ctrl+P): every menu command, scene object (select + focus), script (VS Code),
     scene (open) and model / prefab (place in front of the view). Recent picks are listed first. */
- std::vector<PaletteEntry> PaletteEntries();void ShowPalette();QAction* m_PaletteAction=nullptr;
+ std::vector<PaletteEntry> PaletteEntries();void ShowPalette();
+ // Selects an object in the hierarchy (0 = clear; additive = Ctrl toggles it in the selection). Viewport clicks use it.
+ void SelectObject(std::uint64_t id,bool additive);
+ // Scene > Drop to ground (End): selected objects move down onto the surface below (ScenePicker), one undo step.
+ void DropToGround();QAction* m_PaletteAction=nullptr;
  void SetupDiscord();void UpdateDiscord();std::unique_ptr<DiscordPresence> m_Discord;QAction* m_DiscordStatus=nullptr;QAction* m_DiscordProject=nullptr;long long m_DiscordStart=0;QString m_DiscordError;
  std::unique_ptr<ViewportGizmo> m_Gizmo;std::unique_ptr<ViewportDropTarget> m_ViewportDrop;void DropAssets(const QStringList&,QPointF);
  std::unique_ptr<SceneTools> m_SceneTools;AuthoringSession m_AssetPreview;bool m_ViewAsset=false,m_FocusRequested=false;QString m_LastAssetError;
