@@ -136,6 +136,29 @@ door.position[1] += 1         # 찾은 물체는 entity처럼 쓸 수 있음
 
 찾은 물체와 `entity`에는 `id`, `name`, `position`, `rotation`, `scale`, `color`, `world_position`이 있습니다. `position`은 부모 기준이고 `world_position`은 장면 전체 기준이며 읽기 전용으로 쓰세요. 프리팹으로 새로 만든 물체는 프리팹 안에서 정한 이름으로 찾을 수 있습니다.
 
+### Inspector에서 값 조절하기 (param)
+
+속도나 점프 높이처럼 자주 바꾸는 숫자는 코드에 박지 말고 `param`으로 선언하세요. 객체 스크립트 맨 위(메서드 밖)에 쓰면, 그 스크립트를 연결한 물체의 Inspector에 칸이 생깁니다. 숫자는 입력칸(범위를 주면 슬라이더도), `true` / `false`는 체크박스, 글자와 심볼은 입력칸입니다.
+
+```ruby
+param :speed, 4.0, 0..20      # Inspector: Speed (슬라이더 0..20). @speed에 들어감
+param :jump_height, 1.5       # Jump height
+param :lives, 3               # 정수
+param :can_fly, false         # 체크박스
+param :title, 'Hero'          # 글자
+
+def update(dt)
+  entity.position[0] += @speed * dt
+end
+```
+
+- 값의 종류는 기본값을 따릅니다. `4.0`은 소수, `4`는 정수입니다.
+- Inspector에서 바꾼 값만 물체에 저장됩니다(굵은 이름). ↺ 버튼이나 기본값을 다시 입력하면 지워지고, 그 뒤로는 스크립트의 기본값을 따릅니다.
+- 같은 스크립트를 쓰는 물체를 여러 개 선택하고 바꾸면 모두 같은 값이 됩니다. 물체마다 다르게 하려면 하나씩 선택하세요.
+- 범위(`0..20`)를 주면 그 밖의 값은 범위 끝으로 맞춰집니다.
+- Run 중 핫 리로드는 지금 `@speed` 값을 유지합니다. 새 기본값을 보려면 Stop 후 다시 Run 하세요.
+- 스크립트에서 `param` 줄을 지우면 남은 값은 Inspector의 **Clear unused values**로 정리합니다.
+
 ### 위치 계산
 
 위치는 배열이라서 `+`를 쓰면 더해지지 않고 **이어 붙습니다.** `[1,2,3] + [1,1,1]`은 6칸짜리 배열이 되어 오류가 납니다. 아래 함수를 쓰세요. 모든 스크립트에서 바로 부를 수 있고, 같은 이름의 메서드를 직접 정의하면 그쪽이 우선합니다.
@@ -455,6 +478,7 @@ C++ 코드는 엔진과 같은 프로세스에서 돌기 때문에, 잘못된 �
 | 증상 | 확인할 것 |
 |---|---|
 | 오류 위치를 모르겠음 | Issues 패널의 항목을 더블클릭하면 VS Code가 해당 줄을 엶 |
+| 오류 뜻을 모르겠음 | 스크립트 오류에는 `at 파일:줄`, `Did you mean: ...?`(비슷한 이름), `Hint: ...`(흔한 원인)가 붙음. Issues 항목에 마우스를 올리면 전체가 보임 |
 | `undefined method ... for nil` | `find`가 nil을 돌려줌. 물체 이름 오타이거나, `Engine.rb`에서 `entity`를 씀 (`entity`는 객체 스크립트 전용) |
 | `Unknown input key` | 오류 메시지에 쓸 수 있는 키 목록이 나옴 |
 | `Unknown raster graphics property` | 옵션 이름 오타. `Engine.rb` 기본 템플릿과 비교 |

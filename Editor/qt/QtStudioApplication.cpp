@@ -237,7 +237,9 @@ void QtStudioApplication::Log(const QString& text){
  auto stamp=QDateTime::currentDateTime().toString(Qt::ISODateWithMs);auto entry=stamp+" | "+(m_Playing?"RUN":"PREVIEW")+" | "+text;
  m_Ui->console->appendPlainText(entry);QFile file(m_LogPath);if(file.open(QIODevice::WriteOnly|QIODevice::Append))file.write((entry+"\n").toUtf8());
  bool error=text.contains("ERROR",Qt::CaseInsensitive)||text.contains("failed",Qt::CaseInsensitive)||text.contains("exception",Qt::CaseInsensitive)||text.contains("syntax error",Qt::CaseInsensitive)||text.contains("missing",Qt::CaseInsensitive);
- if(error&&m_Issues){auto* item=new QTreeWidgetItem(m_Issues,{stamp,m_Playing?"Run":"Preview / action",text.section('\n',0,0)});item->setToolTip(2,text);item->setData(0,Qt::UserRole,Text(m_Project.root));item->setData(2,Qt::UserRole,text);while(m_Issues->topLevelItemCount()>200)delete m_Issues->takeTopLevelItem(0);m_Issues->setCurrentItem(item);}
+ // Script errors (Worker.rb StudioErrorText) show "Class: message (File.rb:line)" even after earlier puts output.
+ auto summary=text.section('\n',0,0);if(error){static const QRegularExpression rubyError(R"(^(?:\w+::)*\w*(?:Error|Exception): .*$)",QRegularExpression::MultilineOption),at(R"(^at (.+\.rb):(\d+))",QRegularExpression::MultilineOption);auto found=rubyError.match(text);if(found.hasMatch()){summary=found.captured(0);auto where=at.match(text,found.capturedEnd());if(where.hasMatch())summary+=QString(" (%1:%2)").arg(QFileInfo(where.captured(1)).fileName(),where.captured(2));}}
+ if(error&&m_Issues){auto* item=new QTreeWidgetItem(m_Issues,{stamp,m_Playing?"Run":"Preview / action",summary});item->setToolTip(2,text);item->setData(0,Qt::UserRole,Text(m_Project.root));item->setData(2,Qt::UserRole,text);while(m_Issues->topLevelItemCount()>200)delete m_Issues->takeTopLevelItem(0);m_Issues->setCurrentItem(item);}
  if(m_Dap&&m_Dap->Connected())m_Dap->Output(text,error?"stderr":"console");
  if(m_Test)std::cout<<text.toUtf8().constData()<<std::endl;
 }
@@ -269,6 +271,7 @@ void QtStudioApplication::ExternalChanges(){
   Log("Reloaded "+Text(file.filename())+" from disk"+(hot?" (hot reload into the running game)":""));m_Ui->statusBar->showMessage("Reloaded "+Text(file.filename())+" from disk",4000);
  }
  if(listChanged){m_WatchTimes.clear();Refresh();}else WatchScripts();Indicators();
+ if(m_SceneTools&&!m_Playing)m_SceneTools->RefreshScriptParams(); // new / changed `param` lines show up in the Inspector
 }
 // VS Code is the script editor. Tests record the request instead of starting VS Code.
 void QtStudioApplication::OpenFile(const std::filesystem::path& path,int line){
@@ -304,7 +307,8 @@ void QtStudioApplication::SetupVsCode(){
  if(!m_Dap->Listen())Log("VS Code debugger port unavailable; F5 from VS Code will not reach this editor.");}
 // Tests: write a script the way a VS Code save does, then process the change at once (no watcher delay).
 void QtStudioApplication::WriteScript(const std::filesystem::path& file,const QByteArray& bytes){
- QSaveFile output(Text(file));if(!output.open(QIODevice::WriteOnly)||output.write(bytes)!=bytes.size()||!output.commit())throw std::runtime_error("Script write failed.");
+ // The rename can briefly fail while the syntax check or the preview worker still has the old file open: retry.
+ for(int attempt=0;;++attempt){QSaveFile output(Text(file));if(output.open(QIODevice::WriteOnly)&&output.write(bytes)==bytes.size()&&output.commit())break;if(attempt==20)throw std::runtime_error("Script write failed: "+output.errorString().toStdString());Sleep(25);}
  std::error_code error;const auto absolute=std::filesystem::absolute(file).lexically_normal();const auto time=std::filesystem::last_write_time(absolute,error);if(!error)m_WatchTimes[absolute]=time;
  m_PreviewPoll=0;m_PreviewKnown=false;m_PreviewSource.clear();if(m_Playing&&m_Ruby.Active()&&file.extension()==L".rb")m_Ruby.ReloadScript(file);}
 // A script reached a breakpoint: Run is paused; VS Code shows the line and its variables (log + Runtime inspection too).

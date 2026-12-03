@@ -72,6 +72,10 @@ animation → camera. Scripts run in an engine worker; services are plain method
 13. Ruby style: two-space indent, `snake_case`, symbols for choices (`type: :dynamic`), keyword options
     (`audio.play(path, volume: 0.5)`), `?` methods return true/false. Paths are project-relative with `/`:
     `'Assets/Audio/hit.wav'`.
+14. **Tunable numbers use `param`.** At the top of an object script (outside methods): `param :speed, 4.0, 0..20`
+    sets `@speed` and shows a Speed field in the editor Inspector (the type follows the default: `4.0` float,
+    `4` integer, `true` / `false` checkbox, `'text'`). Use it for speeds, heights, counts the owner will tune,
+    instead of constants in code. Values typed in the Inspector win over the default.
 
 ## Services (most used)
 
@@ -98,7 +102,8 @@ The VS Code Engine999 extension also completes `ui.`, `input.` ... and shows eac
 - The owner runs the game in the Engine999 editor (Run, or **F5 in VS Code** with the Engine999 extension).
   Saving a script while the game runs hot-reloads it (variables kept, `start` not called again).
 - **F9** in VS Code sets breakpoints; a stopped line shows its local and `@instance` variables.
-- Errors appear in the editor's Console and Issues panel (double-click opens VS Code at the line).
+- Errors appear in the editor's Console and Issues panel (double-click opens VS Code at the line). Script errors
+  carry `at File.rb:line`, `Did you mean: ...?` and a `Hint:` line; ask the owner to paste the whole entry.
 - You cannot see the game window. After a change, tell the owner exactly what to run and what they should see,
   and ask for the Console output if something fails. Check Ruby syntax with the engine's Ruby when available:
   `<Engine999 install>\Runtime\ruby\bin\ruby.exe -c Scripts\Name.rb`.

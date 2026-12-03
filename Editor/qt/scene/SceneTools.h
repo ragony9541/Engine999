@@ -3,12 +3,19 @@
 #include <QObject>
 #include <QStringList>
 #include <QHash>
+#include <QMap>
+#include <vector>
 #include <QIcon>
 #include <utility>
 #include <functional>
 #include <optional>
 class QWidget;class QTreeWidget;class QLineEdit;class QDoubleSpinBox;class QComboBox;class QCheckBox;class QSpinBox;class QLabel;class QPushButton;
 namespace e999 {
+// `param :speed, 5.0, 0..20` lines of an object script (Worker.rb StudioBehaviour#param): the Inspector shows one row each.
+struct ScriptParam{enum Kind{Integer,Float,Bool,Text} kind=Float;QString name,defaultValue;bool ranged=false;double min=0,max=0;};
+std::vector<ScriptParam> ParseScriptParams(const QString& source);
+// AuthoringObject::scriptParams ("name=value" lines) <-> map.
+QMap<QString,QString> ScriptParamValues(const std::string& text);std::string ScriptParamText(const QMap<QString,QString>& values);
 class SceneTools:public QObject {
 public:
  SceneTools(ProjectDocument&,QWidget* hierarchy,QWidget* inspector,QWidget* assets);
@@ -18,11 +25,18 @@ public:
  std::function<std::optional<std::array<float,3>>()> spawnPoint;
  void SavePrefab();void UpdatePrefab();void ApplyPrefab();void UnlinkPrefab();
  void Node(unsigned);void CaptureCamera();
+ // Script values: rebuilt when the selection, its stored values or the script file (VS Code save) change.
+ void RefreshScriptParams(){ScriptParams(false);}
+ // Sets (or with reset, clears) one value on the selection and every selected object using the same script.
+ void SetParam(const ScriptParam&,const QString& value,bool reset=false);
  void Group();void Ungroup();
  void Sync(bool playing,bool force=false,bool previewing=false);void RefreshAssets();void ImportFiles(const QStringList&);void EditScene();void Add(unsigned);void Duplicate();void Remove();void Undo();void Redo();void Place();void PlaceAt(const QString&,const std::array<float,3>&);void Apply(bool live=false);
 private:
  QIcon AssetIcon(const QString& absolute,const QString& relative);QHash<QString,std::pair<qint64,QIcon>> m_Icons;
  static void CopyChanged(const AuthoringObject& before,const AuthoringObject& after,AuthoringObject& target);
+ // Hierarchy search (Ctrl+F): hides objects whose name, type and script miss the text; ancestors of a match stay visible.
+ void FilterObjects();QLineEdit* m_Search=nullptr;
+ void ScriptParams(bool force);QWidget* m_ParamsBox=nullptr;QWidget* m_ParamsPanel=nullptr;QString m_ParamsKey="\x01";QString ParamsKey(const AuthoringObject&)const;
  void Guard(const std::function<void()>&);void Selected();void Commit();void AssetSelected();void Assign(int);void Rename();void Delete();void CreateTerrain();void CreateGraph();void OpenGraph(const QString&);void CreateBody();void OpenBody(const QString&);
  ProjectDocument& m_Project;QWidget* m_HierarchyHost;QWidget* m_InspectorHost;QWidget* m_AssetsHost;
  QTreeWidget* m_Objects=nullptr;QTreeWidget* m_Assets=nullptr;QLineEdit* m_Filter=nullptr;QLineEdit* m_Name=nullptr;QLabel* m_Id=nullptr;QLabel* m_AssetInfo=nullptr;QLabel* m_Thumbnail=nullptr;QLabel* m_Mode=nullptr;

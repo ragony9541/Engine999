@@ -255,6 +255,7 @@ Inspector는 **선택한 물체의 종류에 맞는 항목만** 표시합니다.
 | Metallic | 금속성 |
 | Albedo / Normal / Roughness / Metallic maps | 색·표면 방향·거칠기·금속성 텍스처 |
 | Ruby script | 객체 Ruby 파일 연결. None은 연결 없음 |
+| Script values | 연결한 스크립트의 `param :speed, 4.0, 0..20` 줄마다 생기는 칸. 바꾼 값만 저장(굵은 이름), ↺로 기본값 복귀 (`ScriptGuide.md` 4장) |
 | GPU rigid body | 물리 없음 / Static / Dynamic / Kinematic |
 | Mass / Friction / Restitution | 질량 / 마찰 / 반발 |
 | Collision layer / Trigger | 충돌 레이어 0..31 / 충돌 없이 들어옴·나감만 알리는 트리거 (스크립트의 `physics.body` 옵션이 있으면 그 값이 우선) |
@@ -264,6 +265,8 @@ Inspector는 **선택한 물체의 종류에 맞는 항목만** 표시합니다.
 | Inner / Outer angle | 스포트라이트 안쪽·바깥쪽 반각, 도 단위 |
 | FOV | 카메라 시야각 |
 | Start camera | 게임 시작 카메라 지정 |
+
+Hierarchy 위의 **Search objects** 칸(Ctrl+F)은 이름·종류·스크립트 이름으로 목록을 거릅니다. 띄어 쓴 단어는 모두 맞아야 하고, 찾은 물체의 부모는 함께 보입니다. Esc로 지웁니다.
 
 모델 원래 재질을 유지하려면 Override material을 끕니다. 숫자를 바꿨는데 재질이 그대로라면 이 체크와 텍스처 사용 여부를 먼저 확인하세요.
 

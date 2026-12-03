@@ -91,7 +91,8 @@ function indexFolder(studio) {
         let name = def[2];
         const args = parseArgs(line, def[0].length);
         if (name.endsWith('=')) name = name.slice(0, -1);
-        if (!INTERNAL.has(name) && !name.startsWith('_') && !name.endsWith('!')) {
+        // Class methods (def self.x) are engine plumbing, not calls a script makes.
+        if (!def[1] && !INTERNAL.has(name) && !name.startsWith('_') && !name.endsWith('!')) {
           const entry = classes[current][name];
           const doc = comments.join('\n');
           if (!entry || (!entry.doc && doc)) classes[current][name] = { name, args: args || null, doc, kind: def[2].endsWith('=') ? 'property' : 'method' };

@@ -29,6 +29,8 @@ public:
  void Empty();void AddModel(const std::string& relativePath);
  static bool AssetPath(const std::string&);
  static bool AudioAsset(const std::string& reference){auto extension=std::filesystem::u8path(reference).extension().u8string();for(auto& c:extension)c=char(std::tolower(static_cast<unsigned char>(c)));return extension==".wav"||extension==".ogg"||extension==".mp3"||extension==".m4a"||extension==".wma";}
+ // AuthoringObject::scriptParams: "name=value" lines, name a Ruby identifier (lowercase start), at most 16 KB.
+ static bool ValidScriptParams(const std::string& text){if(text.size()>16384||text.find('\r')!=std::string::npos)return false;size_t start=0;while(start<text.size()){auto end=text.find('\n',start);if(end==std::string::npos)end=text.size();auto line=text.substr(start,end-start);auto equals=line.find('=');if(equals==std::string::npos||equals==0||!(std::islower(static_cast<unsigned char>(line[0]))||line[0]=='_'))return false;for(size_t i=0;i<equals;++i){auto c=static_cast<unsigned char>(line[i]);if(!std::isalnum(c)&&c!='_')return false;}start=end+1;}return true;}
  void ValidateAssets()const;
  bool UsesAsset(const std::string&)const;void RemapAsset(const std::string&,const std::string&);
 private:

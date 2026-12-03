@@ -28,6 +28,8 @@
 #include <QTemporaryDir>
 #include <shlobj.h>
 #include <QCheckBox>
+#include <QSpinBox>
+#include <QLineEdit>
 #include <QTreeWidgetItemIterator>
 #include <QIcon>
 #include <QImage>
@@ -58,6 +60,22 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
    Require(editor.Graph().nodes.size()==15&&editor.Graph().nodes.back().type=="checker","Add node failed");Require(editor.Save()&&saves==1&&!editor.Dirty()&&MaterialGraph::Load(file)==editor.Graph(),"Graph save failed");}
   project.Add(0);tools.Sync(false,true);auto* field=inspector.findChild<QComboBox*>("materialGraph");Require(field,"Material graph field missing");const int index=field->findData(QString("Assets/Materials/Test.e999matgraph"));Require(index>0,"Graph asset not listed");
   field->setCurrentIndex(index);field->activated(index);Require(project.Selected()->materialGraph=="Assets/Materials/Test.e999matgraph","Inspector did not assign the graph");}
+ // Script values (project format 13): `param` lines become Inspector rows; an edit stores only the changed value on every
+ // selected object with the same script, typing the default clears it, stale values offer Clear; hierarchy search filters.
+ {const auto parsed=ParseScriptParams("param :speed, 5.0, 0..20 # m/s\n  param(:lives, 3)\nparam :god, false\nparam :title, 'Hero'\nparam :mode, :fast\nparam :speed, 9\n# param :off, 1\nx = param :inline, 2\n");
+  Require(parsed.size()==5&&parsed[0].kind==ScriptParam::Float&&parsed[0].ranged&&parsed[0].max==20&&parsed[1].kind==ScriptParam::Integer&&parsed[2].kind==ScriptParam::Bool&&parsed[3].kind==ScriptParam::Text&&parsed[3].defaultValue=="Hero"&&parsed[4].defaultValue=="fast","Script param parsing failed");
+  std::filesystem::create_directories(project.root/"Scripts");{std::ofstream(project.root/"Scripts"/"Mover.rb")<<"param :speed, 5.0, 0..20\nparam :lives, 3\n";}
+  project.Add(0);const auto first=project.Selected()->id;project.Selected()->script="Mover.rb";project.Selected()->name="MoverA";project.Add(0);const auto second=project.Selected()->id;project.Selected()->script="Mover.rb";project.Commit();
+  project.session.selected=first;tools.Sync(false,true);auto* objects=hierarchy.findChild<QTreeWidget*>("sceneObjects");for(auto* item:objects->findItems("*",Qt::MatchWildcard|Qt::MatchRecursive))if(item->data(0,Qt::UserRole).toULongLong()==second)item->setSelected(true);
+  auto* speed=inspector.findChild<QDoubleSpinBox*>("param_speed");Require(speed&&speed->maximum()==20&&speed->value()==5&&inspector.findChild<QSpinBox*>("param_lives"),"Script value rows missing");
+  speed->setValue(7.5);QMetaObject::invokeMethod(speed,"editingFinished",Qt::DirectConnection);Require(project.Find(first)->scriptParams=="speed=7.5"&&project.Find(second)->scriptParams=="speed=7.5","Script value was not stored on the selection");
+  QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);speed=inspector.findChild<QDoubleSpinBox*>("param_speed");Require(speed&&speed->value()==7.5,"Script value row did not show the stored value");
+  const auto text=project.Serialize();Require(text.rfind("E999STUDIO 13",0)==0,"Script values did not select format 13");{ProjectDocument loaded;loaded.LoadText(text,project.file);Require(loaded.session.objects==project.session.objects,"Format 13 round trip changed objects");}
+  tools.Undo();Require(project.Find(first)->scriptParams.empty(),"Script value edit must be one undo");tools.Redo();
+  QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);speed=inspector.findChild<QDoubleSpinBox*>("param_speed");speed->setValue(5);QMetaObject::invokeMethod(speed,"editingFinished",Qt::DirectConnection);Require(project.Find(first)->scriptParams.empty(),"Typing the default must clear the stored value");
+  project.Find(first)->scriptParams="gone=1\nspeed=2";tools.RefreshScriptParams();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);auto* clear=inspector.findChild<QPushButton*>("clearUnusedParams");Require(clear,"Stale script values not offered for clearing");clear->click();Require(project.Find(first)->scriptParams=="speed=2","Clear unused removed the wrong values");
+  auto* search=hierarchy.findChild<QLineEdit*>("sceneSearch");Require(search,"Hierarchy search missing");search->setText("movera");int shown=0;for(auto* item:objects->findItems("*",Qt::MatchWildcard|Qt::MatchRecursive))if(!item->isHidden())++shown;Require(shown==1,"Hierarchy search did not filter");search->setText("mover.rb");shown=0;for(auto* item:objects->findItems("*",Qt::MatchWildcard|Qt::MatchRecursive))if(!item->isHidden())++shown;Require(shown==2,"Hierarchy search must match the script name");search->clear();
+  for(auto id:{first,second})project.Find(id)->scriptParams.clear();project.Commit();tools.Sync(false,true);} // later checks expect older formats
  // Character creator stage 1: category pages, a slider edit rebuilds the skeleton, save, export model.
  {const auto file=project.root/"Assets"/"Characters"/"Hero.e999body";std::filesystem::create_directories(file.parent_path());HumanBody hero;hero.name="Hero";hero.Save(file);int saves=0;
   {CharacterCreator creator(file,project.root,&owner);creator.saved=[&]{++saves;};

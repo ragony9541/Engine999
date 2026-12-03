@@ -777,6 +777,29 @@ class StudioBehaviour
   def fluid;physics&.fluid;end
   def cloth;physics&.cloth;end
   def character(speed: 4,jump: 5,radius:0.35,height:1.8,step:0.3,slope:50);physics.body(entity.id,type: :dynamic,mass:80,friction:0,restitution:0) if entity;physics.capsule(entity.id,radius:radius,height:height,step:step,slope:slope) if entity;raise 'Character script needs an entity' unless entity;StudioCharacter.new(entity.id,physics,input,speed: speed,jump: jump,radius: radius,height: height,step: step,slope: slope);end
+  # Inspector value: `param :speed, 5.0, 0..20` at the top of an object script shows Speed in the editor Inspector
+  # and sets @speed to the value typed there (or the default). The type follows the default: Integer, Float,
+  # true / false or String. A range clamps numbers and gives the Inspector its limits. Hot reload keeps the
+  # current @speed. Returns the value.
+  def param(name,default,range=nil)
+    name=name.to_s;raise ArgumentError,"param name must be a lowercase word like :speed, got #{name.inspect}" unless name.match?(/\A[a-z_]\w*\z/)
+    variable="@#{name}";return instance_variable_get(variable) if instance_variable_defined?(variable)
+    raw=(@__params||{})[name];value=raw.nil? ? default : StudioBehaviour.param_value(raw,default)
+    value=value.clamp(range.begin,range.end) if range.is_a?(Range)&&value.is_a?(Numeric)&&range.begin&&range.end
+    instance_variable_set(variable,value)
+  end
+  def self.param_value(raw,default)
+    case default
+    when Integer then Integer(raw,10) rescue Float(raw).round
+    when Float then Float(raw)
+    when true,false then raw=='true'
+    when Symbol then raw.to_sym
+    else raw
+    end
+  rescue ArgumentError,TypeError
+    default
+  end
+  def self.params(hex)=hex.to_s.empty? ? {} : [hex].pack('H*').force_encoding('UTF-8').scrub('').split("\n").filter_map { |line| line.split('=',2) if line.include?('=') }.to_h
   def configure_graphics; end
   def start; end
   def update(dt); end
@@ -787,12 +810,72 @@ class StudioBehaviour
   def on_joint_break(*handles); end
   def on_break(*args); end
 end
-# on_collision(other) or on_collision(other, contact): the contact details go only to scripts that take them.
+# Script errors in plain words: the message, the project-script line that raised it (clicking the issue opens it in
+# VS Code), a hint for the common beginner mistakes and Ruby's spelling suggestion (did_you_mean corrections).
+module StudioErrorText
+  ENGINE=__dir__ ? File.expand_path(__dir__).tr('\\','/').downcase : "\0" # nil when tests eval this without a file
+  def self.project_line(error)
+    (error.backtrace_locations||[]).find do |location|
+      path=(location.absolute_path||location.path).to_s
+      path.end_with?('.rb')&&!File.expand_path(path).tr('\\','/').downcase.start_with?(ENGINE+'/')
+    end
+  end
+  def self.hint(error)
+    message=error.message.to_s;name=error.respond_to?(:name) ? error.name : nil
+    case error
+    when NoMethodError
+      if message.include?('for nil')
+        "Hint: the value before .#{name} is nil (empty). Usually find('Name') found no object (check the name in the Hierarchy), a variable was not set yet (set @variables in start), or an @variable name is misspelled."
+      else
+        "Hint: '#{name}' is not a method of this object. Check the spelling; in VS Code, Ctrl+Space lists the Engine999 API."
+      end
+    when NameError
+      if message.start_with?('uninitialized constant')
+        "Hint: #{name} is not defined. Class and constant names start with a capital letter and must be spelled exactly."
+      else
+        "Hint: '#{name}' is unknown here. A local variable lives only inside its method; keep values between start and update in @variables (for example @speed)."
+      end
+    when ArgumentError
+      "Hint: the method got a different number of values than it takes. Hover the method in VS Code to see its parameters." if message.start_with?('wrong number of arguments')
+    when TypeError
+      if message.start_with?('nil ')
+        "Hint: a calculation got nil instead of a number. Check that every variable used on this line has a value."
+      elsif message.start_with?('no implicit conversion')
+        "Hint: mixed value types, for example text + number. Use \"Score: \#{score}\" or .to_s / .to_f."
+      end
+    when ZeroDivisionError
+      "Hint: divided by zero. Check the divisor first (if count > 0) or use floats (1.0 / x)."
+    when KeyError
+      "Hint: the Hash has no such key. Use hash[key] (nil when missing) or hash.fetch(key, default)."
+    when SyntaxError
+      "Hint: usually a missing or extra 'end', or an unclosed ( [ { or quote. The real mistake can be a few lines above the marked one."
+    end
+  end
+  def self.describe(error)
+    message=error.message.to_s;message=message.lines.first.to_s.chomp unless error.is_a?(SyntaxError)
+    text=["#{error.class}: #{message}"]
+    if (where=project_line(error));text<<"at #{where.absolute_path||where.path}:#{where.lineno}#{where.label ? " in #{where.label}" : ''}";end
+    corrections=error.respond_to?(:corrections) ? (error.corrections rescue []) : []
+    # A bare name that matches an instance variable (speed used for @speed): suggest the @ form.
+    if error.instance_of?(NameError)&&error.name&&(corrections.nil?||corrections.empty?)
+      begin
+        names=error.receiver.instance_variables.map(&:to_s)
+        corrections=defined?(DidYouMean::SpellChecker) ? DidYouMean::SpellChecker.new(dictionary:names).correct("@#{error.name}") : names.select { |n| n=="@#{error.name}" }
+      rescue StandardError
+      end
+    end
+    text<<"Did you mean: #{corrections.first(3).join(', ')}?" unless corrections.nil?||corrections.empty?
+    if (help=hint(error));text<<help;end
+    text+=Array(error.backtrace).first(6)
+    text.join("\n")
+  end
+end
 # Project scripts are evaluated here, not in the worker loop: a string instance_eval sees the caller's local variables,
-# so top-level script code saw the loop's entity / ields instead of its own entity.
+# so top-level script code saw the loop's entity / ields instead of its own entity.
 module StudioScriptLoader
   def self.run(studio_script_target,studio_script_source,studio_script_path);studio_script_target.instance_eval(studio_script_source,studio_script_path,1);end
 end
+# on_collision(other) or on_collision(other, contact): the contact details go only to scripts that take them.
 contact_call=->(behaviour,other,contact){next unless behaviour;arity=behaviour.method(:on_collision).arity;(arity>=2||arity<=-3||(arity==-2&&contact)) ? behaviour.on_collision(other,contact) : behaviour.on_collision(other)}
 entities={}; behaviours={}; logs=[]; graphics=StudioGraphics.new; config=nil; physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input)
 $stdout=StudioOutput.new(logs)
@@ -811,7 +894,7 @@ tracer=TracePoint.new(:line) do |tp|
   next unless hit||stepping
   unless stepping;key=[tp.path,tp.lineno];next if break_hits[key];break_hits[key]=true;end
   values=tp.binding.local_variables.first(40).map { |name| "#{name} = #{safe_inspect.(tp.binding.local_variable_get(name))}" }
-  values+=tp.self.instance_variables.reject { |name| tp.self.instance_variable_get(name).class.name.to_s.start_with?('Studio') }.first(40).map { |name| "#{name} = #{safe_inspect.(tp.self.instance_variable_get(name))}" } # engine services omitted
+  values+=tp.self.instance_variables.reject { |name| name.start_with?('@__')||tp.self.instance_variable_get(name).class.name.to_s.start_with?('Studio') }.first(40).map { |name| "#{name} = #{safe_inspect.(tp.self.instance_variable_get(name))}" } # engine services omitted
   protocol.puts("BREAK\t#{escape.call(tp.path)}\t#{tp.lineno}\t#{escape.call(values.join("\n"))}\t1");protocol.flush
   # Suspended: only debugger commands are expected while the engine waits for this tick.
   debug_step=nil
@@ -875,7 +958,7 @@ while (line=STDIN.gets)
         behaviours.each { |id,behaviour| next unless script_paths[id]&&normal_path.(script_paths[id])==target;StudioScriptLoader.run(behaviour,File.read(script_paths[id],encoding:'UTF-8'),script_paths[id]);reloaded<<"#{File.basename(script_paths[id])} (entity #{id})" }
         logs<<"Hot reload: #{reloaded.empty? ? "#{File.basename(fields[0].to_s)} is not running" : reloaded.join(', ')}\n"
       rescue SyntaxError,StandardError => error
-        logs<<"Hot reload failed (previous code kept): #{error.class}: #{error.message}\n"
+        logs<<"Hot reload failed (previous code kept): #{StudioErrorText.describe(error)}\n"
       end
     when 'BREAKPOINTS'
       # BREAKPOINTS <path> <line,line,...> per file; an empty line list clears that file.
@@ -901,6 +984,7 @@ while (line=STDIN.gets)
     when 'SCRIPT' 
       id=fields[0].to_i; path=fields[1]
       behaviour=StudioBehaviour.new(entities.fetch(id),graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay,net,sequencer)
+      behaviour.instance_variable_set(:@__params,StudioBehaviour.params(fields[2]))
       StudioScriptLoader.run(behaviour,File.read(path,encoding:'UTF-8'),path)
       behaviour.start
       behaviours[id]=behaviour;script_paths[id]=path
@@ -950,7 +1034,7 @@ while (line=STDIN.gets)
       break
     end
   rescue Exception => error
-    protocol.puts("ERROR\t#{escape.call("#{error.class}: #{error.message}\n#{error.backtrace&.first(6)&.join("\n")}")}")
+    protocol.puts("ERROR\t#{escape.call(StudioErrorText.describe(error))}")
     protocol.puts('DONE');protocol.flush
   end
 end
