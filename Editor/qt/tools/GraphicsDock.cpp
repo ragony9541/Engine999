@@ -13,6 +13,7 @@
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QSignalBlocker>
+#include <QStyle>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -160,6 +161,14 @@ QDockWidget* CreateGraphicsDock(QWidget* parent,ProjectDocument& project,EngineC
  adv->addRow("Sun / sky brightness",spin("graphicsRtSunIntensity",0,100,2,.1,controls.rtSunIntensity,"rt","sun_intensity"));
  auto* all=new QPushButton("All RT / DLSS options…",advanced);all->setObjectName("graphicsRtAll");adv->addRow(all);
  QObject::connect(all,&QPushButton::clicked,dock,[parent]{if(auto* other=parent->findChild<QDockWidget*>("dlssDock")){other->show();other->raise();}});
+ // Picking a quality writes it at once, like every other field (the Apply button stays for re-applying the same value).
+ QObject::connect(preset,qOverload<int>(&QComboBox::activated),dock,[apply](int){apply->click();});
+ // Fit the dock's width: no sideways scrolling. Long rows put the label above the field, combos shrink, and long
+ // checkbox texts clip at the edge (full text in the tooltip) instead of widening the panel.
+ scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+ for(auto* layout:{form,adv}){layout->setRowWrapPolicy(QFormLayout::WrapLongRows);layout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);}
+ for(auto* box:host->findChildren<QCheckBox*>()){box->setToolTip(box->text());box->setSizePolicy(QSizePolicy::Ignored,box->sizePolicy().verticalPolicy());box->setMinimumWidth(box->style()->pixelMetric(QStyle::PM_IndicatorWidth)+8);}
+ for(auto* combo:host->findChildren<QComboBox*>()){combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);combo->setMinimumContentsLength(6);}
  return dock;
 }
 void UpdateGraphicsDock(QDockWidget* dock,const EngineStatus& status,const EngineControls& controls){

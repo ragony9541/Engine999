@@ -305,7 +305,7 @@ namespace e999
         Scene features=CreateRasterFeatureScene(device,commandContext,gallery);
         bool featureMode=false;
         GamepadInput gamepads; // stops any rumble when Run ends
-        AuthoredScene authoredBuilder;const Scene& authored=authoredBuilder.Get();std::uint64_t failedAuthoredRevision=0,authoredStructure=0;
+        AuthoredScene authoredBuilder;if(host.renderDevice&&host.residentAssets)authoredBuilder.SetResident(host.residentAssets);const Scene& authored=authoredBuilder.Get();std::uint64_t failedAuthoredRevision=0,authoredStructure=0;
         if(host.authoring) { camera.LookAt({6,4,-7},{0,1,0}); }
         float probeTimer=0;
         float angle = 0.0f;

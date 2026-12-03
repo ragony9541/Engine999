@@ -287,7 +287,7 @@ Hierarchy 위의 **Search objects** 칸(Ctrl+F)은 이름·종류·스크립트 
 | .e999anim | 노드 키프레임 애니메이션 |
 | .e999prefab | 프로젝트 안의 프리팹 배치 |
 
-**Import…**는 원본을 프로젝트 Assets에 복사하고 필요한 모델 텍스처도 함께 보관합니다. GLB는 엔진용 E999 모델로 변환합니다. Blender 원본 `.blend`와 FBX는 직접 가져오지 않으므로 Blender에서 GLB로 내보내세요.
+**Import…**는 원본을 프로젝트 Assets에 복사하고 필요한 모델 텍스처도 함께 보관합니다(파일 하나 최대 2 GiB, E999 형식의 한도). 한 번 읽은 모델과 텍스처는 에디터를 닫거나 다른 프로젝트를 열 때까지 GPU 메모리에 남아, Run·Stop·장면 전환 때 다시 읽지 않습니다(파일이 바뀐 모델은 다시 읽음). GLB는 엔진용 E999 모델로 변환합니다. Blender 원본 `.blend`와 FBX는 직접 가져오지 않으므로 Blender에서 GLB로 내보내세요.
 
 | Assets 기능 | 동작 |
 |---|---|
@@ -541,11 +541,12 @@ end
 **View → Graphics** 패널은 Viewport 옆에 붙어 있고 DLSS 패널과 같은 탭 묶음입니다. 값을 바꾸면 미리보기와 실행 중인 게임에 바로 적용되고 `Scripts/Engine.rb`에도 **바로 저장**됩니다. 체크박스는 누르는 순간, 숫자 칸은 **Enter**를 누르거나 칸을 벗어날 때 저장합니다(화살표·휠로 바꾸는 동안은 미리보기만 바뀜). 값이 그대로면 파일을 다시 쓰지 않습니다.
 
 - **Viewport preview**: 편집 미리보기를 프로젝트 렌더러 / 래스터 / RT로 바꿉니다(DLSS 패널의 같은 항목과 연동, Run과 Engine.rb는 바꾸지 않음).
-- **Quality / Apply**: Auto(권장)·Ultra·High·Medium·Low. Engine.rb의 `graphics.preset` 줄을 바꿉니다(실행 중이면 바로 다시 읽음). 아래 줄에 이 PC의 등급과 Auto가 고르는 품질이 보입니다. preset 줄이 없는 예전 스크립트에서 Ultra~Low는 그 값을 옵션 줄과 `graphics.use_rt` 줄에 쓰고, Auto는 preset 줄을 맨 위에 넣습니다(아래 옵션 줄이 계속 우선).
+- **Quality**: Auto(권장)·Ultra·High·Medium·Low. 고르는 즉시 Engine.rb의 `graphics.preset` 줄을 바꿉니다(실행 중이면 바로 다시 읽음, 옆의 Apply는 같은 값을 다시 쓸 때). 아래 줄에 이 PC의 등급과 Auto가 고르는 품질이 보입니다. preset 줄이 없는 예전 스크립트에서 Ultra~Low는 그 값을 옵션 줄과 `graphics.use_rt` 줄에 쓰고, Auto는 preset 줄을 맨 위에 넣습니다(아래 옵션 줄이 계속 우선).
 - **Preview: Final quality**: 편집 미리보기를 게임과 같은 최종 품질로 그립니다.
 - **Scene look**: 물리 하늘(시각·태양 방향 0..360도·구름·연무, 두 렌더러 공통)·Raster 노출·RT 노출(-10..10 EV, 자동 노출 보정값)·블룸 세기·안개 밀도·HDRI. 게임마다 정하는 값이라 자유롭게 바꿉니다.
 - **Baked lighting**: High·Medium·Low가 쓰는 구운 조명(Bake lighting 버튼, 구운 조명 노출, 프로브 간격).
 - **Advanced (not recommended)**: 기본으로 접혀 있습니다. 펼치면 경고와 함께 반사·AO·블룸/안개 켜기·빛줄기·로컬 그림자·환경광·태양광·구운 조명 사용, RT의 GI·반사 횟수(1..8)·ReSTIR DI/GI·SHaRC·Ray Reconstruction·NRD·누적·고급 유리·볼륨·자동 노출·태양/하늘 밝기(0..100)가 보입니다. preset 값을 모든 PC에서 덮어쓰므로 권장하지 않습니다. **All RT / DLSS options…**는 나머지 모든 RT 옵션이 있는 DLSS 패널을 엽니다.
+- 패널이 좁으면 이름이 값 위로 내려가고 긴 체크박스 설명은 끝이 잘립니다(마우스를 올리면 전체 설명). 옆으로 스크롤하지 않습니다.
 - 저장 위치: Raster 항목은 `graphics.raster.*`, Ray tracing 항목은 `graphics.rt.*`, 물리 하늘은 `graphics.time_of_day` 같은 공통 줄(없으면 두 렌더러 줄 모두), HDRI는 두 줄 모두, 블룸·안개는 지금 화면에 보이는 렌더러 쪽 줄에 씁니다. 줄이 없으면 `configure_graphics` 끝에 추가합니다. Probe spacing은 에디터 설정이라 파일에 쓰지 않습니다.
 
 ### 구운 조명(Baked lighting)
@@ -555,6 +556,7 @@ end
 1. 장면을 배치한 뒤 Graphics 패널의 **Bake lighting**을 누릅니다. DXR 1.1 GPU에서 경로 추적기로 프로브마다 빛을 모아 `Lighting/<장면>.e999light`에 저장합니다(갤러리 기준 약 1~2초, 편집은 계속 가능).
 2. 결과 파일은 RT가 없는 GPU에서도 래스터가 그대로 사용하며 게임 배포에 포함됩니다.
 3. 조명·벽·큰 물체를 옮기면 다시 굽습니다. 움직이는 물체와 시간 변화는 구운 값에 반영되지 않습니다.
+4. 프로젝트가 래스터(High·Medium·Low)로 실행되는데 이 장면의 구운 파일이 아직 없으면, 편집 미리보기가 장면을 열 때 **한 번 자동으로 굽습니다**(DXR GPU). 굽지 않은 래스터는 실내도 열린 하늘빛으로 비춰 파랗고 하얗게 뜨기 때문입니다. 이미 파일이 있으면 자동으로 다시 굽지 않습니다.
 
 | 항목 | 범위 | 설명 |
 |---|---|---|

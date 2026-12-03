@@ -2,6 +2,7 @@
 #include "Hierarchy.h"
 #include "AssetBounds.h"
 #include <map>
+#include <mutex>
 #include <sstream>
 #include "Engine/core/Window.h"
 #include <fstream>
@@ -39,9 +40,17 @@ void ProjectDocument::ValidateAssets()const{
    if(reference!=&object.model&&reference!=&object.prefab&&reference!=&object.audio)ValidateNtcCompanion(path,reference==&object.albedo?1:0);
   }
   if(object.primitive==2){
-   auto modelFile=root/std::filesystem::u8path(object.model);auto model=E999File::Load(modelFile);auto companion=HairCurveSidecar(modelFile);if(std::filesystem::is_regular_file(companion))ReadHairCurveData(companion);
-   for(auto& material:model.materials)for(auto* reference:material.TexturePaths())if(!reference->empty()){
-    auto path=modelFile.parent_path()/std::filesystem::u8path(*reference);if(!std::filesystem::is_regular_file(path))throw std::runtime_error("Missing model texture: "+*reference);ValidateNtcCompanion(path,(reference==&material.albedoTexture||reference==&material.emissiveTexture)?1:0);
+   auto modelFile=root/std::filesystem::u8path(object.model);auto companion=HairCurveSidecar(modelFile);if(std::filesystem::is_regular_file(companion))ReadHairCurveData(companion);
+   // A model's texture list is read once per file version: huge levels (hundreds of MB) are not re-read on every Run.
+   struct TextureList{std::filesystem::file_time_type time{};std::vector<std::pair<std::string,int>> textures;};
+   static std::mutex listMutex;static std::map<std::filesystem::path,TextureList> lists;
+   const auto modelTime=std::filesystem::last_write_time(modelFile);std::vector<std::pair<std::string,int>> textures;bool listed=false;
+   {std::lock_guard lock(listMutex);if(auto cached=lists.find(modelFile);cached!=lists.end()&&cached->second.time==modelTime){textures=cached->second.textures;listed=true;}}
+   if(!listed){auto model=E999File::Load(modelFile);
+    for(auto& material:model.materials)for(auto* reference:material.TexturePaths())if(!reference->empty())textures.emplace_back(*reference,(reference==&material.albedoTexture||reference==&material.emissiveTexture)?1:0);
+    std::lock_guard lock(listMutex);lists[modelFile]={modelTime,textures};}
+   for(auto& [reference,kind]:textures){
+    auto path=modelFile.parent_path()/std::filesystem::u8path(reference);if(!std::filesystem::is_regular_file(path))throw std::runtime_error("Missing model texture: "+reference);ValidateNtcCompanion(path,kind);
    }
   }
  }
