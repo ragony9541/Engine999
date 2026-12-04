@@ -3,14 +3,18 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QEvent>
+#include <algorithm>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPainter>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QStyledItemDelegate>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QVBoxLayout>
@@ -42,26 +46,51 @@ const std::vector<ProjectTemplate>& ProjectTemplates(){
  return templates;}
 QString DefaultProjectLocation(){QSettings settings;const auto last=settings.value("projects/location").toString();if(!last.isEmpty()&&QDir(last).exists())return QDir::toNativeSeparators(last);
  return QDir::toNativeSeparators(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)+"/Engine999 Projects");}
+std::filesystem::path ProjectFileFor(const QString& name,const QString& location){return Path(location.trimmed())/Path(name)/Path(name+".e999project");}
+QString ProjectLocationProblem(const QString& name,const QString& location){
+ if(name.trimmed().isEmpty())return "Type a project name.";
+ if(!ValidName(name))return "Use a name without \\ / : * ? \" < > | (64 characters at most).";
+ if(location.trimmed().isEmpty()||!Path(location.trimmed()).is_absolute())return "Choose a folder to keep the project in.";
+ if(!Usable(ProjectFileFor(name,location).parent_path()))return "A folder named \""+name+"\" with files in it is already there. Pick another name.";
+ return {};}
+QString SuggestedProjectName(const QString& defaultName,const QString& location){const QString base=ValidName(defaultName)?defaultName:"MyGame";QString name=base;
+ for(int i=2;!Usable(Path(location)/Path(name))&&i<1000;++i)name=base+QString::number(i);return name;}
+namespace {
+// Template card: a rounded tile with the name and a wrapped description (selected = blue outline).
+class TemplateCard final:public QStyledItemDelegate{public:using QStyledItemDelegate::QStyledItemDelegate;
+ QSize sizeHint(const QStyleOptionViewItem&,const QModelIndex&)const override{auto* list=qobject_cast<QListView*>(parent());return list&&list->gridSize().isValid()?list->gridSize():QSize(264,128);}
+ void paint(QPainter* p,const QStyleOptionViewItem& o,const QModelIndex& index)const override{p->save();p->setRenderHint(QPainter::Antialiasing);
+  const QRectF r=QRectF(o.rect).adjusted(5,5,-5,-5);const bool selected=o.state&QStyle::State_Selected,hover=o.state&QStyle::State_MouseOver;
+  p->setPen(selected?QPen(QColor("#4a7fc4"),2):QPen(QColor("#323843"),1));p->setBrush(QColor(selected?"#24344a":hover?"#2a3039":"#252a32"));p->drawRoundedRect(r,8,8);
+  QFont title=o.font;title.setBold(true);if(title.pointSizeF()>0)title.setPointSizeF(title.pointSizeF()+1.5);
+  const QRectF text=r.adjusted(14,11,-14,-10);p->setFont(title);p->setPen(QColor("#f1f3f8"));p->drawText(text,Qt::AlignLeft|Qt::AlignTop,index.data(Qt::DisplayRole).toString());
+  p->setFont(o.font);p->setPen(QColor("#9aa6bd"));p->drawText(text.adjusted(0,QFontMetrics(title).height()+6,0,0),Qt::AlignLeft|Qt::AlignTop|Qt::TextWordWrap,index.data(Qt::ToolTipRole).toString());p->restore();}};
+// Cards stretch so the columns fill the list width (about 280 px or wider each).
+class FitCards final:public QObject{public:explicit FitCards(QListWidget* list):QObject(list),m_List(list){}
+ bool eventFilter(QObject*,QEvent* event)override{if(event->type()==QEvent::Resize){const int width=m_List->viewport()->width()-2,columns=std::max(1,width/280);
+   const QSize grid(width/columns,120);if(grid!=m_List->gridSize())m_List->setGridSize(grid);}return false;}
+ QListWidget* m_List;};
+}
+void ShowTemplateCards(QListWidget* list,const QString& preselected){list->clear();list->setViewMode(QListView::IconMode);list->setMovement(QListView::Static);list->setResizeMode(QListView::Adjust);list->setWrapping(true);
+ list->setUniformItemSizes(true);list->setGridSize({264,128});list->setMouseTracking(true);list->setSelectionMode(QAbstractItemView::SingleSelection);list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+ list->setItemDelegate(new TemplateCard(list));list->setFrameShape(QFrame::NoFrame);list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);list->viewport()->installEventFilter(new FitCards(list));
+ int selected=0;for(int i=0;i<int(ProjectTemplates().size());++i){const auto& t=ProjectTemplates()[i];auto* item=new QListWidgetItem(t.name,list);item->setData(Qt::UserRole,t.id);item->setToolTip(t.description);
+  if(t.id==(preselected.isEmpty()?QString("starter"):preselected))selected=i;}
+ list->setCurrentRow(selected);}
 bool ChooseProjectLocation(QWidget* parent,const QString& title,const QString& defaultName,std::filesystem::path& file,QString* templateId,const QString& preselected){
- QDialog dialog(parent);dialog.setWindowTitle(title);dialog.resize(560,templateId?440:200);auto* layout=new QVBoxLayout(&dialog);auto* form=new QFormLayout;layout->addLayout(form);
- const auto location=DefaultProjectLocation();QString name=ValidName(defaultName)?defaultName:"MyGame";
- for(int i=2;!Usable(Path(location)/Path(name))&&i<1000;++i)name=(ValidName(defaultName)?defaultName:"MyGame")+QString::number(i);
- auto* nameEdit=new QLineEdit(name,&dialog);form->addRow("Project name",nameEdit);
+ QDialog dialog(parent);dialog.setWindowTitle(title);dialog.resize(templateId?860:600,templateId?600:220);auto* layout=new QVBoxLayout(&dialog);layout->setContentsMargins(18,16,18,16);layout->setSpacing(10);
+ QListWidget* list=nullptr;
+ if(templateId){layout->addWidget(new QLabel("Pick a starting point. You can change everything later.",&dialog));list=new QListWidget(&dialog);ShowTemplateCards(list,preselected);layout->addWidget(list,1);}
+ auto* form=new QFormLayout;layout->addLayout(form);
+ const auto location=DefaultProjectLocation();
+ auto* nameEdit=new QLineEdit(SuggestedProjectName(defaultName,location),&dialog);form->addRow("Project name",nameEdit);
  auto* row=new QHBoxLayout;auto* locationEdit=new QLineEdit(location,&dialog);auto* browse=new QPushButton("Browse…",&dialog);row->addWidget(locationEdit);row->addWidget(browse);form->addRow("Location",row);
- QListWidget* list=nullptr;QLabel* description=nullptr;
- if(templateId){list=new QListWidget(&dialog);for(const auto& t:ProjectTemplates()){auto* item=new QListWidgetItem(t.name,list);item->setData(Qt::UserRole,t.id);item->setToolTip(t.description);}
-  layout->addWidget(new QLabel("Template",&dialog));layout->addWidget(list);description=new QLabel(&dialog);description->setWordWrap(true);layout->addWidget(description);
-  int selected=0;for(int i=0;i<int(ProjectTemplates().size());++i)if(ProjectTemplates()[i].id==(preselected.isEmpty()?QString("starter"):preselected))selected=i;list->setCurrentRow(selected);}
  auto* preview=new QLabel(&dialog);preview->setWordWrap(true);preview->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(preview);
  auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);buttons->button(QDialogButtonBox::Ok)->setText(templateId?"Create":"Save");layout->addWidget(buttons);
- auto target=[&]{const auto n=nameEdit->text();return Path(locationEdit->text().trimmed())/Path(n)/Path(n+".e999project");};
- auto update=[&]{const auto n=nameEdit->text();QString problem;
-  if(!ValidName(n))problem="Use a name without \\ / : * ? \" < > | (64 characters at most).";
-  else if(locationEdit->text().trimmed().isEmpty()||!Path(locationEdit->text().trimmed()).is_absolute())problem="Choose a location folder.";
-  else if(!Usable(target().parent_path()))problem="A non-empty folder with this name already exists there.";
-  preview->setText(problem.isEmpty()?"Creates "+QDir::toNativeSeparators(Text(target())):problem);buttons->button(QDialogButtonBox::Ok)->setEnabled(problem.isEmpty());
-  if(list&&list->currentItem())description->setText(list->currentItem()->toolTip());};
- QObject::connect(nameEdit,&QLineEdit::textChanged,&dialog,update);QObject::connect(locationEdit,&QLineEdit::textChanged,&dialog,update);if(list)QObject::connect(list,&QListWidget::currentRowChanged,&dialog,update);
+ auto target=[&]{return ProjectFileFor(nameEdit->text(),locationEdit->text());};
+ auto update=[&]{const QString problem=ProjectLocationProblem(nameEdit->text(),locationEdit->text());
+  preview->setText(problem.isEmpty()?"Saved in "+QDir::toNativeSeparators(Text(target().parent_path())):problem);preview->setStyleSheet(problem.isEmpty()?"color:#8993a2;":"color:#e5a55a;");buttons->button(QDialogButtonBox::Ok)->setEnabled(problem.isEmpty());};
+ QObject::connect(nameEdit,&QLineEdit::textChanged,&dialog,update);QObject::connect(locationEdit,&QLineEdit::textChanged,&dialog,update);
  QObject::connect(browse,&QPushButton::clicked,&dialog,[&]{const auto folder=QFileDialog::getExistingDirectory(&dialog,"Project location",locationEdit->text());if(!folder.isEmpty())locationEdit->setText(QDir::toNativeSeparators(folder));});
  QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
  if(list)QObject::connect(list,&QListWidget::itemDoubleClicked,&dialog,[&]{if(buttons->button(QDialogButtonBox::Ok)->isEnabled())dialog.accept();});

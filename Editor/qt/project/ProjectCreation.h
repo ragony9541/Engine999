@@ -6,6 +6,7 @@
 #include <QWidget>
 #include <filesystem>
 #include <vector>
+class QListWidget;
 namespace e999 {
 struct ProjectTemplate {QString id,name,description;};
 const std::vector<ProjectTemplate>& ProjectTemplates();
@@ -18,4 +19,12 @@ void CreateProjectFromTemplate(const std::filesystem::path& bin,const std::files
 // copies the files the project does not have yet (existing files are never changed). Returns how many were added.
 int AddAiSkillBook(const std::filesystem::path& bin,const std::filesystem::path& folder);
 QString DefaultProjectLocation();
+// <location>/<name>/<name>.e999project.
+std::filesystem::path ProjectFileFor(const QString& name,const QString& location);
+// Plain-word reason the name / location cannot be used, or empty when it can.
+QString ProjectLocationProblem(const QString& name,const QString& location);
+// defaultName, or defaultName2, 3… when that folder already holds files.
+QString SuggestedProjectName(const QString& defaultName,const QString& location);
+// Fills `list` with one card per template (name + description) and selects `preselected` (Starter by default).
+void ShowTemplateCards(QListWidget* list,const QString& preselected={});
 }
