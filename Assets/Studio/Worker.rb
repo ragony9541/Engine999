@@ -75,7 +75,7 @@ class StudioGraphics
   # it listed all ~140 lines; Docs/GraphicsReference.md documents each one). Every preset applies this first
   # and then its quality values, so a project script only needs the preset and its scene look.
   STANDARD_RASTER={ssao:false,gtao:true,ao_samples:32,ssr:true,ssr_steps:72,taa:true,bloom:true,bloom_strength:0.09,auto_exposure:false,exposure:-0.3,filmic:true,hdri:true,environment:3.0,sun:1.5,
-   hdri_map:'',hdri_intensity:1.0,hdri_rotation:0.0,baked_lighting:true,baked_exposure:1.0,sky:true,time_of_day:10.0,sun_azimuth:0.0,latitude:40.0,sky_haze:1.0,clouds:0.0,dynamic_probe:false,
+   hdri_map:'',hdri_intensity:1.0,hdri_rotation:0.0,baked_lighting:true,baked_exposure:0.0,sky:true,time_of_day:10.0,sun_azimuth:0.0,latitude:40.0,sky_haze:1.0,clouds:0.0,dynamic_probe:false,
    fog:true,fog_density:0.0008,fog_start:6.0,half_fog:false,sun_scattering:false,local_scattering:false,decals:true,fluid:false,fluid_cell_size:0.01,fluid_emission:1.0,transparency:true,
    transmission:true,wind:true,lod:true,culling:true,normal_maps:true,normal_strength:0.6,local_shadows:true,point_light:true,flashlight:true,ao_debug:false,motion_debug:false,cascade_debug:false}.freeze
   STANDARD_RT={gi:true,bounces:3,accumulation:true,denoise:true,nrd:true,ray_reconstruction:true,restir_di:true,regir:false,restir_gi:true,restir_pt:false,gi_pt_temporal:true,gi_motion_spatial:true,

@@ -376,7 +376,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             const auto file=bakedPath();std::error_code missing;const auto time=std::filesystem::last_write_time(file,missing);
             if(missing){disable();return;}
             if((pipeline->HasBakedLighting()&&file==bakedFile&&time==bakedTime)||time==bakedFailed)return;
-            try{const auto lighting=BakedLighting::Load(file);commandContext.WaitForGpu();pipeline->SetBakedLighting(device,&lighting);bakedFile=file;bakedTime=time;}
+            try{auto lighting=BakedLighting::Load(file);RepairBuriedProbes(lighting);/* bakes made before the median buried test */commandContext.WaitForGpu();pipeline->SetBakedLighting(device,&lighting);bakedFile=file;bakedTime=time;}
             catch(const std::exception& error){bakedFailed=time;status.message="Baked lighting "+file.filename().u8string()+" unavailable: "+error.what();}
         };
         auto stepLightBake=[&]{

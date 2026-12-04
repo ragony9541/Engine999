@@ -63,7 +63,7 @@ def configure_graphics
   graphics.raster.hdri_intensity = 1.0 # 0..10. HDRI 밝기.
   graphics.raster.hdri_rotation = 0.0 # 0..360도. HDRI를 세로(Y)축 둘레로 회전.
   graphics.raster.baked_lighting = true # 미리 구운 간접광(하이·미디움·로우 프리셋 기본). 에디터 Graphics 패널의 Bake lighting이 Lighting/<장면>.e999light를 만듭니다(DXR 1.1 GPU에서 굽고, 결과는 모든 GPU에서 사용). 프로젝트가 래스터로 실행되는데 파일이 없으면 에디터 미리보기가 장면을 열 때 한 번 자동으로 굽습니다. 파일이 없으면 환경광을 씁니다(실내도 하늘빛을 그대로 받아 밝게 뜸). 프로브 격자 안의 정적 간접광이며 움직이는 물체·시간 변화는 다시 구워야 합니다. 방 높이처럼 얇은 축은 Probe spacing보다 촘촘하게(최소 4칸) 굽고, 하늘이 가려진 곳의 환경 반사는 구운 빛의 색과 밝기로 다시 칠합니다(실내 유광 바닥이 파란 하늘을 비추지 않음).
-  graphics.raster.baked_exposure = 1.0 # -10..10 EV. 구운 조명이 실제로 적용될 때 exposure 대신 쓰는 수동 노출(auto_exposure = false일 때). 구운 실내광은 물리적으로 어두워 +1 EV 정도에서 RT(자동 노출)와 비슷한 밝기가 됩니다(이전 기본 1.5는 Zero Day 같은 큰 실내 레벨에서 과노출).
+  graphics.raster.baked_exposure = 0.0 # -10..10 EV. 구운 조명이 실제로 적용될 때 exposure 대신 쓰는 수동 노출(auto_exposure = false일 때). 0 EV에서 Zero Day의 기둥·바닥이 RT(자동 노출)와 같은 밝기입니다(2026-12-05 측정; 이전 기본 1.0은 약 1 EV, 1.5는 더 과노출).
   graphics.raster.sky = true # true: RT와 같은 물리 하늘(레일리/미 산란)을 환경광·배경으로 쓰고 태양 방향·색(노을 붉은색, 밤 0)을 맞춤. hdri_map보다 우선. 직사광은 sun > 0 필요. false면 hdri_map 환경.
   # 하늘을 바꾸면 CPU에서 약 0.1초 걸려 다시 만듭니다(스크립트로 계속 바꾸면 0.5초마다 반영).
   graphics.raster.time_of_day = 10.0 # 0..24시.

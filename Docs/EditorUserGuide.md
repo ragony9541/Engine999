@@ -561,7 +561,7 @@ end
 | 항목 | 범위 | 설명 |
 |---|---|---|
 | `graphics.raster.baked_lighting` | true/false | 구운 파일이 있으면 환경광 대신 사용. 없으면 환경광 |
-| `graphics.raster.baked_exposure` | -10..10 EV (기본 1.0) | 구운 조명이 적용 중일 때 `exposure` 대신 쓰는 노출(`auto_exposure = false`일 때). 구운 실내광은 물리적으로 어두워 RT와 같은 값이 비슷한 밝기 |
+| `graphics.raster.baked_exposure` | -10..10 EV (기본 0.0) | 구운 조명이 적용 중일 때 `exposure` 대신 쓰는 노출(`auto_exposure = false`일 때). 구운 실내광은 물리적으로 어두워 RT와 같은 값이 비슷한 밝기 |
 | Probe spacing (패널) | 0.25..16 m (기본 2) | 프로브 간격. 작을수록 정밀하지만 굽는 시간이 늘어남. 방 높이처럼 얇은 축은 간격을 자동으로 줄여 최소 4칸으로 나눔(바닥·중간·천장 빛 구분) |
 
 구운 조명은 환경 반사도 함께 가려 실내 벽·바닥이 하늘빛으로 뿌옇게 뜨지 않게 합니다.
