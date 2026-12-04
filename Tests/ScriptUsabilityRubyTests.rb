@@ -34,6 +34,36 @@ spinner=Struct.new(:rotation).new([0.0,0.0,0.0])
 rotator=StudioBehaviour.new(spinner);rotator.instance_variable_set(:@__params,StudioBehaviour.params('speed=2'.unpack1('H*')))
 rotator.instance_eval(File.read(templates.find { |f| f.end_with?('Rotator.rb') },encoding:'UTF-8'))
 rotator.update(0.5);need((spinner.rotation[1]-1.0).abs<1e-9,"rotator template: #{spinner.rotation}")
+# Behaviour presets (Inspector > Behaviour): header, valid Ruby, params, and the free-fly camera moves forward with W.
+behaviours=Dir[File.expand_path('../Assets/Studio/Behaviours/*.rb',__dir__)].sort
+need(%w[FreeFlyCamera.rb WalkingCamera.rb Spin.rb Float.rb PhysicsProp.rb Flicker.rb Pulse.rb].all? { |n| behaviours.any? { |f| File.basename(f)==n } },"behaviours: #{behaviours}")
+behaviours.each do |file|
+  text=File.read(file,encoding:'UTF-8')
+  need(text.lines.first=~/\A# Behaviour: [^|]+\| (camera|model|light) \| \S/,"behaviour header: #{file}")
+  RubyVM::InstructionSequence.compile(text,file)
+end
+FakeInput=Struct.new(:keys) do
+  def mouse_delta;[0,0];end
+  def down?(k);keys.include?(k);end
+  def pressed?(k);keys.include?(k);end
+  def axis(n,p);(down?(p) ? 1.0 : 0.0)-(down?(n) ? 1.0 : 0.0);end
+end
+FakeCamera=Struct.new(:look) do
+  def look_at(eye,target);self.look=[eye,target];end
+end
+FakeEntity=Struct.new(:world_position,:position,:rotation,:color)
+fly_entity=FakeEntity.new([0.0,2.0,0.0],[0.0,2.0,0.0],[0.0,0.0,0.0],[1.0,1.0,1.0])
+fly=StudioBehaviour.new(fly_entity);fly.instance_variable_set(:@__params,{})
+fake_input=FakeInput.new([:w]);fake_camera=FakeCamera.new
+fly.define_singleton_method(:input){fake_input};fly.define_singleton_method(:camera){fake_camera}
+fly.instance_eval(File.read(behaviours.find { |f| f.end_with?('FreeFlyCamera.rb') },encoding:'UTF-8'))
+fly.start;fly.update(0.5)
+need((fly_entity.position[2]-3.0).abs<1e-9&&fake_camera.look&&fake_camera.look[1][2]>fake_camera.look[0][2],"free-fly camera: #{fly_entity.position} #{fake_camera.look}")
+pulse_entity=FakeEntity.new([0,0,0],[0,0,0],[0,0,0],[1.0,0.5,0.25])
+pulse=StudioBehaviour.new(pulse_entity);pulse.instance_variable_set(:@__params,{})
+pulse.instance_eval(File.read(behaviours.find { |f| f.end_with?('Pulse.rb') },encoding:'UTF-8'))
+pulse.start;pulse.update(0.75)
+need(pulse_entity.color.all? { |c| c.between?(0,1) }&&pulse_entity.color[0]<1.0,"pulse light: #{pulse_entity.color}")
 Dir.mktmpdir do |dir|
   script=File.join(dir,'Player.rb')
   File.write(script,<<~RUBY)

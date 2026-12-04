@@ -344,6 +344,18 @@ def start
 end
 ```
 
+### 미리 만든 동작 (Inspector > Behaviour)
+
+물체를 고르고 Inspector의 **Behaviour** 목록에서 고르면 예시 스크립트가 `Scripts/`에 복사되어 바로 붙습니다. 값은 Script values에서 조절하고, 스크립트는 프로젝트 것이므로 VS Code에서 마음대로 고쳐도 됩니다 (같은 이름 파일이 이미 있으면 덮어쓰지 않고 그 파일을 붙입니다).
+
+| 물체 | Behaviour | 하는 일 |
+|---|---|---|
+| Camera | View only | 스크립트 없음, 놓인 자리에서 보기만 |
+| Camera | Free-fly camera (`FreeFlyCamera.rb`) | WASD 이동, Q / E 내려가기 / 올라가기, 오른쪽 마우스로 둘러보기, Shift 빠르게 |
+| Camera | Walking camera (`WalkingCamera.rb`) | 1인칭 걷기: 중력, 바닥과 벽에 막힘 (`physics.cast`), Space 점프, Shift 달리기 |
+| 모델 | Spin / Float / Physics prop | 제자리 회전 / 위아래로 떠다니기 / 떨어지고 굴러가는 물리 물체 |
+| 조명 | Flicker / Pulse | 불안정하게 깜빡임 / 부드럽게 밝아졌다 어두워짐 |
+
 ### 전투, 아이템, 퀘스트
 
 `gameplay`는 자주 만드는 규칙을 모아 둔 기능입니다. 쓰지 않고 직접 만들어도 됩니다.
