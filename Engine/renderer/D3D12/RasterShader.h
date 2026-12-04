@@ -8,7 +8,8 @@
 #include <stdexcept>
 namespace e999 {
 inline Microsoft::WRL::ComPtr<ID3DBlob> LoadRasterShader(const std::filesystem::path& source,const char* entry,const char* target) {
- UINT flags=D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3;
+ // Unbounded tables: bindless material maps in Cube.hlsl (indirect camera passes).
+ UINT flags=D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_ENABLE_UNBOUNDED_DESCRIPTOR_TABLES;
 #ifdef _DEBUG
  flags|=D3DCOMPILE_DEBUG;
 #endif

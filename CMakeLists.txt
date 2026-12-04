@@ -734,7 +734,7 @@ if(E999_FXC)
   endif()
   add_custom_command(OUTPUT "${output}"
    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Shaders"
-   COMMAND "${E999_FXC}" /nologo /Ges /O3 ${debug_flag} /T ${profile} /E ${entry} /Fo "${output}" "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/raster/${shader}.hlsl"
+   COMMAND "${E999_FXC}" /nologo /Ges /O3 /enable_unbounded_descriptor_tables ${debug_flag} /T ${profile} /E ${entry} /Fo "${output}" "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/raster/${shader}.hlsl"
    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/raster/${shader}.hlsl" VERBATIM)
   list(APPEND raster_outputs "${output}")
  endforeach()

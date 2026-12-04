@@ -21,6 +21,7 @@
 #include <sstream>
 #include <iomanip>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
@@ -124,20 +125,15 @@ namespace e999
         parameters[1].DescriptorTable.NumDescriptorRanges = 1;
         parameters[1].DescriptorTable.pDescriptorRanges = &range;
         parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        // Per-object material table: albedo/normal/roughness/metallic at t1..t4, emission and
-        // occlusion / height maps at t15..t17, coat / sheen / anisotropy / detail / wrinkle maps at t21..t25
-        // (MaterialDescriptors descriptors per object).
-        D3D12_DESCRIPTOR_RANGE albedoRanges[3] = { range, range, range };
-        albedoRanges[0].BaseShaderRegister = 1;
-        albedoRanges[0].NumDescriptors = 4;
-        albedoRanges[1].BaseShaderRegister = 15;
-        albedoRanges[1].NumDescriptors = 3;
-        albedoRanges[1].OffsetInDescriptorsFromTableStart = 4;
-        albedoRanges[2].BaseShaderRegister = 21;
-        albedoRanges[2].NumDescriptors = 5;
-        albedoRanges[2].OffsetInDescriptorsFromTableStart = 7;
+        // Bindless material maps (t0.., space2): one unbounded table starting at object 0's maps
+        // (MaterialDescriptors per object); shaders index it with the object's first slot from its
+        // constants, so every draw shares the table and camera passes can run as ExecuteIndirect.
+        D3D12_DESCRIPTOR_RANGE albedoRanges[1] = { range };
+        albedoRanges[0].BaseShaderRegister = 0;
+        albedoRanges[0].RegisterSpace = 2;
+        albedoRanges[0].NumDescriptors = ~0u; // unbounded
         parameters[2] = parameters[1];
-        parameters[2].DescriptorTable.NumDescriptorRanges = 3;
+        parameters[2].DescriptorTable.NumDescriptorRanges = 1;
         parameters[2].DescriptorTable.pDescriptorRanges = albedoRanges;
         D3D12_DESCRIPTOR_RANGE environmentRange = range;
         environmentRange.BaseShaderRegister = 5;
@@ -223,6 +219,27 @@ namespace e999
         Check(device.GetDevice()->CreateRootSignature(0, serialized->GetBufferPointer(),
             serialized->GetBufferSize(), IID_PPV_ARGS(m_RootSignature.GetAddressOf())),
             "Root signature creation failed.");
+        {
+            // One indirect draw: object constants (root b0), three vertex streams, index buffer, DrawIndexed.
+            D3D12_INDIRECT_ARGUMENT_DESC arguments[6]{};
+            arguments[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT_BUFFER_VIEW;
+            arguments[0].ConstantBufferView.RootParameterIndex = 0;
+            for (UINT slot = 0; slot < 3; ++slot)
+            {
+                arguments[1+slot].Type = D3D12_INDIRECT_ARGUMENT_TYPE_VERTEX_BUFFER_VIEW;
+                arguments[1+slot].VertexBuffer.Slot = slot;
+            }
+            arguments[4].Type = D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW;
+            arguments[5].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+            D3D12_COMMAND_SIGNATURE_DESC signature{};
+            signature.ByteStride = 96;
+            signature.NumArgumentDescs = 6;
+            signature.pArgumentDescs = arguments;
+            const char* indirect = std::getenv("E999_RASTER_INDIRECT");
+            if (!indirect || std::string(indirect) != "0")
+                Check(device.GetDevice()->CreateCommandSignature(&signature, m_RootSignature.Get(),
+                    IID_PPV_ARGS(m_DrawSignature.GetAddressOf())), "Indirect draw signature creation failed.");
+        }
 
         const D3D12_INPUT_ELEMENT_DESC elements[] = {
             { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, static_cast<UINT>(offsetof(MeshVertex, position)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
@@ -1242,7 +1259,6 @@ namespace e999
             m_ObjectConstantData = static_cast<unsigned char*>(mapped);
             m_ObjectConstantCapacity = requiredBytes;
         }
-        UINT64 constantOffset = 0;
 
         const float splits[4] = {5.0f, 15.0f, 45.0f, 120.0f};
         XMFLOAT4X4 cascades[4];
@@ -1324,33 +1340,28 @@ namespace e999
             if (cameraPass) cameraVisible[objectIndex] = result ? 1 : 0;
             return result;
         };
-        // state / material: pipeline and material table for this draw (null state keeps the current one).
-        const auto drawObject = [&](const SceneObject& object, CXMMATRIX cameraViewProjection,
-            ID3D12PipelineState* state = nullptr, D3D12_GPU_DESCRIPTOR_HANDLE materialTable = {})
+        // Object constants are appended from several threads in the indirect camera passes.
+        std::atomic<UINT64> constantCursor{0};
+        // Bindless material maps: every draw binds the table at object 0's maps (shaders add the object's slot).
+        auto materialMaps = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+        materialMaps.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
+        const auto objectProbeOf = [&](const SceneObject& object)
         {
-            if (!object.mesh)
-                throw std::invalid_argument("Scene object requires a mesh.");
-            const size_t objectIndex = static_cast<size_t>(&object - frameObjects.data());
-            const auto objectWorld = XMLoadFloat4x4(&frameWorlds[objectIndex]);
-            const auto objectToClip = objectWorld*cameraViewProjection;
-            if (!visible(object, objectIndex, objectToClip))
-            {
-                ++m_CulledCount;
-                return;
-            }
-            ++m_DrawCount;
-            if (state && state != boundState) { list->SetPipelineState(state); boundState = state; }
-            if (materialTable.ptr && materialTable.ptr != boundMaterial) { list->SetGraphicsRootDescriptorTable(2, materialTable); boundMaterial = materialTable.ptr; }
+            return m_Environment.IsLocalEnabled() && object.reflectionProbe>=0
+                && static_cast<size_t>(object.reflectionProbe)<m_ObjectProbes.size() && m_ObjectProbes[object.reflectionProbe] != nullptr;
+        };
+        const auto reflectionTable = [&](const SceneObject& object)
+        {
+            auto handle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+            handle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*(objectProbeOf(object) ? 11+frameObjects.size()*MaterialDescriptors+object.reflectionProbe*3 : 1);
+            return handle;
+        };
+        // Writes one object's constants and returns their GPU address (safe for different objects in parallel).
+        const auto writeConstants = [&](const SceneObject& object, size_t objectIndex, const XMMATRIX& objectWorld,
+            const XMMATRIX& objectToClip, bool ssr) -> UINT64
+        {
             const auto& material = object.material;
-            const bool objectProbe = m_Environment.IsLocalEnabled() && object.reflectionProbe>=0
-                && static_cast<size_t>(object.reflectionProbe)<m_ObjectProbes.size() && m_ObjectProbes[object.reflectionProbe];
-            auto reflectionHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
-            reflectionHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*(objectProbe ? 11+frameObjects.size()*MaterialDescriptors+object.reflectionProbe*3 : 1);
-            if (reflectionHandle.ptr != boundReflection) { list->SetGraphicsRootDescriptorTable(3,reflectionHandle); boundReflection = reflectionHandle.ptr; }
-            UINT64& cached = cameraConstants[ssrPass ? 1 : 0][objectIndex];
-            UINT64 address = cameraPass ? cached : UINT64_MAX;
-            if (address == UINT64_MAX)
-            {
+            const bool objectProbe = objectProbeOf(object);
             struct ObjectConstants
             {
                 XMFLOAT4X4 transform;
@@ -1398,7 +1409,7 @@ namespace e999
                 std::clamp(material.subsurfaceColor.y,0.0f,1.0f), std::clamp(material.subsurfaceColor.z,0.0f,1.0f),
                 m_SubsurfaceEnabled ? std::clamp(material.subsurfaceStrength,0.0f,1.0f) : 0.0f};
             const UINT textureFlags = (material.albedoTexture ? 1u : 0u) | (material.normalTexture ? 2u : 0u)
-                | (material.roughnessTexture ? 4u : 0u) | (material.metallicTexture ? 8u : 0u) | (material.alphaMasked ? 16u : 0u) | (ssrPass ? 32u : 0u) | (objectProbe ? 64u : 0u) | (object.receivesDecals ? 128u : 0u) | (material.characterType?1024u:0u) | (material.emissiveTexture?4096u:0u) | (material.occlusionTexture?8192u:0u) | (material.heightTexture&&material.heightScale>0?16384u:0u);
+                | (material.roughnessTexture ? 4u : 0u) | (material.metallicTexture ? 8u : 0u) | (material.alphaMasked ? 16u : 0u) | (ssr ? 32u : 0u) | (objectProbe ? 64u : 0u) | (object.receivesDecals ? 128u : 0u) | (material.characterType?1024u:0u) | (material.emissiveTexture?4096u:0u) | (material.occlusionTexture?8192u:0u) | (material.heightTexture&&material.heightScale>0?16384u:0u);
             constants.textureSettings = { material.uvScale.x, material.uvScale.y, static_cast<float>(textureFlags), m_SsaoEnabled ? 1.0f : 0.0f };
             if(m_DepthPrepassReuse && (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled) && !material.alphaBlend)
                 constants.textureSettings.z=static_cast<float>(textureFlags|512u);
@@ -1413,12 +1424,42 @@ namespace e999
             const auto previousWorld = m_MotionHistoryValid ? XMLoadFloat4x4(&m_PreviousWorlds[objectIndex]) : objectWorld;
             const auto previousCamera = XMLoadFloat4x4(m_MotionHistoryValid ? &m_PreviousViewProjection : &viewProjection);
             XMStoreFloat4x4(&constants.previousWorldViewProjection, previousWorld * previousCamera);
+            {const UINT slot=static_cast<UINT>(objectIndex*MaterialDescriptors);std::memcpy(&constants.characterPadding[3].w,&slot,4);} // bindless material slot
+            const UINT64 constantOffset=constantCursor.fetch_add(object.skeleton?50176:768);
             auto destination=m_ObjectConstantData+constantOffset;std::memcpy(destination,&constants,sizeof(constants));
             if(object.skeleton){const auto bytes=object.skeleton->asset->bones.size()*sizeof(XMFLOAT4X4);std::memcpy(destination+768,object.skeleton->matrices.data(),bytes);const auto& previous=(m_MotionHistoryValid&&objectIndex<m_PreviousBones.size()&&m_PreviousMeshes[objectIndex]==object.mesh.get())?m_PreviousBones[objectIndex]:object.skeleton->matrices;std::memcpy(destination+768+256*sizeof(XMFLOAT4X4),previous.data(),bytes);std::memcpy(destination+768+512*sizeof(XMFLOAT4X4),object.skeleton->normalMatrices.data(),bytes);std::array<float,MaxMorphTargets> weights=object.morphDefaults;auto animated=object.skeleton->animatedMorphs.find(object.morphNode);if(animated!=object.skeleton->animatedMorphs.end())weights=animated->second;for(unsigned m=0;m<MaxMorphTargets;++m){auto override=object.skeleton->morphs.find(object.morphNames[m]);if(override!=object.skeleton->morphs.end())weights[m]=override->second;}std::memcpy(destination+528,weights.data(),MaxMorphTargets*4);auto previousMorph=objectIndex<m_PreviousMorphs.size()&&m_MotionHistoryValid&&m_PreviousMeshes[objectIndex]==object.mesh.get()?m_PreviousMorphs[objectIndex]:weights;std::memcpy(destination+576,previousMorph.data(),MaxMorphTargets*4);m_CurrentMorphs[objectIndex]=weights;}
-            address = m_ObjectConstants->GetGPUVirtualAddress() + constantOffset;
-            constantOffset += object.skeleton?50176:768;
-            if (cameraPass) cached = address;
+            return m_ObjectConstants->GetGPUVirtualAddress() + constantOffset;
+        };
+        // Camera passes share one constant record per object (and SSR flag).
+        const auto objectConstants = [&](const SceneObject& object, size_t objectIndex, const XMMATRIX& objectWorld,
+            const XMMATRIX& objectToClip, bool ssr) -> UINT64
+        {
+            if (!cameraPass) return writeConstants(object, objectIndex, objectWorld, objectToClip, ssr);
+            UINT64& cached = cameraConstants[ssr ? 1 : 0][objectIndex];
+            if (cached == UINT64_MAX) cached = writeConstants(object, objectIndex, objectWorld, objectToClip, ssr);
+            return cached;
+        };
+        // state / material: pipeline and material table for this draw (null state keeps the current one;
+        // any material handle binds the shared bindless table).
+        const auto drawObject = [&](const SceneObject& object, CXMMATRIX cameraViewProjection,
+            ID3D12PipelineState* state = nullptr, D3D12_GPU_DESCRIPTOR_HANDLE materialTable = {})
+        {
+            if (!object.mesh)
+                throw std::invalid_argument("Scene object requires a mesh.");
+            const size_t objectIndex = static_cast<size_t>(&object - frameObjects.data());
+            const auto objectWorld = XMLoadFloat4x4(&frameWorlds[objectIndex]);
+            const auto objectToClip = objectWorld*cameraViewProjection;
+            if (!visible(object, objectIndex, objectToClip))
+            {
+                ++m_CulledCount;
+                return;
             }
+            ++m_DrawCount;
+            if (state && state != boundState) { list->SetPipelineState(state); boundState = state; }
+            if (materialTable.ptr && materialMaps.ptr != boundMaterial) { list->SetGraphicsRootDescriptorTable(2, materialMaps); boundMaterial = materialMaps.ptr; }
+            const auto reflectionHandle = reflectionTable(object);
+            if (reflectionHandle.ptr != boundReflection) { list->SetGraphicsRootDescriptorTable(3,reflectionHandle); boundReflection = reflectionHandle.ptr; }
+            const UINT64 address = objectConstants(object, objectIndex, objectWorld, objectToClip, ssrPass);
             if (address != boundConstants) { list->SetGraphicsRootConstantBufferView(0, address); boundConstants = address; }
             const bool clothDraw = m_ClothViews[objectIndex].SizeInBytes != 0;
             if (object.mesh.get() != boundMesh || clothDraw)
@@ -1448,6 +1489,142 @@ namespace e999
                 first = cluster.firstIndex; count = cluster.indexCount;
             }
             if (count) list->DrawIndexedInstanced(count, 1, first, 0, 0);
+        };
+        // GPU-driven camera passes: worker threads test visibility, write constants and draw arguments;
+        // the GPU then reads the arguments with one ExecuteIndirect per pipeline / reflection table instead
+        // of ~6 API calls per object. The argument buffer holds four camera passes of every object's draws
+        // (clusters drawn separately at most).
+        struct DrawCommand
+        {
+            D3D12_GPU_VIRTUAL_ADDRESS constants;
+            D3D12_VERTEX_BUFFER_VIEW vertices[3];
+            D3D12_INDEX_BUFFER_VIEW indices;
+            D3D12_DRAW_INDEXED_ARGUMENTS draw;
+            UINT padding;
+        };
+        static_assert(sizeof(DrawCommand) == 96, "Matches the indirect command signature stride.");
+        UINT64 commandCursor = 0, commandLimit = 0;
+        if (m_DrawSignature)
+        {
+            UINT64 bound = 0;
+            for (const auto& object : frameObjects)
+                bound += std::max<UINT64>(1, object.mesh ? object.mesh->GetClusters().size() : 0);
+            commandLimit = bound * 4;
+            const UINT64 bytes = std::max<UINT64>(commandLimit, 64) * sizeof(DrawCommand);
+            if (m_DrawCommandCapacity < bytes)
+            {
+                D3D12_HEAP_PROPERTIES heap{};
+                heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+                heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+                D3D12_RESOURCE_DESC desc{};
+                desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                desc.Width = bytes + bytes / 4;
+                desc.Height = 1;
+                desc.DepthOrArraySize = desc.MipLevels = 1;
+                desc.SampleDesc.Count = 1;
+                desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                Check(m_Device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                    D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(m_DrawCommands.ReleaseAndGetAddressOf())),
+                    "Indirect draw buffer creation failed.");
+                const D3D12_RANGE none{0, 0};
+                void* mapped = nullptr;
+                Check(m_DrawCommands->Map(0, &none, &mapped), "Indirect draw buffer map failed.");
+                m_DrawCommandData = static_cast<unsigned char*>(mapped);
+                m_DrawCommandCapacity = desc.Width;
+            }
+        }
+        // stateFor(objectIndex) returns the object's pipeline, or null to leave it out of the pass.
+        // Returns false when indirect drawing is off (the caller records per-draw calls).
+        const auto drawIndirect = [&](CXMMATRIX cameraViewProjection, const auto& stateFor) -> bool
+        {
+            if (!m_DrawSignature) return false;
+            struct Batch { ID3D12PipelineState* state; UINT64 reflection; std::vector<DrawCommand> commands; };
+            constexpr size_t chunk = 256;
+            const size_t objectCount = frameObjects.size();
+            std::vector<std::vector<Batch>> chunkBatches((objectCount + chunk - 1) / chunk);
+            std::vector<UINT> drawn(chunkBatches.size()), culled(chunkBatches.size());
+            ParallelChunks(objectCount, chunk, [&](size_t begin, size_t end, size_t id)
+            {
+                auto& batches = chunkBatches[id];
+                for (size_t i = begin; i < end; ++i)
+                {
+                    ID3D12PipelineState* state = stateFor(i);
+                    if (!state) continue;
+                    const auto& object = frameObjects[i];
+                    if (!object.mesh)
+                        throw std::invalid_argument("Scene object requires a mesh.");
+                    const auto objectWorld = XMLoadFloat4x4(&frameWorlds[i]);
+                    const auto objectToClip = objectWorld*cameraViewProjection;
+                    if (!visible(object, i, objectToClip)) { ++culled[id]; continue; }
+                    ++drawn[id];
+                    DrawCommand command{};
+                    command.constants = objectConstants(object, i, objectWorld, objectToClip, ssrPass);
+                    // Particle clouds are RT-only: their template mesh has no raster positions.
+                    if (object.particles) continue;
+                    const UINT64 reflection = reflectionTable(object).ptr;
+                    Batch* batch = nullptr;
+                    for (auto& candidate : batches)
+                        if (candidate.state == state && candidate.reflection == reflection) { batch = &candidate; break; }
+                    if (!batch) { batches.push_back({state, reflection, {}}); batch = &batches.back(); }
+                    const bool clothDraw = m_ClothViews[i].SizeInBytes != 0;
+                    command.vertices[0] = object.mesh->GetVertexView();
+                    command.vertices[1] = clothDraw ? m_ClothPreviousViews[i] : object.mesh->GetMorphView();
+                    command.vertices[2] = clothDraw ? m_ClothViews[i] : object.mesh->GetVertexView();
+                    command.indices = clothDraw && m_ClothIndexViews[i].SizeInBytes ? m_ClothIndexViews[i] : object.mesh->GetIndexView();
+                    command.draw.InstanceCount = 1;
+                    const auto& clusters = object.mesh->GetClusters();
+                    if (clusters.empty() || object.skeleton || clothDraw || !m_FrustumCulling)
+                    {
+                        command.draw.IndexCountPerInstance = object.mesh->GetIndexCount();
+                        batch->commands.push_back(command);
+                        continue;
+                    }
+                    // Large static meshes: only the visible clusters, consecutive ones merged.
+                    const float windStrength = m_WindEnabled ? object.material.windStrength : 0.0f;
+                    UINT first = 0, count = 0;
+                    const auto emit = [&]
+                    {
+                        if (!count) return;
+                        command.draw.StartIndexLocation = first;
+                        command.draw.IndexCountPerInstance = count;
+                        batch->commands.push_back(command);
+                    };
+                    for (const auto& cluster : clusters)
+                    {
+                        if (!object.mesh->IsClusterVisible(cluster, objectToClip, windStrength)) continue;
+                        if (count && first + count == cluster.firstIndex) { count += cluster.indexCount; continue; }
+                        emit();
+                        first = cluster.firstIndex; count = cluster.indexCount;
+                    }
+                    emit();
+                }
+            });
+            std::vector<Batch> merged;
+            for (auto& batches : chunkBatches)
+                for (auto& batch : batches)
+                {
+                    auto found = std::find_if(merged.begin(), merged.end(), [&](const Batch& b)
+                        { return b.state == batch.state && b.reflection == batch.reflection; });
+                    if (found == merged.end()) merged.push_back(std::move(batch));
+                    else found->commands.insert(found->commands.end(), batch.commands.begin(), batch.commands.end());
+                }
+            for (size_t id = 0; id < drawn.size(); ++id) { m_DrawCount += drawn[id]; m_CulledCount += culled[id]; }
+            list->SetGraphicsRootDescriptorTable(2, materialMaps);
+            for (const auto& batch : merged)
+            {
+                if (batch.commands.empty()) continue;
+                if (commandCursor + batch.commands.size() > commandLimit)
+                    throw std::logic_error("Indirect draw buffer overflow.");
+                std::memcpy(m_DrawCommandData + commandCursor*sizeof(DrawCommand), batch.commands.data(), batch.commands.size()*sizeof(DrawCommand));
+                list->SetPipelineState(batch.state);
+                list->SetGraphicsRootDescriptorTable(3, D3D12_GPU_DESCRIPTOR_HANDLE{batch.reflection});
+                list->ExecuteIndirect(m_DrawSignature.Get(), static_cast<UINT>(batch.commands.size()),
+                    m_DrawCommands.Get(), commandCursor*sizeof(DrawCommand), nullptr, 0);
+                commandCursor += batch.commands.size();
+            }
+            // Indirect commands leave the constants, vertex and index bindings undefined.
+            resetBindings();
+            return true;
         };
         struct GpuLight { XMFLOAT4 positionRange, colorIntensity, directionInner, outerType; };
         struct GpuDecal { XMFLOAT4X4 worldToDecal; XMFLOAT4 color,settings; };
@@ -1744,6 +1921,8 @@ namespace e999
             auto motionMaterial = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
             motionMaterial.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
             resetBindings();
+            if (!drawIndirect(XMLoadFloat4x4(&viewProjection), [&](size_t i) -> ID3D12PipelineState*
+                { return frameObjects[i].material.doubleSided ? m_MotionDoubleSidedState.Get() : m_MotionState.Get(); }))
             for (const auto& object : frameObjects)
             {
                 drawObject(object, XMLoadFloat4x4(&viewProjection), object.material.doubleSided ? m_MotionDoubleSidedState.Get() : m_MotionState.Get(), motionMaterial);
@@ -1786,6 +1965,14 @@ namespace e999
             auto materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
             materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
             resetBindings();
+            if (!drawIndirect(XMLoadFloat4x4(&viewProjection), [&](size_t i) -> ID3D12PipelineState*
+                {
+                    const auto& material = frameObjects[i].material;
+                    if (material.Transparent()) return nullptr;
+                    return mergedMotion
+                        ? (material.doubleSided ? m_PreDepthMotionDoubleSidedState.Get() : m_PreDepthMotionState.Get())
+                        : (material.doubleSided ? m_PreDepthDoubleSidedState.Get() : m_PreDepthState.Get());
+                }))
             for (const auto& object : frameObjects)
             {
                 if (!object.material.Transparent())
@@ -1869,20 +2056,29 @@ namespace e999
         {
             const auto& object = objects[i];
             if (object.material.glass) glassObjects.push_back(i); else if (object.material.alphaBlend) blendObjects.push_back(i);
-            else
-                drawObject(object, XMLoadFloat4x4(&viewProjection), decalSurfaces
-                    ? (reuseDepth
-                        ? (object.material.doubleSided ? m_DecalDepthReuseDoubleSidedState.Get() : m_DecalDepthReuseState.Get())
-                        : fastSurface
-                        ? (object.material.doubleSided ? m_DecalFastDoubleSidedState.Get() : m_DecalFastState.Get())
-                        : (object.material.doubleSided ? m_DecalDoubleSidedState.Get() : m_DecalState.Get()))
-                    : reuseDepth
-                    ? (object.material.doubleSided ? m_DepthReuseDoubleSidedState.Get() : m_DepthReuseState.Get())
-                    : fastSurface
-                    ? (object.material.doubleSided ? m_FastDoubleSidedState.Get() : m_FastState.Get())
-                    : (object.material.doubleSided ? m_DoubleSidedState.Get() : m_State.Get()), albedoHandle);
-            albedoHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
         }
+        const auto opaqueState = [&](std::size_t i) -> ID3D12PipelineState*
+        {
+            const auto& material = objects[i].material;
+            if (material.glass || material.alphaBlend) return nullptr;
+            return decalSurfaces
+                ? (reuseDepth
+                    ? (material.doubleSided ? m_DecalDepthReuseDoubleSidedState.Get() : m_DecalDepthReuseState.Get())
+                    : fastSurface
+                    ? (material.doubleSided ? m_DecalFastDoubleSidedState.Get() : m_DecalFastState.Get())
+                    : (material.doubleSided ? m_DecalDoubleSidedState.Get() : m_DecalState.Get()))
+                : reuseDepth
+                ? (material.doubleSided ? m_DepthReuseDoubleSidedState.Get() : m_DepthReuseState.Get())
+                : fastSurface
+                ? (material.doubleSided ? m_FastDoubleSidedState.Get() : m_FastState.Get())
+                : (material.doubleSided ? m_DoubleSidedState.Get() : m_State.Get());
+        };
+        if (!drawIndirect(XMLoadFloat4x4(&viewProjection), opaqueState))
+            for (std::size_t i = 0; i < objects.size(); ++i)
+            {
+                if (auto* state = opaqueState(i)) drawObject(objects[i], XMLoadFloat4x4(&viewProjection), state, albedoHandle);
+                albedoHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
+            }
         // Toon outlines (inverted hull) for opaque toon materials with an outline width.
         if (m_OutlineState)
         {
@@ -1913,6 +2109,12 @@ namespace e999
             materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
             ssrPass = true;
             resetBindings();
+            if (!drawIndirect(XMLoadFloat4x4(&viewProjection), [&](size_t i) -> ID3D12PipelineState*
+                {
+                    const auto& material = objects[i].material;
+                    if (material.Transparent()) return nullptr;
+                    return material.doubleSided ? m_SsrDoubleSidedState.Get() : m_SsrState.Get();
+                }))
             for (const auto& object : objects)
             {
                 if (!object.material.Transparent())

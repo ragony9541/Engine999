@@ -150,16 +150,23 @@ namespace e999
         std::array<std::vector<EnvironmentMap>, FrameCount> m_FrameEnvironments;
         struct FrameResources
         {
-            Microsoft::WRL::ComPtr<ID3D12Resource> objects, lights, meter, timestamps;
+            Microsoft::WRL::ComPtr<ID3D12Resource> objects, lights, meter, timestamps, commands;
             Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> textures;
             std::vector<std::shared_ptr<const Texture>> cachedTextures;
-            unsigned char* objectData = nullptr;
-            UINT64 objectCapacity = 0;
+            unsigned char* objectData = nullptr, *commandData = nullptr;
+            UINT64 objectCapacity = 0, commandCapacity = 0;
             bool descriptorsReady = false, hdri = false, meterPending = false, profilePending = false;
             float exposureDeltaTime = 0;
         };
         std::array<FrameResources, FrameCount> m_Frames;
         UINT m_ActiveFrame = 0;
+        // GPU-driven camera passes (2026-12-05): per-draw constants / vertex / index views and draw
+        // arguments go to an upload buffer that ExecuteIndirect reads, one call per pipeline state
+        // (E999_RASTER_INDIRECT=0 records the old per-draw calls for comparison).
+        Microsoft::WRL::ComPtr<ID3D12CommandSignature> m_DrawSignature;
+        Microsoft::WRL::ComPtr<ID3D12Resource> m_DrawCommands;
+        unsigned char* m_DrawCommandData = nullptr;
+        UINT64 m_DrawCommandCapacity = 0;
         void SwapFrameResources(FrameResources& frame);
         std::vector<std::shared_ptr<EnvironmentMap>> m_ObjectProbes;
         bool m_ProbeCapture = false;

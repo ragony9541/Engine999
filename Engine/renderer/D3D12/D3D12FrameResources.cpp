@@ -10,6 +10,9 @@ namespace e999
         swap(m_ObjectConstants, frame.objects);
         swap(m_ObjectConstantData, frame.objectData);
         swap(m_ObjectConstantCapacity, frame.objectCapacity);
+        swap(m_DrawCommands, frame.commands);
+        swap(m_DrawCommandData, frame.commandData);
+        swap(m_DrawCommandCapacity, frame.commandCapacity);
         swap(m_LightConstants, frame.lights);
         swap(m_MeterReadback, frame.meter);
         swap(m_TimestampReadback, frame.timestamps);

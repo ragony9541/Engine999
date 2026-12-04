@@ -20,22 +20,26 @@ cbuffer Transform : register(b0)
 
 Texture2DArray<float> shadowMap : register(t0);
 SamplerComparisonState shadowSampler : register(s0);
-Texture2D<float4> albedoTexture : register(t1);
-Texture2D<float4> normalTexture : register(t2);
-Texture2D<float4> roughnessTexture : register(t3);
-Texture2D<float4> metallicTexture : register(t4);
-// Emission (sRGB view, multiplies the emissive colour, flag 4096) and ambient occlusion (red,
-// strength mapSettings.x, darkens ambient light only, flag 8192).
-Texture2D<float4> emissiveTexture : register(t15);
-Texture2D<float4> occlusionTexture : register(t16);
-// C-9 height map (linear red channel, white = high, flag 16384); relief depth mapSettings.y in UV units.
-Texture2D<float4> heightTexture : register(t17);
-// Layer maps (characterPadding[1].w flags): coat RG, sheen RGBA, anisotropy RGB (E999 v9); detail / wrinkle normal maps (script).
-Texture2D<float4> coatTexture : register(t21);
-Texture2D<float4> sheenTexture : register(t22);
-Texture2D<float4> anisotropyTexture : register(t23);
-Texture2D<float4> detailTexture : register(t24);
-Texture2D<float4> wrinkleTexture : register(t25);
+// Material maps (bindless, 2026-12-05): one table over every object's 12 map descriptors; the object
+// constants hold this object's first slot (characterPadding[3].w as uint), so draws never switch tables
+// and the camera passes run as ExecuteIndirect. Slots: albedo, normal, roughness, metallic, emission
+// (sRGB, multiplies the emissive colour, flag 4096), occlusion (red, strength mapSettings.x, flag 8192),
+// C-9 height (red, white = high, flag 16384; depth mapSettings.y), coat RG, sheen RGBA, anisotropy RGB
+// (characterPadding[1].w flags), detail and wrinkle normal maps.
+Texture2D<float4> materialMaps[] : register(t0, space2);
+uint MaterialSlot(uint slot) { return asuint(characterPadding[3].w) + slot; }
+#define albedoTexture materialMaps[MaterialSlot(0)]
+#define normalTexture materialMaps[MaterialSlot(1)]
+#define roughnessTexture materialMaps[MaterialSlot(2)]
+#define metallicTexture materialMaps[MaterialSlot(3)]
+#define emissiveTexture materialMaps[MaterialSlot(4)]
+#define occlusionTexture materialMaps[MaterialSlot(5)]
+#define heightTexture materialMaps[MaterialSlot(6)]
+#define coatTexture materialMaps[MaterialSlot(7)]
+#define sheenTexture materialMaps[MaterialSlot(8)]
+#define anisotropyTexture materialMaps[MaterialSlot(9)]
+#define detailTexture materialMaps[MaterialSlot(10)]
+#define wrinkleTexture materialMaps[MaterialSlot(11)]
 // Baked lighting (high preset): order-1 SH irradiance / pi per channel, (a, bx, by, bz).
 Texture3D<float4> bakedRed : register(t18);
 Texture3D<float4> bakedGreen : register(t19);
