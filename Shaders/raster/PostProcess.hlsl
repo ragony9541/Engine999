@@ -14,6 +14,8 @@ cbuffer PostSettings : register(b0)
     float motionDebug;
     float filmicToneMapping;
     float4 colorGrade;
+    float4 filters; // vignette, film grain, chromatic aberration, sharpen (0..1, 0 = off)
+    float4 postExtra; // x = frame counter (grain seed)
 };
 
 struct FullscreenInput
@@ -73,7 +75,23 @@ float4 PostPS(FullscreenInput input) : SV_TARGET
         float4 motion = motionTexture.Load(int3(int2(input.position.xy), 0));
         return float4(saturate(float3(0.5 + motion.xy * 16, motion.z < 0 ? 1 : 0)), 1);
     }
-    float3 radiance = max(hdrScene.Load(int3(int2(input.position.xy), 0)).rgb, 0);
+    int2 pixel = int2(input.position.xy);
+    float3 radiance = max(hdrScene.Load(int3(pixel, 0)).rgb, 0);
+    // Chromatic aberration: red and blue sampled slightly outward / inward from the centre (lens fringe at the edges).
+    if (filters.z > 0)
+    {
+        float2 offset = (input.uv - 0.5) * filters.z * 0.012;
+        radiance.r = max(hdrScene.SampleLevel(linearClamp, input.uv + offset, 0).r, 0);
+        radiance.b = max(hdrScene.SampleLevel(linearClamp, input.uv - offset, 0).b, 0);
+    }
+    // Sharpen: unsharp mask on the four neighbours, limited so bright edges do not ring.
+    if (filters.w > 0)
+    {
+        float3 around = max(hdrScene.Load(int3(pixel + int2(1,0), 0)).rgb, 0) + max(hdrScene.Load(int3(pixel - int2(1,0), 0)).rgb, 0)
+                      + max(hdrScene.Load(int3(pixel + int2(0,1), 0)).rgb, 0) + max(hdrScene.Load(int3(pixel - int2(0,1), 0)).rgb, 0);
+        float3 detail = radiance - around * 0.25;
+        radiance = max(radiance + clamp(detail * filters.w * 1.2, -0.5 * radiance, radiance), 0);
+    }
     float3 exposed = radiance * exposureMultiplier;
     if (bloomStrength > 0) exposed += bloomTexture.SampleLevel(linearClamp, input.uv, 0).rgb * bloomStrength;
     exposed*=exp2(float3(colorGrade.x*.35-colorGrade.y*.1,colorGrade.y*.2,-colorGrade.x*.35-colorGrade.y*.1));
@@ -88,6 +106,22 @@ float4 PostPS(FullscreenInput input) : SV_TARGET
     }
     else mapped=exposed/(1+exposed);
     mapped=saturate((mapped-.18)*colorGrade.w+.18);
+    // Vignette: darkens the corners (round, aspect-corrected).
+    if (filters.x > 0)
+    {
+        uint width, height; hdrScene.GetDimensions(width, height);
+        float2 centred = (input.uv - 0.5) * float2(float(width) / max(float(height), 1), 1);
+        mapped *= 1 - filters.x * 0.75 * smoothstep(0.35, 1.05, length(centred) * 1.25);
+    }
+    // Film grain: luminance noise that changes every frame, strongest in the mid tones.
+    if (filters.y > 0)
+    {
+        uint seed = uint(pixel.x) * 1973u + uint(pixel.y) * 9277u + uint(postExtra.x) * 26699u;
+        seed = (seed ^ 61u) ^ (seed >> 16); seed *= 9u; seed ^= seed >> 4; seed *= 0x27d4eb2du; seed ^= seed >> 15;
+        float noise = float(seed & 0xffffu) / 65535.0 - 0.5;
+        float y = dot(mapped, float3(.2126,.7152,.0722));
+        mapped = saturate(mapped + noise * filters.y * 0.12 * (1 - abs(y * 2 - 1) * 0.6));
+    }
     return float4(mapped,1); // The sRGB RTV supplies the only output transfer.
 }
 

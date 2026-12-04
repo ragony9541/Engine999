@@ -615,7 +615,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                 // graphics.raster.gtao = true turns ambient occlusion on by itself (GTAO); ssao = true alone gives the
                 // older SSAO kernel. Before 2026-12-05 GTAO only picked the kernel and AO stayed off with the standard
                 // ssao:false / gtao:true, so raster had no AO at all.
-                pipeline->SetSsaoEnabled(control.ao||control.gtao); pipeline->SetGtaoEnabled(control.gtao);
+                /* Raster filters (graphics.raster.color_grading and friends). */pipeline->SetColorGrade(control.rasterGrading?control.rasterTemperature:0.f,control.rasterGrading?control.rasterTint:0.f,control.rasterGrading?control.rasterSaturation:1.f,control.rasterGrading?control.rasterContrast:1.f);pipeline->SetFilters(control.vignette,control.rasterGrain,control.chromaticAberration,control.sharpen);pipeline->SetSsaoEnabled(control.ao||control.gtao); pipeline->SetGtaoEnabled(control.gtao);
                 pipeline->SetSsaoSamples(control.aoSamples); pipeline->SetSsaoDebug(control.aoDebug);
                 pipeline->SetSsrEnabled(control.ssr); pipeline->SetSsrSteps(control.ssrSteps);
                 pipeline->SetTaaEnabled(control.taa); pipeline->SetMotionDebug(control.motionDebug);

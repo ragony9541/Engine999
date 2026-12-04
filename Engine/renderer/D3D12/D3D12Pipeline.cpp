@@ -609,7 +609,7 @@ namespace e999
         postParameters[0].DescriptorTable.pDescriptorRanges = &hdrRange;
         postParameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         postParameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        postParameters[1].Constants.Num32BitValues = 12;
+        postParameters[1].Constants.Num32BitValues = 20;
         postParameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         D3D12_ROOT_SIGNATURE_DESC postRoot{};
         D3D12_DESCRIPTOR_RANGE bloomRange = hdrRange;
@@ -885,6 +885,12 @@ namespace e999
         if (!std::isfinite(temperature) || !std::isfinite(tint) || !std::isfinite(saturation) || !std::isfinite(contrast))
             throw std::invalid_argument("Color grade must be finite.");
         m_ColorGrade={std::clamp(temperature,-1.f,1.f),std::clamp(tint,-1.f,1.f),std::clamp(saturation,0.f,2.f),std::clamp(contrast,.5f,2.f)};
+    }
+    void D3D12Pipeline::SetFilters(float vignette,float grain,float chromaticAberration,float sharpen)
+    {
+        if (!std::isfinite(vignette) || !std::isfinite(grain) || !std::isfinite(chromaticAberration) || !std::isfinite(sharpen))
+            throw std::invalid_argument("Raster filters must be finite.");
+        m_Filters={std::clamp(vignette,0.f,1.f),std::clamp(grain,0.f,1.f),std::clamp(chromaticAberration,0.f,1.f),std::clamp(sharpen,0.f,1.f)};
     }
     void D3D12Pipeline::EnsureOitTargets()
     {
@@ -2343,8 +2349,8 @@ namespace e999
         mark(10);
         auto bloomHandle = m_PostSrvHeap->GetGPUDescriptorHandleForHeapStart();
         bloomHandle.ptr += m_SrvDescriptorSize;
-        struct PostConstants { float exposure, strength, threshold, knee, stepX, stepY, motionDebug, filmic; XMFLOAT4 grade; };
-        PostConstants post{std::exp2(m_ExposureEV+m_ExposureCompensation), m_BloomEnabled ? m_BloomStrength : 0.0f, 1.0f, 0.5f, 0, 0, m_MotionDebug ? 1.0f : 0.0f,m_FilmicToneMapping?1.f:0.f,m_ColorGrade};
+        struct PostConstants { float exposure, strength, threshold, knee, stepX, stepY, motionDebug, filmic; XMFLOAT4 grade; XMFLOAT4 filters; XMFLOAT4 extra; };
+        PostConstants post{std::exp2(m_ExposureEV+m_ExposureCompensation), m_BloomEnabled ? m_BloomStrength : 0.0f, 1.0f, 0.5f, 0, 0, m_MotionDebug ? 1.0f : 0.0f,m_FilmicToneMapping?1.f:0.f,m_ColorGrade,m_Filters,{float(m_PostFrame++%4096),0,0,0}};
         if (post.strength > 0)
         {
             const D3D12_VIEWPORT bloomViewport{0,0,static_cast<float>(m_BloomWidth),static_cast<float>(m_BloomHeight),0,1};
@@ -2379,7 +2385,7 @@ namespace e999
         list->SetPipelineState(m_PostState.Get());
         list->SetGraphicsRootDescriptorTable(0, hdrHandle);
         list->SetGraphicsRootDescriptorTable(2, bloomHandle);
-        list->SetGraphicsRoot32BitConstants(1, 12, &post, 0);
+        list->SetGraphicsRoot32BitConstants(1, 20, &post, 0);
         list->DrawInstanced(3, 1, 0, 0);
         if (m_SsaoDebug)
         {

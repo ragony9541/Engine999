@@ -14,6 +14,8 @@
 #include <QSpinBox>
 #include <QSignalBlocker>
 #include <QStyle>
+#include <QToolButton>
+#include "Editor/qt/ui/LineIcons.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -106,33 +108,67 @@ QDockWidget* CreateGraphicsDock(QWidget* parent,ProjectDocument& project,EngineC
   QObject::connect(box,qOverload<double>(&QDoubleSpinBox::valueChanged),dock,[&field,&controls](double value){field=float(value);controls.Changed();});
   // Enter (or leaving the box) writes the line; arrow / wheel steps preview live and are saved with the next Enter.
   QObject::connect(box,&QDoubleSpinBox::editingFinished,dock,[box,save,scope,key]{save(scope,key,QString::number(box->value(),'g',6));});return box;};
+ /* 1.4 layout: Quality and the Visual preset stay on top; every detail sits in a folded section (click its header). */
+ std::vector<QFormLayout*> sectionForms;
+ auto section=[&](const QString& title,const char* icon,const char* name)->QFormLayout*{auto* header=new QToolButton(host);header->setObjectName(QString(name)+"Toggle");header->setText("▸  "+title);header->setIcon(LineIcon(icon));header->setCheckable(true);
+  header->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);header->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);header->setProperty("section",true);form->addRow(header);
+  auto* body=new QWidget(host);body->setObjectName(name);body->setVisible(false);auto* rows=new QFormLayout(body);rows->setContentsMargins(10,2,0,8);form->addRow(body);sectionForms.push_back(rows);
+  QObject::connect(header,&QToolButton::toggled,body,[header,body,title](bool open){body->setVisible(open);header->setText((open?"▾  ":"▸  ")+title);});return rows;};
+ /* Visual presets (like shader packs): one pick writes the scene look for both renderers - raster filters, RT look / film
+    / grading and bloom strength. Every value stays editable in the Filters section afterwards. */
+ struct VisualPreset{const char* title;float saturation,contrast,temperature,tint,vignette,grain,aberration,sharpen,bloom;const char* look;const char* film;float filmGrain;};
+ static const VisualPreset visualPresets[]{
+  {"Natural",1.f,1.f,0.f,0.f,0.f,0.f,0.f,0.f,.09f,"natural","none",0.f},
+  {"Cinematic",.95f,1.12f,.08f,0.f,.35f,.12f,.15f,.1f,.12f,"teal_orange","vision3",.12f},
+  {"Vivid",1.3f,1.15f,.03f,0.f,.1f,0.f,0.f,.3f,.1f,"vivid","none",0.f},
+  {"Golden hour",1.15f,1.05f,.35f,.05f,.25f,0.f,0.f,.1f,.18f,"golden_hour","portra",0.f},
+  {"Cold night",.8f,1.1f,-.35f,.05f,.4f,.1f,0.f,.1f,.1f,"natural","eterna",.1f},
+  {"Noir",0.f,1.35f,0.f,0.f,.5f,.3f,0.f,.2f,.08f,"bleach_bypass","none",.3f},
+  {"Retro film",.85f,.92f,.15f,0.f,.35f,.45f,.35f,0.f,.12f,"cross_process","portra",.4f},
+  {"Dreamy",1.1f,.9f,.1f,.1f,.2f,0.f,0.f,0.f,.35f,"summer","provia",0.f},
+  {"Game (punchy)",1.2f,1.2f,0.f,0.f,.15f,0.f,0.f,.35f,.1f,"game","none",0.f}};
+ auto* visual=new QComboBox(host);visual->setObjectName("graphicsVisualPreset");visual->addItem(LineIcon("filter"),"Custom");for(const auto& v:visualPresets)visual->addItem(LineIcon("filter"),v.title);
+ visual->setToolTip("A ready-made look for both renderers (colour, contrast, lens and film). Fine-tune it in Filters below.");form->addRow("Visual preset",visual);
+ {int current=0;for(int i=0;i<int(std::size(visualPresets));++i){const auto& v=visualPresets[i];if(controls.rasterGrading&&std::abs(controls.rasterSaturation-v.saturation)<1e-3f&&std::abs(controls.rasterContrast-v.contrast)<1e-3f&&std::abs(controls.rasterTemperature-v.temperature)<1e-3f&&std::abs(controls.vignette-v.vignette)<1e-3f&&std::abs(controls.rasterGrain-v.grain)<1e-3f)current=i+1;}visual->setCurrentIndex(current);}
+ QObject::connect(visual,qOverload<int>(&QComboBox::activated),dock,[visual,edit,&controls](int index){if(index<1)return;const auto& v=visualPresets[index-1];auto n=[](float value){return QString::number(value,'f',2);};
+  controls.rasterGrading=true;controls.rasterSaturation=v.saturation;controls.rasterContrast=v.contrast;controls.rasterTemperature=v.temperature;controls.rasterTint=v.tint;controls.vignette=v.vignette;controls.rasterGrain=v.grain;controls.chromaticAberration=v.aberration;controls.sharpen=v.sharpen;controls.bloomStrength=v.bloom;controls.Changed();
+  edit([&](QString source){source=WriteGraphicsLines(source,"raster",{{"color_grading","true"},{"saturation",n(v.saturation)},{"contrast",n(v.contrast)},{"temperature",n(v.temperature)},{"tint",n(v.tint)},{"vignette",n(v.vignette)},{"film_grain",n(v.grain)},{"chromatic_aberration",n(v.aberration)},{"sharpen",n(v.sharpen)},{"bloom_strength",n(v.bloom)}});
+   return WriteGraphicsLines(source,"rt",{{"look",QString(":")+v.look},{"film",QString(":")+v.film},{"film_grain",n(v.filmGrain)},{"bloom_strength",n(v.bloom)}});},QString("Visual preset ")+v.title+" written to Engine.rb.");});
  // Scene look: what each game decides (sky, time of day, exposure, bloom / fog strength, HDRI). Quality is the preset's.
- auto* look=new QLabel("<b>Scene look</b>",host);form->addRow(look);
- form->addRow("Physical sky",check("graphicsSky","Rayleigh / Mie sky, sun follows the time of day",controls.rtSky,"both","sky"));
- form->addRow("Time of day (h)",spin("graphicsTimeOfDay",0,24,2,.25,controls.rtTimeOfDay,"both","time_of_day"));form->addRow("Sun direction (deg)",spin("graphicsSunAzimuth",0,360,1,5,controls.rtSunAzimuth,"both","sun_azimuth"));
- form->addRow("Clouds",spin("graphicsClouds",0,1,2,.05,controls.rtClouds,"both","clouds"));form->addRow("Haze",spin("graphicsHaze",0,10,2,.1,controls.rtSkyHaze,"both","sky_haze"));
- form->addRow("Exposure, raster (EV)",spin("graphicsExposure",-10,10,2,.1,controls.exposure,"raster","exposure"));
- form->addRow("Exposure, RT (EV)",spin("graphicsRtExposure",-10,10,2,.1,controls.rtExposure,"rt","exposure"));
- form->addRow("Bloom strength",spin("graphicsBloomStrength",0,2,3,.01,controls.bloomStrength,"active","bloom_strength"));
- form->addRow("Fog density",spin("graphicsFogDensity",0,.1,5,.0001,controls.fogDensity,"active","fog_density"));
- form->addRow("HDRI lighting",check("graphicsHdri","Environment panorama (raster IBL / RT sky when the physical sky is off)",controls.hdri,"raster","hdri"));
+ auto* sky=section("Sky and time of day","sun","graphicsSectionSky");
+ sky->addRow("Physical sky",check("graphicsSky","Rayleigh / Mie sky, sun follows the time of day",controls.rtSky,"both","sky"));
+ sky->addRow("Time of day (h)",spin("graphicsTimeOfDay",0,24,2,.25,controls.rtTimeOfDay,"both","time_of_day"));sky->addRow("Sun direction (deg)",spin("graphicsSunAzimuth",0,360,1,5,controls.rtSunAzimuth,"both","sun_azimuth"));
+ sky->addRow("Clouds",spin("graphicsClouds",0,1,2,.05,controls.rtClouds,"both","clouds"));sky->addRow("Haze",spin("graphicsHaze",0,10,2,.1,controls.rtSkyHaze,"both","sky_haze"));
+ auto* light=section("Exposure, bloom and fog","graphics","graphicsSectionExposure");light->addRow("Exposure, raster (EV)",spin("graphicsExposure",-10,10,2,.1,controls.exposure,"raster","exposure"));
+ light->addRow("Exposure, RT (EV)",spin("graphicsRtExposure",-10,10,2,.1,controls.rtExposure,"rt","exposure"));
+ light->addRow("Bloom strength",spin("graphicsBloomStrength",0,2,3,.01,controls.bloomStrength,"active","bloom_strength"));
+ light->addRow("Fog density",spin("graphicsFogDensity",0,.1,5,.0001,controls.fogDensity,"active","fog_density"));
+ // Filters: raster colour grading, lens and film effects; the RT look and film stock (RT has its own lens / film system).
+ auto* filters=section("Filters and effects","filter","graphicsSectionFilters");
+ filters->addRow("Color grading",check("graphicsGrading","Raster: apply saturation / contrast / temperature / tint",controls.rasterGrading,"raster","color_grading"));
+ filters->addRow("Saturation",spin("graphicsSaturation",0,2,2,.05,controls.rasterSaturation,"raster","saturation"));filters->addRow("Contrast",spin("graphicsContrast",.5,2,2,.05,controls.rasterContrast,"raster","contrast"));
+ filters->addRow("Temperature",spin("graphicsTemperature",-1,1,2,.05,controls.rasterTemperature,"raster","temperature"));filters->addRow("Tint",spin("graphicsTint",-1,1,2,.05,controls.rasterTint,"raster","tint"));
+ filters->addRow("Vignette",spin("graphicsVignette",0,1,2,.05,controls.vignette,"raster","vignette"));filters->addRow("Film grain",spin("graphicsGrain",0,1,2,.05,controls.rasterGrain,"raster","film_grain"));
+ filters->addRow("Chromatic aberration",spin("graphicsAberration",0,1,2,.05,controls.chromaticAberration,"raster","chromatic_aberration"));filters->addRow("Sharpen",spin("graphicsSharpen",0,1,2,.05,controls.sharpen,"raster","sharpen"));
+ {auto pick=[&](const char* name,const std::vector<std::string>& names,unsigned& field,const char* key){auto* combo=new QComboBox(host);combo->setObjectName(name);for(const auto& n:names){auto label=QString::fromStdString(n);label.replace('_',' ');label[0]=label[0].toUpper();combo->addItem(label,QString::fromStdString(n));}combo->setCurrentIndex(int(std::min<std::size_t>(field,names.size()-1)));
+   QObject::connect(combo,qOverload<int>(&QComboBox::activated),dock,[combo,&field,&controls,save,key](int index){field=unsigned(index);controls.Changed();save("rt",key,":"+combo->currentData().toString());});return combo;};
+  filters->addRow("RT look",pick("graphicsRtLook",RtCinema::Looks(),controls.rtCinema.look,"look"));filters->addRow("RT film stock",pick("graphicsRtFilm",RtCinema::Films(),controls.rtCinema.film,"film"));}
+ auto* environment=section("Environment (HDRI)","sun","graphicsSectionHdri");environment->addRow("HDRI lighting",check("graphicsHdri","Environment panorama (raster IBL / RT sky when the physical sky is off)",controls.hdri,"raster","hdri"));
  auto* map=new QComboBox(host);map->setObjectName("graphicsHdriMap");auto refresh=[map,&project,&controls]{const QSignalBlocker block(map);map->clear();map->addItem("Built-in (Studio.hdr)",QString());std::error_code ignored;
   if(std::filesystem::exists(project.root/"Assets",ignored))for(auto& entry:std::filesystem::recursive_directory_iterator(project.root/"Assets",ignored)){auto extension=entry.path().extension().wstring();for(auto& c:extension)c=towlower(c);
    if(entry.is_regular_file()&&(extension==L".hdr"||extension==L".exr")){const auto relative=QString::fromStdWString(entry.path().lexically_relative(project.root).generic_wstring());map->addItem(relative,relative);}}
   const int index=map->findData(QString::fromUtf8(controls.hdriMap.c_str()));map->setCurrentIndex(index<0?0:index);};refresh();
- auto* rescan=new QPushButton("Rescan",host);auto* mapRow=new QHBoxLayout;mapRow->addWidget(map,1);mapRow->addWidget(rescan);form->addRow("HDRI file",mapRow);QObject::connect(rescan,&QPushButton::clicked,dock,refresh);
+ auto* rescan=new QPushButton("Rescan",host);auto* mapRow=new QHBoxLayout;mapRow->addWidget(map,1);mapRow->addWidget(rescan);environment->addRow("HDRI file",mapRow);QObject::connect(rescan,&QPushButton::clicked,dock,refresh);
  QObject::connect(map,qOverload<int>(&QComboBox::activated),dock,[map,&controls,save](int){controls.hdriMap=map->currentData().toString().toStdString();controls.Changed();save("both","hdri_map","\""+map->currentData().toString()+"\"");});
- form->addRow("HDRI intensity",spin("graphicsHdriIntensity",0,10,2,.05,controls.hdriIntensity,"both","hdri_intensity"));form->addRow("HDRI rotation",spin("graphicsHdriRotation",0,360,1,5,controls.hdriRotation,"both","hdri_rotation"));
+ environment->addRow("HDRI intensity",spin("graphicsHdriIntensity",0,10,2,.05,controls.hdriIntensity,"both","hdri_intensity"));environment->addRow("HDRI rotation",spin("graphicsHdriRotation",0,360,1,5,controls.hdriRotation,"both","hdri_rotation"));
  // Baked lighting is part of the High / Medium / Low look: baking is a scene task, not a quality tweak.
- auto* baked=new QLabel("<b>Baked lighting</b> (High / Medium / Low)",host);form->addRow(baked);
- form->addRow("Exposure with bake (EV)",spin("graphicsBakedExposure",-10,10,2,.1,controls.bakedExposure,"raster","baked_exposure"));
- form->addRow("Probe spacing (m)",spin("graphicsBakeSpacing",.25,16,2,.25,controls.bakeSpacing));
+ auto* baked=section("Baked lighting (High / Medium / Low)","pointLight","graphicsSectionBaked");
+ baked->addRow("Exposure with bake (EV)",spin("graphicsBakedExposure",-10,10,2,.1,controls.bakedExposure,"raster","baked_exposure"));
+ baked->addRow("Probe spacing (m)",spin("graphicsBakeSpacing",.25,16,2,.25,controls.bakeSpacing));
  auto* bake=new QPushButton("Bake lighting",host);bake->setObjectName("graphicsBake");auto* bakeStatus=new QLabel("Not baked",host);bakeStatus->setObjectName("graphicsBakeStatus");bakeStatus->setWordWrap(true);
- form->addRow(bake);form->addRow(bakeStatus);QObject::connect(bake,&QPushButton::clicked,dock,[&controls]{controls.bakeLighting=true;controls.Changed();});
+ baked->addRow(bake);baked->addRow(bakeStatus);QObject::connect(bake,&QPushButton::clicked,dock,[&controls]{controls.bakeLighting=true;controls.Changed();});
  // Advanced: single quality options over the preset. Collapsed by default; Docs/GraphicsReference.md lists every option.
- auto* more=new QPushButton("Advanced (not recommended)  ▸",host);more->setObjectName("graphicsAdvancedToggle");more->setCheckable(true);more->setFlat(true);form->addRow(more);
- auto* advanced=new QWidget(host);advanced->setObjectName("graphicsAdvanced");advanced->setVisible(false);auto* adv=new QFormLayout(advanced);adv->setContentsMargins(0,0,0,0);form->addRow(advanced);
- QObject::connect(more,&QPushButton::toggled,dock,[more,advanced](bool open){advanced->setVisible(open);more->setText(open?"Advanced (not recommended)  ▾":"Advanced (not recommended)  ▸");});
+ auto* adv=section("Advanced quality (not recommended)","settings","graphicsAdvanced");auto* advanced=adv->parentWidget();
  auto* warning=new QLabel("These override the quality preset for every PC that runs the game. Auto quality never goes above them, so weaker PCs can lose frame rate. Prefer the Quality setting above.",advanced);warning->setWordWrap(true);adv->addRow(warning);
  auto* raster=new QLabel("<b>Raster</b>",advanced);adv->addRow(raster);
  adv->addRow("Reflections",check("graphicsSsr","Screen-space reflections",controls.ssr,"raster","ssr"));
@@ -166,7 +202,7 @@ QDockWidget* CreateGraphicsDock(QWidget* parent,ProjectDocument& project,EngineC
  // Fit the dock's width: no sideways scrolling. Long rows put the label above the field, combos shrink, and long
  // checkbox texts clip at the edge (full text in the tooltip) instead of widening the panel.
  scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
- for(auto* layout:{form,adv}){layout->setRowWrapPolicy(QFormLayout::WrapLongRows);layout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);}
+ sectionForms.push_back(form);for(auto* layout:sectionForms){layout->setRowWrapPolicy(QFormLayout::WrapLongRows);layout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);}
  for(auto* box:host->findChildren<QCheckBox*>()){box->setToolTip(box->text());box->setSizePolicy(QSizePolicy::Ignored,box->sizePolicy().verticalPolicy());box->setMinimumWidth(box->style()->pixelMetric(QStyle::PM_IndicatorWidth)+8);}
  for(auto* combo:host->findChildren<QComboBox*>()){combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);combo->setMinimumContentsLength(6);}
  return dock;
@@ -182,6 +218,8 @@ void UpdateGraphicsDock(QDockWidget* dock,const EngineStatus& status,const Engin
  if(auto* widget=dock->findChild<QSpinBox*>("graphicsRtBounces");widget&&!widget->hasFocus()&&widget->value()!=int(controls.rtBounces)){const QSignalBlocker block(widget);widget->setValue(int(controls.rtBounces));}
  box("graphicsLocalShadows",controls.localShadows);box("graphicsSky",controls.rtSky);box("graphicsHdri",controls.hdri);box("graphicsBakedLighting",controls.bakedLighting);
  number("graphicsBloomStrength",controls.bloomStrength);number("graphicsFogDensity",controls.fogDensity);number("graphicsExposure",controls.exposure);number("graphicsBakedExposure",controls.bakedExposure);number("graphicsEnvironment",controls.environment);number("graphicsSun",controls.sun);
+ box("graphicsGrading",controls.rasterGrading);number("graphicsSaturation",controls.rasterSaturation);number("graphicsContrast",controls.rasterContrast);number("graphicsTemperature",controls.rasterTemperature);number("graphicsTint",controls.rasterTint);number("graphicsVignette",controls.vignette);number("graphicsGrain",controls.rasterGrain);number("graphicsAberration",controls.chromaticAberration);number("graphicsSharpen",controls.sharpen);
+ for(auto [name,value]:{std::pair<const char*,unsigned>{"graphicsRtLook",controls.rtCinema.look},{"graphicsRtFilm",controls.rtCinema.film}})if(auto* combo=dock->findChild<QComboBox*>(name);combo&&!combo->view()->isVisible()&&combo->currentIndex()!=int(value)){const QSignalBlocker block(combo);combo->setCurrentIndex(int(value));}
  number("graphicsTimeOfDay",controls.rtTimeOfDay);number("graphicsSunAzimuth",controls.rtSunAzimuth);number("graphicsClouds",controls.rtClouds);number("graphicsHaze",controls.rtSkyHaze);number("graphicsHdriIntensity",controls.hdriIntensity);number("graphicsHdriRotation",controls.hdriRotation);number("graphicsBakeSpacing",controls.bakeSpacing);
  if(auto* map=dock->findChild<QComboBox*>("graphicsHdriMap");map&&!map->view()->isVisible()){const int index=map->findData(QString::fromUtf8(controls.hdriMap.c_str()));if(index>=0&&index!=map->currentIndex()){const QSignalBlocker block(map);map->setCurrentIndex(index);}}
  if(auto* label=dock->findChild<QLabel*>("graphicsBakeStatus"))label->setText(status.bakeProgress>=0&&status.bakeProgress<1?QString("Baking... %1%").arg(int(status.bakeProgress*100)):status.bakedLightingActive?"Baked lighting active in the raster renderer.":controls.bakedLighting?"No bake for this scene yet (raster uses environment light).":"Baked lighting off.");

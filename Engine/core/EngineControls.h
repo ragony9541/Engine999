@@ -76,6 +76,10 @@ struct EngineControls {
  std::uint64_t viewCamera=0;bool cameraScriptOwned=false;float gameFov=0;
  bool gameCamera=false,cameraRequested=false;std::array<float,3> cameraEye{},cameraTarget{};
  float bloomStrength=.09f, exposure=-.3f, fogDensity=.0008f, fogStart=6.f;
+ /* Raster filters (graphics.raster.color_grading / saturation / contrast / temperature / tint, vignette, film_grain,
+    chromatic_aberration, sharpen): applied in the raster tone-map pass. Grading values act only with color_grading on;
+    the lens and film effects are 0 = off. */
+ bool rasterGrading=false;float rasterSaturation=1,rasterContrast=1,rasterTemperature=0,rasterTint=0,vignette=0,rasterGrain=0,chromaticAberration=0,sharpen=0;
  float environment=.25f, sun=0.f, normalStrength=.6f;
  float forward=0,right=0,up=0,yaw=0,pitch=0;
  std::uint64_t revision=1;

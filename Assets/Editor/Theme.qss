@@ -87,3 +87,8 @@ QProgressBar::chunk { background: #0A84FF; border-radius: 5px; }
 QSlider::groove:horizontal { height: 4px; background: #3a3a40; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: #0A84FF; border-radius: 2px; }
 QSlider::handle:horizontal { background: #f2f2f5; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }
+
+/* ---- Graphics panel section headers (folded by default) ---- */
+QToolButton[section="true"] { text-align: left; padding: 6px 8px; font-weight: 600; color: #ececf1; background: #26262a; border: 1px solid #2e2e33; border-radius: 6px; margin-top: 4px; }
+QToolButton[section="true"]:hover { background: #2e2e33; }
+QToolButton[section="true"]:checked { background: #2c2c31; border-color: #3a3a40; }

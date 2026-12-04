@@ -41,6 +41,8 @@ namespace e999
         void SetFilmicToneMapping(bool enabled) { m_FilmicToneMapping = enabled; }
         bool IsFilmicToneMapping() const { return m_FilmicToneMapping; }
         void SetColorGrade(float temperature, float tint, float saturation, float contrast);
+        // Raster lens / film filters 0..1 (0 = off): vignette, luminance film grain, chromatic aberration, sharpen.
+        void SetFilters(float vignette, float grain, float chromaticAberration, float sharpen);
         void SetExposureCompensation(float ev);
         void ConfigureDynamicProbe(const DirectX::XMFLOAT3& position, const DirectX::XMFLOAT3& minimum,
             const DirectX::XMFLOAT3& maximum, int probeIndex = -1);
@@ -136,6 +138,7 @@ namespace e999
         UINT m_OcclusionCulled = 0, m_LodCount = 0;
         std::vector<unsigned> m_LodHistory;
         DirectX::XMFLOAT4 m_ColorGrade{0,0,1,1};
+        DirectX::XMFLOAT4 m_Filters{0,0,0,0};unsigned m_PostFrame=0;
         float m_ExposureCompensation = 0;
         Microsoft::WRL::ComPtr<ID3D12Resource> m_OitAccumulation, m_OitRevealage;
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_OitRtv, m_OitSrv;

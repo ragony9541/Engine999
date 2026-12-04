@@ -50,6 +50,15 @@ def configure_graphics
   graphics.raster.ao_samples = 32 # SSAO 샘플: 16 / 32 / 64.
   graphics.raster.ssr = true # 화면 공간 반사 (화면 밖 물체는 반사 불가).
   graphics.raster.ssr_steps = 72 # SSR 탐색: 48 / 72.
+  graphics.raster.color_grading = true # Raster 색 보정 켜기 (아래 saturation / contrast / temperature / tint 적용).
+  graphics.raster.saturation = 1.0 # 채도 0..2 (0 = 흑백).
+  graphics.raster.contrast = 1.0 # 대비 0.5..2.
+  graphics.raster.temperature = 0.0 # 색온도 -1 (차갑게) .. 1 (따뜻하게).
+  graphics.raster.tint = 0.0 # 틴트 -1 (마젠타) .. 1 (그린).
+  graphics.raster.vignette = 0.0 # 비네트 0..1 (0 = 꺼짐).
+  graphics.raster.film_grain = 0.0 # 필름 그레인 0..1 (0 = 꺼짐).
+  graphics.raster.chromatic_aberration = 0.0 # 색수차 0..1 (0 = 꺼짐).
+  graphics.raster.sharpen = 0.0 # 샤픈 0..1 (0 = 꺼짐).
   graphics.raster.taa = true # 시간축 안티앨리어싱.
   graphics.raster.bloom = true # 밝은 부분의 번짐.
   graphics.raster.bloom_strength = 0.09 # 0..2.
