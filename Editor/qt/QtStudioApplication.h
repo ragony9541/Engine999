@@ -28,7 +28,7 @@ protected:
  bool eventFilter(QObject*,QEvent*) override;
  void dragEnterEvent(QDragEnterEvent*) override;void dropEvent(QDropEvent*) override;
 private:
- void PersistProject();bool SaveProjectAs(const QString& target={});void Snapshot();void RecoverFiles(bool startup=false);void Indicators();void RecentProjects();void RememberProject();void RebuildDerived(bool automatic);
+ void PersistProject();bool SaveProjectAs(const QString& target={});void Snapshot();void RecoverFiles(bool startup=false);void Indicators();void RecentProjects();void RememberProject();void RebuildDerived(bool automatic);void FillProjectFiles();
  void ShareProject();void OpenSharedProject();void SyncProject();
  void LoadProject(const std::filesystem::path&);void ExportGame();void ExportEditor();void Export(bool editor);
  void PreviewAsset(const std::string&);void ReturnScene();void PreviewAnimation(const std::filesystem::path&,const SkeletalRequest&);PerformanceDock* m_Performance=nullptr;
