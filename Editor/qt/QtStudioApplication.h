@@ -10,7 +10,7 @@
 #include <vector>
 #include <map>
 class QTreeWidget;class QTreeWidgetItem;class QFileSystemWatcher;class QTimer;
-class QMenu;class QComboBox;class QAction;
+class QMenu;class QComboBox;class QAction;class QGridLayout;
 class QDragEnterEvent;
 class QDropEvent;
 namespace Ui { class StudioWindow; }
@@ -85,5 +85,6 @@ private:
  // Scripts saved in VS Code: hot reload into Run, re-read Engine.rb graphics for the preview.
  QFileSystemWatcher* m_Watcher=nullptr;QTimer* m_WatchTimer=nullptr;std::map<std::filesystem::path,std::filesystem::file_time_type> m_WatchTimes;
  void WatchScripts();void ExternalChanges();
+ QGridLayout* m_ToolGrid=nullptr; // Inspector transform tools (former top toolbar widgets)
 };
 }

@@ -1,3 +1,5 @@
+#include <QFontDatabase>
+#include <cstdlib>
 #include "Engine/core/BuildVersion.h"
 #include "Engine/core/CrashReport.h"
 #include "Engine/renderer/resources/TextureCooking.h"
@@ -30,27 +32,29 @@ static void ApplyStudioPalette(){
  QPalette palette;
  for(auto group:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}){
   const bool disabled=group==QPalette::Disabled;
-  palette.setColor(group,QPalette::Window,QColor("#202328"));
-  palette.setColor(group,QPalette::WindowText,QColor(disabled?"#8993a2":"#d9dee7"));
-  palette.setColor(group,QPalette::Base,QColor("#191c21"));
-  palette.setColor(group,QPalette::AlternateBase,QColor("#252a32"));
-  palette.setColor(group,QPalette::Text,QColor(disabled?"#8993a2":"#d9dee7"));
-  palette.setColor(group,QPalette::Button,QColor(disabled?"#292d34":"#343a44"));
-  palette.setColor(group,QPalette::ButtonText,QColor(disabled?"#8993a2":"#d9dee7"));
-  palette.setColor(group,QPalette::Highlight,QColor("#365780"));
+  palette.setColor(group,QPalette::Window,QColor("#1f1f22"));
+  palette.setColor(group,QPalette::WindowText,QColor(disabled?"#7c7c84":"#ececf1"));
+  palette.setColor(group,QPalette::Base,QColor("#18181b"));
+  palette.setColor(group,QPalette::AlternateBase,QColor("#222226"));
+  palette.setColor(group,QPalette::Text,QColor(disabled?"#7c7c84":"#ececf1"));
+  palette.setColor(group,QPalette::Button,QColor(disabled?"#26262a":"#323236"));
+  palette.setColor(group,QPalette::ButtonText,QColor(disabled?"#7c7c84":"#ececf1"));
+  palette.setColor(group,QPalette::Highlight,QColor("#0a6fdc"));
   palette.setColor(group,QPalette::HighlightedText,QColor("#ffffff"));
-  palette.setColor(group,QPalette::ToolTipBase,QColor("#292d34"));
-  palette.setColor(group,QPalette::ToolTipText,QColor("#d9dee7"));
-  palette.setColor(group,QPalette::Light,QColor("#505a68"));
-  palette.setColor(group,QPalette::Midlight,QColor("#414b5a"));
-  palette.setColor(group,QPalette::Mid,QColor("#343a44"));
-  palette.setColor(group,QPalette::Dark,QColor("#14171c"));
+  palette.setColor(group,QPalette::ToolTipBase,QColor("#2c2c30"));
+  palette.setColor(group,QPalette::ToolTipText,QColor("#ececf1"));
+  palette.setColor(group,QPalette::Light,QColor("#55555c"));
+  palette.setColor(group,QPalette::Midlight,QColor("#45454b"));
+  palette.setColor(group,QPalette::Mid,QColor("#35353a"));
+  palette.setColor(group,QPalette::Dark,QColor("#141416"));
   palette.setColor(group,QPalette::Shadow,QColor("#101216"));
   palette.setColor(group,QPalette::BrightText,QColor("#ffffff"));
-  palette.setColor(group,QPalette::Link,QColor("#8bb8ef"));
+  palette.setColor(group,QPalette::Link,QColor("#4da3ff"));
   palette.setColor(group,QPalette::LinkVisited,QColor("#b7a1df"));
  }
  QApplication::setPalette(palette);
+ /* 1.4 look: Segoe UI Variable at medium weight, a touch heavier than the default for long sessions. */
+ QFont font(QFontDatabase::hasFamily("Segoe UI Variable Text")?"Segoe UI Variable Text":"Segoe UI",10);font.setWeight(QFont::Medium);font.setHintingPreference(QFont::PreferFullHinting);QApplication::setFont(font);
 }
 
 // Start-up splash: Assets/Editor/Splash.png beside the editor when present, otherwise a drawn logo.
@@ -72,7 +76,9 @@ int main(int argc,char** argv){e999::crash::Install(L"Editor");e999::texturecook
  // Splash only for interactive starts (tests and benchmarks run unattended).
  const bool interactive=!test&&!qEnvironmentVariableIsSet("E999_EDITOR_BENCHMARK")&&!qEnvironmentVariableIsSet("E999_BACKGROUND");std::unique_ptr<QSplashScreen> splash;
  if(interactive){splash=std::make_unique<QSplashScreen>(SplashImage());splash->show();SplashMessage(splash.get(),"Starting…");QElapsedTimer shown;shown.start();while(shown.elapsed()<700)QApplication::processEvents(QEventLoop::AllEvents,50);}
- if(project.empty()&&!test&&!qEnvironmentVariableIsSet("E999_EDITOR_BENCHMARK")){if(splash)splash->hide();if(!e999::ShowProjectHub(project))return 0;if(splash)splash->show();}
+ // --save-editor <file.png>: dev flag, opens a temporary project, saves a screenshot of the editor window after 8 s and exits.
+ const auto saveEditor=args.indexOf("--save-editor");const QString editorShot=saveEditor>0&&saveEditor+1<args.size()?args[saveEditor+1]:QString{};
+ if(project.empty()&&!test&&editorShot.isEmpty()&&!qEnvironmentVariableIsSet("E999_EDITOR_BENCHMARK")){if(splash)splash->hide();if(!e999::ShowProjectHub(project))return 0;if(splash)splash->show();}
  SplashMessage(splash.get(),project.empty()?"Preparing a temporary project…":"Opening "+QFileInfo(QString::fromStdWString(project.wstring())).completeBaseName()+"…");
  std::cout<<"Engine999 "<<e999::BuildVersion<<" log: "<<e999::studiolog::Path().toStdString()<<std::endl;
- e999::QtStudioApplication studio(test,project);if(splash){SplashMessage(splash.get(),"Starting the renderer…");QTimer::singleShot(0,splash.get(),[&]{splash->finish(&studio);});}return studio.Run();}catch(const std::exception& e){std::cerr<<e.what()<<'\n';if(!test)QMessageBox::critical(nullptr,"Engine999 could not start",QString::fromUtf8(e.what()));return 1;}}
+ e999::QtStudioApplication studio(test,project);if(splash){SplashMessage(splash.get(),"Starting the renderer…");QTimer::singleShot(0,splash.get(),[&]{splash->finish(&studio);});}if(!editorShot.isEmpty())QTimer::singleShot(8000,&studio,[&]{studio.grab().save(editorShot);std::_Exit(0);});return studio.Run();}catch(const std::exception& e){std::cerr<<e.what()<<'\n';if(!test)QMessageBox::critical(nullptr,"Engine999 could not start",QString::fromUtf8(e.what()));return 1;}}

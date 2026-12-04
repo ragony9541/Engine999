@@ -9,7 +9,7 @@
 #include <utility>
 #include <functional>
 #include <optional>
-class QWidget;class QTreeWidget;class QLineEdit;class QDoubleSpinBox;class QComboBox;class QCheckBox;class QSpinBox;class QLabel;class QPushButton;
+class QWidget;class QTreeWidget;class QLineEdit;class QDoubleSpinBox;class QComboBox;class QCheckBox;class QSpinBox;class QLabel;class QPushButton;class QAction;
 namespace e999 {
 // `param :speed, 5.0, 0..20` lines of an object script (Worker.rb StudioBehaviour#param): the Inspector shows one row each.
 struct ScriptParam{enum Kind{Integer,Float,Bool,Text} kind=Float;QString name,defaultValue;bool ranged=false;double min=0,max=0;};
@@ -34,6 +34,13 @@ public:
  // Sets (or with reset, clears) one value on the selection and every selected object using the same script.
  void SetParam(const ScriptParam&,const QString& value,bool reset=false);
  void Group();void Ungroup();
+ /* 1.4: the panels carry no command buttons. Scene commands (add light / camera / decal / audio, group, prefab,
+    camera view) are actions the app puts in the Scene menu with shortcuts and the object list's right-click menu;
+    asset commands sit in the asset list's right-click menu. The four camera actions also show as icons in the
+    Assets page header. */
+ std::vector<QAction*> sceneActions,assetActions,cameraActions;
+ // App commands (duplicate, delete, focus, copy / paste) shown in the object list's right-click menu.
+ std::vector<QAction*> objectMenuExtras;
  void Sync(bool playing,bool force=false,bool previewing=false);void RefreshAssets();void ImportFiles(const QStringList&);void EditScene();void Add(unsigned);void Duplicate();void Remove();void Undo();void Redo();void Place();void PlaceAt(const QString&,const std::array<float,3>&,bool rest=false);void Apply(bool live=false);
 private:
  QIcon AssetIcon(const QString& absolute,const QString& relative);QHash<QString,std::pair<qint64,QIcon>> m_Icons;
@@ -45,7 +52,7 @@ private:
  ProjectDocument& m_Project;QWidget* m_HierarchyHost;QWidget* m_InspectorHost;QWidget* m_AssetsHost;
  QTreeWidget* m_Objects=nullptr;QTreeWidget* m_Assets=nullptr;QLineEdit* m_Filter=nullptr;QLineEdit* m_Name=nullptr;QLabel* m_Id=nullptr;QLabel* m_AssetInfo=nullptr;QLabel* m_Thumbnail=nullptr;QLabel* m_Mode=nullptr;
  QDoubleSpinBox* m_Position[3]{};QDoubleSpinBox* m_Rotation[3]{};QDoubleSpinBox* m_Scale[3]{};QDoubleSpinBox* m_Color[3]{};QDoubleSpinBox* m_Roughness=nullptr;QDoubleSpinBox* m_Metallic=nullptr;QDoubleSpinBox* m_Mass=nullptr;QDoubleSpinBox* m_Friction=nullptr;QDoubleSpinBox* m_Restitution=nullptr;QSpinBox* m_Layer=nullptr;QCheckBox* m_Trigger=nullptr;
- QCheckBox* m_DefaultLights=nullptr;QCheckBox* m_Enabled=nullptr;QCheckBox* m_Shadow=nullptr;QCheckBox* m_Primary=nullptr;QDoubleSpinBox* m_Intensity=nullptr;QDoubleSpinBox* m_Range=nullptr;QDoubleSpinBox* m_Inner=nullptr;QDoubleSpinBox* m_Outer=nullptr;QDoubleSpinBox* m_Fov=nullptr;
+ QAction* m_DefaultLights=nullptr;QCheckBox* m_Enabled=nullptr;QCheckBox* m_Shadow=nullptr;QCheckBox* m_Primary=nullptr;QDoubleSpinBox* m_Intensity=nullptr;QDoubleSpinBox* m_Range=nullptr;QDoubleSpinBox* m_Inner=nullptr;QDoubleSpinBox* m_Outer=nullptr;QDoubleSpinBox* m_Fov=nullptr;
  QComboBox* m_Parent=nullptr;QComboBox* m_Body=nullptr;QComboBox* m_Script=nullptr;QComboBox* m_Model=nullptr;QComboBox* m_Maps[5]{};QDoubleSpinBox* m_HeightScale=nullptr;QComboBox* m_Graph=nullptr;QPushButton* m_EditGraph=nullptr;QCheckBox* m_Override=nullptr;
  QDoubleSpinBox* m_Emissive[3]{};QDoubleSpinBox* m_NormalStrength=nullptr;QDoubleSpinBox* m_AlphaCutoff=nullptr;QDoubleSpinBox* m_UvScale[2]{};QComboBox* m_AlphaMode=nullptr;QCheckBox* m_DoubleSided=nullptr;QCheckBox* m_MeshShadow=nullptr;
  QComboBox* m_AudioClip=nullptr;QDoubleSpinBox* m_AudioVolume=nullptr;QCheckBox* m_AudioLoop=nullptr;QCheckBox* m_AudioSpatial=nullptr;QCheckBox* m_AudioAutoplay=nullptr;QComboBox* m_AudioBus=nullptr;
