@@ -87,6 +87,11 @@ unsigned RepairBuriedProbes(BakedLighting& l){
    if(weight>0){auto scale=[&](DirectX::XMFLOAT4 v){return DirectX::XMFLOAT4{v.x/weight,v.y/weight,v.z/weight,v.w/weight};};l.red[i]=scale(r);l.green[i]=scale(g);l.blue[i]=scale(b);next[i]=1;changed=true;}}
   valid=std::move(next);if(!changed)break;}
  return buried;}
+bool BakeCoversScene(const BakedLighting& l,DirectX::XMFLOAT3 lo,DirectX::XMFLOAT3 hi){
+ const float sceneLo[3]={lo.x,lo.y,lo.z},sceneHi[3]={hi.x,hi.y,hi.z},gridLo[3]={l.minimum.x,l.minimum.y,l.minimum.z},gridHi[3]={l.maximum.x,l.maximum.y,l.maximum.z};const unsigned cells[3]={l.nx,l.ny,l.nz};
+ for(int a=0;a<3;++a){const float cell=(gridHi[a]-gridLo[a])/float(std::max(cells[a],2u)-1),margin=std::max(cell*1.25f,.5f);
+  if(sceneLo[a]<gridLo[a]-margin||sceneHi[a]>gridHi[a]+margin)return false;}
+ return true;}
 BakedLighting BakedLightingGrid(DirectX::XMFLOAT3 minimum,DirectX::XMFLOAT3 maximum,float spacing,unsigned maxProbes){
  return BakedLightingGrid(minimum,maximum,DirectX::XMFLOAT3{spacing,spacing,spacing},maxProbes);
 }

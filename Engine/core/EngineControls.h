@@ -93,7 +93,10 @@ struct EngineStatus {
  double simulationSeconds=0;
  unsigned audioVoices=0,gameUiNodes=0;bool physicsGpu=false;unsigned physicsActors=0;
  // Physics stats (Performance panel): contact pairs, cloth particles (on the GPU), joints and the physics step time.
- unsigned physicsContacts=0,physicsJoints=0,clothParticles=0,clothGpuParticles=0;double physicsMilliseconds=0;unsigned fluidEmitters=0,fluidBlocks=0,fluidColliders=0;float bakeProgress=-1;bool bakedLightingActive=false;bool rtNeuralShadingActive=false;
+ unsigned physicsContacts=0,physicsJoints=0,clothParticles=0,clothGpuParticles=0;double physicsMilliseconds=0;unsigned fluidEmitters=0,fluidBlocks=0,fluidColliders=0;float bakeProgress=-1;bool bakedLightingActive=false;
+ // The loaded bake's probe grid does not cover the scene (the scene grew or moved after baking, or the bake saw a
+ // partly loaded model): the editor re-bakes it once.
+ bool bakedLightingStale=false;bool rtNeuralShadingActive=false;
  bool rasterBloomEnabled=true,rasterAoEnabled=false,rasterAutoExposure=false;
  // Dedicated video memory used / OS budget (MiB) and textures streamed with fewer mips under pressure.
  unsigned vramUsageMiB=0,vramBudgetMiB=0;std::size_t texturesReduced=0;

@@ -47,7 +47,13 @@ int main(){try{
      // test alone kept it) is buried; a dim probe beside one bright lamp probe (median of the rest dim) is not.
      lit.red[centre]=lit.green[centre]=lit.blue[centre]={.08f,0,0,0};Need(RepairBuriedProbes(lit)==1&&std::abs(lit.red[centre].x-1)<1e-4f,"Probe at 8% of lit neighbours not repaired");
      auto lamp=BakedLightingGrid({0,0,0},{4,4,4},2);for(size_t i=0;i<lamp.Count();++i)lamp.red[i]=lamp.green[i]=lamp.blue[i]={.05f,0,0,0};lamp.red[0]=lamp.green[0]=lamp.blue[0]={1,0,0,0};
-     lamp.red[centre]=lamp.green[centre]=lamp.blue[centre]={.07f,0,0,0};Need(RepairBuriedProbes(lamp)==0&&lamp.red[centre].x==.07f,"Dim probe beside a lamp was treated as buried");}
+     lamp.red[centre]=lamp.green[centre]=lamp.blue[centre]={.07f,0,0,0};Need(RepairBuriedProbes(lamp)==0&&lamp.red[centre].x==.07f,"Dim probe beside a lamp was treated as buried");
+     // Stale bake: Zero Day's old bake (z -6.74..-0.43, 5 probes) after the model moved +4.6 m in z is detected; the
+     // re-bake (z -2.15..4.17) and the half-cell inset of a normal bake are accepted.
+     BakedLighting old;old.minimum={-31.39f,.43f,-6.74f};old.maximum={43.41f,3.f,-.43f};old.nx=39;old.ny=5;old.nz=5;
+     Need(!BakeCoversScene(old,{-32.75f,-.37f,-2.94f},{43.63f,3.41f,4.96f}),"Bake that misses the moved scene was accepted");
+     BakedLighting fresh=old;fresh.minimum={-31.96f,.05f,-2.15f};fresh.maximum={42.84f,2.62f,4.17f};
+     Need(BakeCoversScene(fresh,{-32.75f,-.37f,-2.94f},{43.63f,3.41f,4.96f}),"Fresh bake reported as not covering its scene");}
     ComPtr<ID3D12Debug> debug;Check(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)));debug->EnableDebugLayer();
     D3D12Device device;ComPtr<ID3D12InfoQueue> messages;Check(device.GetDevice()->QueryInterface(IID_PPV_ARGS(&messages)));D3D12CommandContext context(device);
     auto cube=std::make_shared<Mesh>(device,context,std::vector<MeshVertex>(CubeMesh::Vertices.begin(),CubeMesh::Vertices.end()),std::vector<std::uint16_t>(CubeMesh::Indices.begin(),CubeMesh::Indices.end()));

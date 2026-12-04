@@ -28,6 +28,9 @@ struct BakedLighting {
 // buried clusters fill from their edges). Genuinely dark areas have dark neighbours and stay unchanged.
 // Also applied when a bake file is loaded (files baked before the median test). Returns the count.
 unsigned RepairBuriedProbes(BakedLighting& lighting);
+// True when scene bounds lie within the probe grid plus 1.25 cells (at least 0.5 m) on every side. A bake made before the
+// scene moved or grew misses part of it (raster then lit that part with the open sky); the editor re-bakes it.
+bool BakeCoversScene(const BakedLighting& lighting,DirectX::XMFLOAT3 sceneMinimum,DirectX::XMFLOAT3 sceneMaximum);
 // Grid that covers bounds with about `spacing` metres between probes (at least 2 and at most
 // MaxProbesPerAxis per axis, at most maxProbes in total).
 BakedLighting BakedLightingGrid(DirectX::XMFLOAT3 minimum,DirectX::XMFLOAT3 maximum,float spacing,unsigned maxProbes=4096);

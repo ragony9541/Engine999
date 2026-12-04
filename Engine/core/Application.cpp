@@ -369,14 +369,25 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
         // reloaded when the file changes; the editor bakes it on request a few probes per frame.
         std::unique_ptr<D3D12LightBaker> baker;std::filesystem::path bakedFile;std::filesystem::file_time_type bakedTime{},bakedFailed{};
         auto bakedPath=[&]{auto name=std::filesystem::u8path(host.authoring->sceneName.empty()?std::string("Scene"):host.authoring->sceneName).filename();name.replace_extension(".e999light");return host.authoring->assetRoot/"Lighting"/name;};
+        // A bake whose grid (probe centres plus the one-cell margin the shader accepts) misses part of the current
+        // scene lit that part with the open sky (2026-12-05: Zero Day hall half washed out; the bake covered z -6.7..-0.4
+        // of a hall reaching past z 1). Checked once per loaded bake after every model has loaded.
+        BakedLighting bakedGrid; // bounds and probe counts of the loaded bake (no probe data)
+        bool coverageChecked=true;
+        auto checkBakedCoverage=[&]{
+            if(coverageChecked||!pipeline->HasBakedLighting()||authoredBuilder.PendingModels())return;coverageChecked=true;
+            DirectX::XMFLOAT3 lo,hi;try{D3D12LightBaker::SceneBounds(authored,lo,hi);}catch(const std::exception&){return;}
+            if(!BakeCoversScene(bakedGrid,lo,hi)){status.bakedLightingStale=true;
+                status.message="Baked lighting "+bakedFile.filename().u8string()+" does not cover the whole scene (baked before the scene moved or grew).";}};
         auto updateBakedLighting=[&]{
             if(!host.authoring||!pipeline)return;
             auto disable=[&]{if(pipeline->HasBakedLighting()){commandContext.WaitForGpu();pipeline->SetBakedLighting(device,nullptr);}};
             if(!control.bakedLighting){disable();return;}
             const auto file=bakedPath();std::error_code missing;const auto time=std::filesystem::last_write_time(file,missing);
-            if(missing){disable();return;}
-            if((pipeline->HasBakedLighting()&&file==bakedFile&&time==bakedTime)||time==bakedFailed)return;
-            try{auto lighting=BakedLighting::Load(file);RepairBuriedProbes(lighting);/* bakes made before the median buried test */commandContext.WaitForGpu();pipeline->SetBakedLighting(device,&lighting);bakedFile=file;bakedTime=time;}
+            if(missing){disable();status.bakedLightingStale=false;return;}
+            if((pipeline->HasBakedLighting()&&file==bakedFile&&time==bakedTime)||time==bakedFailed){checkBakedCoverage();return;}
+            try{auto lighting=BakedLighting::Load(file);RepairBuriedProbes(lighting);/* bakes made before the median buried test */commandContext.WaitForGpu();pipeline->SetBakedLighting(device,&lighting);bakedFile=file;bakedTime=time;
+                bakedGrid.minimum=lighting.minimum;bakedGrid.maximum=lighting.maximum;bakedGrid.nx=lighting.nx;bakedGrid.ny=lighting.ny;bakedGrid.nz=lighting.nz;coverageChecked=false;status.bakedLightingStale=false;checkBakedCoverage();}
             catch(const std::exception& error){bakedFailed=time;status.message="Baked lighting "+file.filename().u8string()+" unavailable: "+error.what();}
         };
         auto stepLightBake=[&]{

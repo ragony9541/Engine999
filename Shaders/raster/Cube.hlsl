@@ -112,17 +112,18 @@ float BakedChannel(float4 sh, float3 normal)
     const float ratio = min(length1 / l0, 0.999), q = 0.5 * (1 + dot(sh.yzw * (0.5 / length1), normal)), p = 1 + 2 * ratio, a = (1 - ratio) / (1 + ratio);
     return l0 * (a + (1 - a) * (p + 1) * pow(saturate(q), p));
 }
-// Baked irradiance / pi inside the probe grid (false outside or when no bake is loaded).
+// Baked irradiance / pi from the probe grid (false when no bake is loaded).
 bool BakedIrradiance(float3 position, float3 normal, out float3 irradiance)
 {
     irradiance = 0;
     if (bakedMaximum.w < 0.5) return false;
-    // Probe centres are inset half a cell from the scene bounds, so walls and floors lie just outside
-    // the centre box: accept one cell beyond it and clamp to the outermost probes.
+    // Probe centres are inset half a cell from the scene bounds, so walls and floors lie just outside the
+    // centre box. Positions outside the grid use the outermost probes: falling back to the unoccluded
+    // environment there lit whole halls with the open sky when a bake did not cover the scene (2026-12-05);
+    // the grid spans every mesh of the scene it was baked from, so nothing visible is meant to be outside.
     float3 cells = max(bakedCells.xyz, 1);
     const float3 extent = max(bakedMaximum.xyz - bakedMinimum.xyz, 1e-4);
     float3 p = (position - bakedMinimum.xyz) / extent * max(cells - 1, 1e-4);
-    if (any(p < -1) || any(p > cells)) return false;
     p = clamp(p, 0, cells - 1);
     // Eight probes, trilinear weights faded by which side of the surface they lie on: a probe behind a wall,
     // under a floor or above a ceiling sees another room or the open sky, and plain trilinear filtering
