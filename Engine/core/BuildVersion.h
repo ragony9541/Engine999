@@ -1,2 +1,2 @@
 #pragma once
-namespace e999 { inline constexpr const char* BuildVersion = "1.3.1"; }
+namespace e999 { inline constexpr const char* BuildVersion = "1.3.2"; }
