@@ -136,6 +136,25 @@ RTXDI_LocalLightSelectionContext RegirSelection(RAB_Surface surface,inout RTXDI_
 RTXDI_ReservoirBufferParameters DiBufferParameters(){RTXDI_ReservoirBufferParameters p=(RTXDI_ReservoirBufferParameters)0;uint blocksX=(uint(parameters.x)+RTXDI_RESERVOIR_BLOCK_SIZE-1)/RTXDI_RESERVOIR_BLOCK_SIZE,blocksY=(uint(parameters.y)+RTXDI_RESERVOIR_BLOCK_SIZE-1)/RTXDI_RESERVOIR_BLOCK_SIZE;p.reservoirBlockRowPitch=blocksX*RTXDI_RESERVOIR_BLOCK_SIZE*RTXDI_RESERVOIR_BLOCK_SIZE;p.reservoirArrayPitch=p.reservoirBlockRowPitch*blocksY;return p;}
 #include "RtxdiGiBridge.hlsli"
 void StoreEmptyDi(uint2 pixel){if(giOptions.x>.5){RTXDI_StoreGIReservoir(RTXDI_EmptyGIReservoir(),DiBufferParameters(),pixel,uint(diOptions.z));if(giOptions.z>.5)RTXDI_StoreGIReservoir(RTXDI_EmptyGIReservoir(),DiBufferParameters(),pixel,2);}if(diOptions.x<.5&&giOptions.x<.5&&ptOptions.x<.5)return;diSurfaces[uint(diOptions.z)*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=RAB_EmptySurface();if(diOptions.x>.5)RTXDI_StoreDIReservoir(RTXDI_EmptyDIReservoir(),DiBufferParameters(),pixel,uint(diOptions.z));}
+// BRDF-ray candidates (RTXDI's initial BRDF samples). The path drops emission found by the first bounce after ReSTIR DI
+// (it would be counted twice), so before this the reflections of emissive panels on glossy floors depended on 16 uniform
+// picks among thousands of emissive triangles: Zero Day's floor lost the ceiling-light reflections and showed grey
+// clouds while moving. Surfaces below this roughness add one VNDF ray; a hit on an emissive triangle is a candidate,
+// and both strategies use the balance heuristic in the (light, uv) domain, so the estimate stays unbiased.
+#define RT_DI_BRDF_ROUGHNESS .7
+// Index of (object, primitive) in emissiveTriangles (sorted by object, then primitive), or -1 when it is not a light.
+int EmitterIndex(uint id,uint primitive){
+    const uint count=uint(diOptions.w);uint low=0,high=count;
+    while(low<high){const uint middle=(low+high)/2;if(emissiveTriangles[middle].x<id)low=middle+1;else high=middle;}
+    const uint index=low+primitive;return index<count&&emissiveTriangles[index].x==id&&emissiveTriangles[index].y==primitive?int(index):-1;
+}
+// Density of the BRDF strategy at a mesh-light sample in the (light, uv) domain: the VNDF pdf of its direction times the
+// solid angle per uv area (1 / solidAnglePdf). Uses the lobes set by SetSurfaceLobes for this surface.
+float DiBrdfDensity(RAB_Surface surface,RAB_LightSample sample){
+    if(sample.solidAnglePdf<=0)return 0;const float3 l=normalize(sample.position-surface.position);if(dot(surface.normal,l)<=0)return 0;
+    float distribution,g1v,g1l;BaseGgx(surface.normal,surface.view,l,surface.roughness,distribution,g1v,g1l);
+    return distribution*g1v/(4*max(dot(surface.normal,surface.view),1e-6))/sample.solidAnglePdf;
+}
 float3 DirectRtxdi(uint2 pixel,RAB_Surface surface,float3 previousPosition,out float3 diffuseLight){
     diffuseLight=0;rtDiAnalyticExclusion=true;
     uint side=uint(diOptions.z);diSurfaces[side*(uint(parameters.x)*uint(parameters.y))+pixel.y*uint(parameters.x)+pixel.x]=surface;
@@ -151,11 +170,37 @@ float3 DirectRtxdi(uint2 pixel,RAB_Surface surface,float3 previousPosition,out f
     // Grid list: one candidate per stratum of the list (8 strata beside 8 emissive candidates, else 16; a short list is enumerated).
     // FinalizeResampling divides by the total M, so a stratum candidate carries stratum size * M and an emissive one E * M / 8.
     const uint strata=gridList?min(list.count,split?8u:16u):0u,candidates=gridList?strata+(split?8u:0u):16u;
+    // Light-strategy density of one emissive triangle (uniform picks: 8 of the split candidates over the emissive set, else all
+    // candidates over the set they are drawn from).
+    const bool brdfStrategy=emissiveCount>0&&surface.roughness<RT_DI_BRDF_ROUGHNESS;
+    const float emissiveDensity=emissiveCount>0?(split?8.:float(candidates))/float(exact||split?emissiveCount:uint(counts.x+diOptions.w)-RtxdiFirstLight()):0;
+    if(brdfStrategy)SetSurfaceLobes(surface.objectId,surface.tangent);
     if(lightCount>0)for(uint i=0;i<candidates;++i){uint light;float invSourcePdf;RAB_LightInfo info;const float u=RTXDI_GetNextRandom(rng);
         if(gridList){if(i<strata){const uint begin=i*list.count/strata,size=(i+1)*list.count/strata-begin;light=LightListLight(list,begin+min(uint(u*float(size)),size-1));info=RAB_LoadLightInfo(light,false);invSourcePdf=float(size*candidates);}
                      else{RTXDI_SelectNextLocalLight(emissive,u,info,light,invSourcePdf);invSourcePdf*=float(candidates)/8;}}
-        else{if(split&&i>=8)RTXDI_SelectNextLocalLight(emissive,u,info,light,invSourcePdf);else RTXDI_SelectNextLocalLight(selection,u,info,light,invSourcePdf);if(split)invSourcePdf*=2;}float2 uv=float2(RTXDI_GetNextRandom(rng),RTXDI_GetNextRandom(rng));RAB_LightSample candidate=RAB_SamplePolymorphicLight(info,surface,uv);if(RTXDI_StreamSample(initial,light,uv,RTXDI_GetNextRandom(rng),RAB_GetLightSampleTargetPdfForSurface(candidate,surface),invSourcePdf))selected=candidate;}
-    RTXDI_FinalizeResampling(initial,1,initial.M);RTXDI_DIReservoir reservoir=initial;
+        else{if(split&&i>=8)RTXDI_SelectNextLocalLight(emissive,u,info,light,invSourcePdf);else RTXDI_SelectNextLocalLight(selection,u,info,light,invSourcePdf);if(split)invSourcePdf*=2;}float2 uv=float2(RTXDI_GetNextRandom(rng),RTXDI_GetNextRandom(rng));RAB_LightSample candidate=RAB_SamplePolymorphicLight(info,surface,uv);
+        // Balance heuristic: candidates / invSourcePdf is this strategy's density; the BRDF strategy's is added for mesh lights.
+        if(brdfStrategy&&light>=uint(counts.x))invSourcePdf=float(candidates)/(float(candidates)/invSourcePdf+DiBrdfDensity(surface,candidate));
+        if(RTXDI_StreamSample(initial,light,uv,RTXDI_GetNextRandom(rng),RAB_GetLightSampleTargetPdfForSurface(candidate,surface),invSourcePdf))selected=candidate;}
+    if(brdfStrategy){
+        uint seed=RTXDI_JenkinsHash(uint(RTXDI_GetNextRandom(rng)*16777216.)^(pixel.x*73856093u)^(pixel.y*19349663u));const float3 l=reflect(-surface.view,SampleBaseGgx(surface.normal,surface.view,surface.roughness,seed));
+        if(dot(surface.normal,l)>0&&dot(surface.geometry.xyz,l)*sign(dot(surface.geometry.xyz,surface.geometry.xyz))>=0){
+            RayDesc ray;ray.Origin=OffsetRayOrigin(surface.position,dot(surface.geometry.xyz,surface.geometry.xyz)>0?surface.geometry.xyz:surface.normal);ray.Direction=l;ray.TMin=0;ray.TMax=RT_FAR_PLANE;
+            RayQuery<RAY_FLAG_NONE> q;q.TraceRayInline(scene,RAY_FLAG_NONE,1,ray);while(q.Proceed()){if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE&&AcceptAlpha(q.CandidateInstanceID(),(q.CandidatePrimitiveIndex()+q.CandidateGeometryIndex()),q.CandidateTriangleBarycentrics()))q.CommitNonOpaqueTriangleHit();}
+            if(q.CommittedStatus()==COMMITTED_TRIANGLE_HIT&&(uint(objects[q.CommittedInstanceID()].uvMesh.w)&512)==0){
+                const int emitter=EmitterIndex(q.CommittedInstanceID(),q.CommittedPrimitiveIndex()+q.CommittedGeometryIndex());
+                if(emitter>=0){
+                    // Hit barycentrics to the uv of RAB_SamplePolymorphicLight (u = sqrt(uv.x), bary = (1-u, u(1-uv.y), u uv.y)).
+                    const float2 b=q.CommittedTriangleBarycentrics();const float s=saturate(b.x+b.y);const float2 uv=float2(s*s,s>1e-6?saturate(b.y/s):0);
+                    const uint light=uint(counts.x)+uint(emitter);RAB_LightSample candidate=RAB_SamplePolymorphicLight(RAB_LoadLightInfo(light,false),surface,uv);
+                    const float density=emissiveDensity+DiBrdfDensity(surface,candidate);
+                    if(density>0&&RTXDI_StreamSample(initial,light,uv,RTXDI_GetNextRandom(rng),RAB_GetLightSampleTargetPdfForSurface(candidate,surface),float(candidates)/density))selected=candidate;
+                }
+            }
+        }
+    }
+    // The weights above are normalised by the light candidate count; the BRDF candidate does not add to it.
+    RTXDI_FinalizeResampling(initial,1,float(candidates));initial.M=min(initial.M,candidates);RTXDI_DIReservoir reservoir=initial;
     RTXDI_ReservoirBufferParameters buffers=DiBufferParameters();
     if(diOptions.y>.5&&lightCount>0){
         float4 currentClip=mul(float4(surface.position,1),currentVp),previousClip=mul(float4(previousPosition,1),previousVp);float2 currentUv=currentClip.xy/currentClip.w*float2(.5,-.5)+.5,previousUv=previousClip.w>1e-6?previousClip.xy/previousClip.w*float2(.5,-.5)+.5:currentUv;

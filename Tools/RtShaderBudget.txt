@@ -15,6 +15,8 @@
 # 2026-11-22: layer maps (coat / sheen / anisotropy maps, anisotropic GGX in the lobes variant, detail and wrinkle normal maps) +0..3%; raised to current + 3%.
 # 2026-12-02: RT cinema (volumetric clouds, cloud shadows inside ShadowTransmittance, aperture shapes, looks / film / lens in Tone):
 # path-tracing variants +3% with [loop] cloud code ([unroll] was +18%), Tone +56 KB; grown entries set to current + 2%.
+# 2026-12-04: ReSTIR DI BRDF-ray candidates (one VNDF ray, emitter binary search) +0.3..0.5%; variants over budget raised to
+# current + 2%. Zero Day 1600x900 FPS unchanged within noise.
 PureRt.cso 1038283
 PureRtBloom.cso 9937
 PureRtDenoise.cso 6422
@@ -26,7 +28,7 @@ PureRtMotionBlur.cso 13322
 PureRtNrcComposite.cso 9472
 PureRtNrcQuery.cso 1043391
 PureRtNrcSer.cso 1111633
-PureRtNrcUpdate.cso 682576
+PureRtNrcUpdate.cso 699708
 PureRtNrdComposite.cso 7700
 PureRtNtc.cso 1481007
 PureRtPtFinal.cso 368404
@@ -39,7 +41,7 @@ PureRtSharcClear.cso 6482
 PureRtSharcQuery.cso 1041318
 PureRtSharcResolve.cso 8156
 PureRtSharcSer.cso 1108002
-PureRtSharcUpdate.cso 668647
+PureRtSharcUpdate.cso 685877
 # 2026-11-13: local exposure (pyramid log-luminance blend in ToneMain) +12% on Tone; current + 5%.
 PureRtTone.cso 71009
 PureRtExposure.cso 10118
@@ -48,9 +50,9 @@ RtHairResolve.cso 4587
 RtHistoryProbe.cso 4154
 RtSkin.cso 9463
 RtParticles.cso 5331
-PureRtLobes.cso 1085856
+PureRtLobes.cso 1109308
 # 2026-10-18: experimental RTX Neural Shading variant (preview DXC, SM 6.10), current + 5%.
-PureRtNeural.cso 1091400
+PureRtNeural.cso 1116884
 # 2026-10-19: post-process firefly removal (8-neighbour clamp in BasePostHdr) grew the small Bloom /
 # MotionBlur / Tone / Exposure shaders by a few KB (PSO cost negligible); re-based to current + 5%.
 # Same day: second-rank bright/dark speck clamp in BasePostHdr; re-based again to current + 5%.

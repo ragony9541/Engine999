@@ -120,7 +120,7 @@ def configure_graphics
   # RR을 끄고 DLSS SR을 사용할 때도 NRD는 정지 상태에서 계속 동작합니다.
   # 네이티브 해상도에서만 정지 후 점진 누적이 NRD를 대신합니다.
   # 반딧불 억제(항상 적용): 두 번째 반사 이후 간접광과 안개 산란 샘플은 노출 기준 밝기 상한으로 제한됩니다.
-  graphics.rt.restir_di = true # RTXDI 직접광 재사용. 4K/DLSS Quality 기준 약 3ms.
+  graphics.rt.restir_di = true # RTXDI 직접광 재사용. 4K/DLSS Quality 기준 약 3ms. roughness 0.7 미만 표면은 반사 방향 광선 1개를 후보에 더해 매끈한 바닥에 발광 패널 반사가 남음.
   # DI 재사용은 이전 프레임 샘플의 가시성을 다시 검사합니다. 가려진 샘플도 이력에 보관하므로
   # 가시성 검사 생략 최적화는 사용하지 않습니다(시간 경과에 따른 직접광 증폭 방지).
   # RR과 DI/GI를 함께 쓰면 이전 프레임의 재사용 위치를 프레임마다 섞어,
