@@ -280,7 +280,38 @@ namespace e999
         bool galleryMode = true;
         Camera camera;
         SetGalleryCamera(camera);
-        auto initializeRaster=[&]{if(pipeline)return;pipeline=std::make_unique<D3D12Pipeline>(device,renderWidth,renderHeight);
+        // One loading-screen frame: title, a hint line and a bar (fraction < 0 = moving bar).
+        // Events keep flowing, so the window never shows as hung.
+        const auto loadingBegin=std::chrono::steady_clock::now();
+        auto drawLoading=[&](const std::string& title,const std::string& hintText,float fraction){
+            window.PollEvents();
+            if(window.ShouldClose()||!control.running)return;
+            RECT client{};GetClientRect(window.GetNativeHandle(),&client);const UINT w=UINT(client.right),h=UINT(client.bottom);
+            const auto back=swapChain.GetCurrentBackBuffer()->GetDesc();if(!w||!h||back.Width!=w||back.Height!=h)return;
+            const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-loadingBegin).count();
+            std::map<std::string,GameUiNode> nodes;
+            GameUiNode panel;panel.kind="panel";panel.rect={-6000,-6000,14000,14000};panel.color={.02f,.02f,.03f,1};nodes["loading0"]=panel;
+            GameUiNode text;text.order=1;text.kind="label";text.text=title;text.rect={0,300,1280,44};text.color={0,0,0,0};text.align=1;text.fontSize=28;nodes["loading1"]=text;
+            GameUiNode hint=text;hint.order=2;hint.text=hintText;hint.rect={0,348,1280,30};hint.fontSize=17;hint.textColor={.66f,.66f,.7f,1};nodes["loading2"]=hint;
+            GameUiNode bar;bar.order=3;bar.kind="progress";bar.rect={440,392,400,6};bar.color={.45f,.62f,1,1};bar.value=fraction>=0?std::min(fraction,1.f):float(std::fmod(seconds,1.6)/1.6);nodes["loading3"]=bar;
+            gameUi.Prepare(nodes,w,h,{},{});commandContext.RenderOverlay(swapChain.GetCurrentBackBuffer());swapChain.Present();
+        };
+        // Loading screen while a worker thread compiles RT or raster pipelines (cold driver cache: first launch
+        // after a driver or game update). Shown only when the job takes longer than 0.3 s.
+        auto waitWithLoadingScreen=[&](auto& job,const char* title){
+            const auto begin=std::chrono::steady_clock::now();
+            while(job.wait_for(std::chrono::milliseconds(33))!=std::future_status::ready){
+                if(window.ShouldClose()||!control.running){window.PollEvents();continue;} // finish the job; the frame loop then quits
+                const double waited=std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();
+                if(waited<.3){window.PollEvents();continue;}
+                drawLoading(title,"First launch after a driver or game update ("+std::to_string(int(waited))+" s)",-1);
+            }
+            return job.get();
+        };
+        auto initializeRaster=[&]{if(pipeline)return;
+        // Raster shaders and pipeline states are built on a worker thread behind the loading screen (the first launch
+        // after a driver or engine update compiles every PSO; the window used to sit frozen without a message).
+        {auto job=std::async(std::launch::async,[&]{return std::make_unique<D3D12Pipeline>(device,renderWidth,renderHeight);});pipeline=waitWithLoadingScreen(job,"Preparing raster shaders...");}
         pipeline->SetExposureEV(-0.3f);
         pipeline->SetSceneLighting(0.25f,0.0f);
         if(!host.authoring && !host.previewOnly) pipeline->CaptureReflectionProbe(device,gallery,{0,2,0},{-8,0,-7},{8,7,9});
@@ -408,34 +439,6 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                     status.message="Baked lighting saved: Lighting/"+file.filename().u8string()+" ("+std::to_string(r.nx)+"x"+std::to_string(r.ny)+"x"+std::to_string(r.nz)+" probes)";baker.reset();bakedTime={};bakedFailed={};status.bakeProgress=1;return;}
                 status.bakeProgress=baker->Progress();}
             catch(const std::exception& error){baker.reset();status.bakeProgress=-1;status.message=std::string("Light baking failed: ")+error.what();}
-        };
-        // Loading screen while a worker thread compiles RT pipelines (cold driver cache: first launch
-        // after a driver or game update). Messages keep flowing, so the window never shows as hung.
-        // One loading-screen frame: title, a hint line and a bar (fraction < 0 = moving bar).
-        // Events keep flowing, so the window never shows as hung.
-        const auto loadingBegin=std::chrono::steady_clock::now();
-        auto drawLoading=[&](const std::string& title,const std::string& hintText,float fraction){
-            window.PollEvents();
-            if(window.ShouldClose()||!control.running)return;
-            RECT client{};GetClientRect(window.GetNativeHandle(),&client);const UINT w=UINT(client.right),h=UINT(client.bottom);
-            const auto back=swapChain.GetCurrentBackBuffer()->GetDesc();if(!w||!h||back.Width!=w||back.Height!=h)return;
-            const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-loadingBegin).count();
-            std::map<std::string,GameUiNode> nodes;
-            GameUiNode panel;panel.kind="panel";panel.rect={-6000,-6000,14000,14000};panel.color={.02f,.02f,.03f,1};nodes["loading0"]=panel;
-            GameUiNode text;text.order=1;text.kind="label";text.text=title;text.rect={0,300,1280,44};text.color={0,0,0,0};text.align=1;text.fontSize=28;nodes["loading1"]=text;
-            GameUiNode hint=text;hint.order=2;hint.text=hintText;hint.rect={0,348,1280,30};hint.fontSize=17;hint.textColor={.66f,.66f,.7f,1};nodes["loading2"]=hint;
-            GameUiNode bar;bar.order=3;bar.kind="progress";bar.rect={440,392,400,6};bar.color={.45f,.62f,1,1};bar.value=fraction>=0?std::min(fraction,1.f):float(std::fmod(seconds,1.6)/1.6);nodes["loading3"]=bar;
-            gameUi.Prepare(nodes,w,h,{},{});commandContext.RenderOverlay(swapChain.GetCurrentBackBuffer());swapChain.Present();
-        };
-        // Loading screen while a worker thread compiles RT pipelines (cold driver cache: first launch
-        // after a driver or game update).
-        auto waitWithLoadingScreen=[&](auto& job,const char* title){
-            const auto begin=std::chrono::steady_clock::now();
-            while(job.wait_for(std::chrono::milliseconds(33))!=std::future_status::ready){
-                if(window.ShouldClose()||!control.running){window.PollEvents();continue;} // finish the job; the frame loop then quits
-                drawLoading(title,"First launch after a driver or game update ("+std::to_string(int(std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count()))+" s)",-1);
-            }
-            return job.get();
         };
         mark("ready");
         m_Running = true;
@@ -609,7 +612,10 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
              if(rtRenderer)rtRenderer->SetHdr(rtRenderer->IsHdr(),paper,limit);display.SetHdr(display.IsHdr(),paper/80);gameUi.SetPaperWhiteScale(paper/80);status.hdrActive=swapChain.IsHdr();}
                 if(!rtMode){initializeRaster();
                 pipeline->SetBloomEnabled(control.bloom); pipeline->SetBloomStrength(control.bloomStrength);
-                pipeline->SetSsaoEnabled(control.ao); pipeline->SetGtaoEnabled(control.gtao);
+                // graphics.raster.gtao = true turns ambient occlusion on by itself (GTAO); ssao = true alone gives the
+                // older SSAO kernel. Before 2026-12-05 GTAO only picked the kernel and AO stayed off with the standard
+                // ssao:false / gtao:true, so raster had no AO at all.
+                pipeline->SetSsaoEnabled(control.ao||control.gtao); pipeline->SetGtaoEnabled(control.gtao);
                 pipeline->SetSsaoSamples(control.aoSamples); pipeline->SetSsaoDebug(control.aoDebug);
                 pipeline->SetSsrEnabled(control.ssr); pipeline->SetSsrSteps(control.ssrSteps);
                 pipeline->SetTaaEnabled(control.taa); pipeline->SetMotionDebug(control.motionDebug);

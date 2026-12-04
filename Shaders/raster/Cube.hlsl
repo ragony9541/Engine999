@@ -752,7 +752,9 @@ float GtaoVisibility(float3 p, float3 normal, int2 pixel, uint2 size, float dept
     uint slices=aoKernelOptions.y>=32 ? 4 : 2;
     uint steps=aoKernelOptions.y>=64 ? 8 : 4;
     float visibility=0;
-    const float radius=.65;
+    // 1.5 m: the old 0.65 m only darkened creases; under machines, between pillars and along wall feet the
+    // scene stayed flat (AO debug mean 0.94 on Zero Day, 2026-12-05).
+    const float radius=1.5;
     float2 centerNdc=(float2(pixel)+.5)/float2(size)*float2(2,-2)+float2(-1,1);
     [loop] for (uint slice=0;slice<slices;++slice)
     {
@@ -769,7 +771,7 @@ float GtaoVisibility(float3 p, float3 normal, int2 pixel, uint2 size, float dept
         float2 horizon=low;
         float4 offsetClip=mul(float4(p+tangent*radius,1),frameViewProjection);
         float2 offsetNdc=offsetClip.xy/max(offsetClip.w,.001)-centerNdc;
-        float radiusPixels=clamp(length(offsetNdc*float2(size)*.5),2,96);
+        float radiusPixels=clamp(length(offsetNdc*float2(size)*.5),2,160);
         [loop] for (uint step=0;step<steps;++step)
         {
             float fraction=(step+aoKernel[slice].z)/steps;
@@ -809,7 +811,8 @@ float GtaoVisibility(float3 p, float3 normal, int2 pixel, uint2 size, float dept
             visibility+=normalLength*integral;
         }
     }
-    return saturate(visibility/slices);
+    // Slightly deeper contact (x^1.5): GTAO's cosine-weighted visibility alone reads faint next to RT's occlusion.
+    return pow(saturate(visibility/slices),1.5);
 }
 
 float SsaoPS(SkyInput input) : SV_TARGET
@@ -935,7 +938,7 @@ float4 ScreenReflection(float3 position, float3 normal, float3 ray, float roughn
     float forwardConfidence = smoothstep(0.0, 0.2, dot(ray, normalize(position - cameraPosition.xyz)));
     // This facing range is rejected by the final SSR blend as well.
     // Reject before marching instead of doing a full search for zero weight.
-    if (roughness >= 0.65 || forwardConfidence <= 0 || surfaceFacing<=0.2) return 0;
+    if (roughness >= 0.65 || forwardConfidence <= 0 || surfaceFacing<=0.02) return 0;
     float3 start = position + normal * 0.035;
     float4 projectedStart=mul(float4(start,1),sceneViewProjection);
     float4 projectedRay=mul(float4(ray,0),sceneViewProjection);
@@ -1127,7 +1130,9 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     if (reflectionPass)
     {
         screen=ScreenReflection(input.worldPosition,n,reflectionRay,roughness,dot(n,v));
-        screen.a*=smoothstep(0.2,0.65,dot(n,v));
+        // Grazing angles carry the strongest (Fresnel) reflections: a floor seen from standing height is mostly
+        // n.v 0.05..0.3, which the old 0.2..0.65 fade removed entirely (no floor reflections at all, 2026-12-05).
+        screen.a*=smoothstep(0.02,0.12,dot(n,v));
         if (screen.a <= 0) discard;
     }
     uint characterType=(flags&1024u)!=0?(uint)characterSettings.x:0;

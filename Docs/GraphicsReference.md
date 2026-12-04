@@ -46,7 +46,7 @@ def configure_graphics
   # ==================== Raster ====================
   # 효과를 켜려면 해당 줄을 true로 변경. 강도/품질/거리 값은 숫자를 유지하세요.
   graphics.raster.ssao = false # SSAO. GTAO와 함께 켜기보다는 하나를 선택하세요.
-  graphics.raster.gtao = true # GTAO 주변광 차폐.
+  graphics.raster.gtao = true # GTAO 주변광 차폐 (반경 1.5 m). 켜면 ssao = false여도 AO가 적용됩니다.
   graphics.raster.ao_samples = 32 # SSAO 샘플: 16 / 32 / 64.
   graphics.raster.ssr = true # 화면 공간 반사 (화면 밖 물체는 반사 불가).
   graphics.raster.ssr_steps = 72 # SSR 탐색: 48 / 72.
