@@ -116,10 +116,35 @@ bool BakedIrradiance(float3 position, float3 normal, out float3 irradiance)
     // Probe centres are inset half a cell from the scene bounds, so walls and floors lie just outside
     // the centre box: accept one cell beyond it and clamp to the outermost probes.
     float3 cells = max(bakedCells.xyz, 1);
-    float3 p = (position - bakedMinimum.xyz) / max(bakedMaximum.xyz - bakedMinimum.xyz, 1e-4) * max(cells - 1, 1e-4);
+    const float3 extent = max(bakedMaximum.xyz - bakedMinimum.xyz, 1e-4);
+    float3 p = (position - bakedMinimum.xyz) / extent * max(cells - 1, 1e-4);
     if (any(p < -1) || any(p > cells)) return false;
-    float3 uvw = (clamp(p, 0, cells - 1) + 0.5) / cells;
-    irradiance = float3(BakedChannel(bakedRed.SampleLevel(environmentSampler, uvw, 0), normal), BakedChannel(bakedGreen.SampleLevel(environmentSampler, uvw, 0), normal), BakedChannel(bakedBlue.SampleLevel(environmentSampler, uvw, 0), normal));
+    p = clamp(p, 0, cells - 1);
+    // Eight probes, trilinear weights faded by which side of the surface they lie on: a probe behind a wall,
+    // under a floor or above a ceiling sees another room or the open sky, and plain trilinear filtering
+    // leaked that light through (washed-out interiors on large levels with coarse probe grids).
+    const int3 last = int3(cells) - 1;
+    const int3 base = clamp(int3(floor(p)), 0, max(last - 1, 0));
+    const float3 f = saturate(p - float3(base));
+    const float3 spacing = extent / max(cells - 1, 1);
+    float4 red = 0, green = 0, blue = 0;
+    float total = 0;
+    [unroll] for (uint i = 0; i < 8; ++i)
+    {
+        const int3 offset = int3(i & 1, (i >> 1) & 1, i >> 2);
+        const int3 cell = min(base + offset, last);
+        const float3 t = lerp(1 - f, f, float3(offset));
+        const float3 toProbe = (float3(cell) - p) * spacing;
+        const float distance = length(toProbe);
+        const float side = distance > 1e-3 ? max(dot(toProbe / distance, normal), 0) + 0.02 : 1;
+        const float w = t.x * t.y * t.z * side;
+        red += bakedRed.Load(int4(cell, 0)) * w;
+        green += bakedGreen.Load(int4(cell, 0)) * w;
+        blue += bakedBlue.Load(int4(cell, 0)) * w;
+        total += w;
+    }
+    const float scale = 1 / max(total, 1e-6);
+    irradiance = float3(BakedChannel(red * scale, normal), BakedChannel(green * scale, normal), BakedChannel(blue * scale, normal));
     return true;
 }
 

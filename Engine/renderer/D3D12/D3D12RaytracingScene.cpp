@@ -9,6 +9,8 @@
 #include "Engine/core/Log.h"
 #include <unordered_map>
 #include <stdexcept>
+#include <chrono>
+#include <iostream>
 #include <cstring>
 #include <cmath>
 #include <string>
@@ -47,7 +49,8 @@ namespace e999
             desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
             desc.Flags = upload ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
             Microsoft::WRL::ComPtr<ID3D12Resource> result;
-            if (FAILED(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,state,nullptr,
+            // Acceleration structures and scratch are fully written by the GPU: no zero fill.
+            if (FAILED(device->CreateCommittedResource(&heap,upload?D3D12_HEAP_FLAG_NONE:D3D12_HEAP_FLAG_CREATE_NOT_ZEROED,&desc,state,nullptr,
                 IID_PPV_ARGS(result.GetAddressOf())))) throw std::runtime_error("DXR allocation failed.");
             return result;
         }
@@ -110,10 +113,11 @@ namespace e999
             return true;
         }
         if(includeGlass&&next.m_Meshes.size()>RT_MAX_MESHES)throw std::runtime_error("RT mesh table exceeds "+std::to_string(RT_MAX_MESHES)+" entries including animated instances.");
+        const bool timed=[]{wchar_t v[4]{};return GetEnvironmentVariableW(L"E999_FRAME_PROFILE",v,4)>0&&v[0]!=L'0';}();auto buildStart=std::chrono::steady_clock::now();auto stage=[&](const char* name){if(!timed)return;std::cout<<"[rt build] "<<name<<' '<<std::chrono::duration<double>(std::chrono::steady_clock::now()-buildStart).count()<<" s\n"<<std::flush;};
         next.InitializeDeformation(device,context,scene);
         next.m_Geometry.resize(next.m_Meshes.size());auto& geometry=next.m_Geometry;next.m_LodMeshes.assign(next.m_Meshes.size(),nullptr);next.m_BlasScratch.resize(geometry.size());next.m_OmmBackends.resize(geometry.size());
-        std::vector<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC> builds;
-        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> scratch;
+        std::vector<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC> builds;stage("deformation");
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> scratch;std::vector<std::pair<size_t,UINT64>> pooledScratch;
         for (size_t i=0;i<geometry.size();++i)
         {
             const auto vertices = next.VertexView(UINT(i));
@@ -142,10 +146,10 @@ namespace e999
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
             rayDevice->GetRaytracingAccelerationStructurePrebuildInfo(&build.Inputs,&info);
             next.m_Bottom.push_back(Buffer(rayDevice.Get(),info.ResultDataMaxSizeInBytes,D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE));
-            scratch.push_back(Buffer(rayDevice.Get(),std::max(info.ScratchDataSizeInBytes,info.UpdateScratchDataSizeInBytes),D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
-            if(next.m_DynamicObjects[i]>=0)next.m_BlasScratch[i]=scratch.back();
             build.DestAccelerationStructureData = next.m_Bottom.back()->GetGPUVirtualAddress();
-            build.ScratchAccelerationStructureData = scratch.back()->GetGPUVirtualAddress();
+            // Static BLAS scratch is only needed during this build: share large blocks instead of one buffer each.
+            if(next.m_DynamicObjects[i]>=0){scratch.push_back(Buffer(rayDevice.Get(),std::max(info.ScratchDataSizeInBytes,info.UpdateScratchDataSizeInBytes),D3D12_RESOURCE_STATE_UNORDERED_ACCESS));next.m_BlasScratch[i]=scratch.back();build.ScratchAccelerationStructureData=scratch.back()->GetGPUVirtualAddress();}
+            else pooledScratch.push_back({builds.size(),(std::max<UINT64>(info.ScratchDataSizeInBytes,1)+255)&~255ull});
             builds.push_back(build);
         }
         // LOD instances own a BLAS built from their first cut (current view, or finest before one).
@@ -172,7 +176,9 @@ namespace e999
         top.DestAccelerationStructureData = next.m_Top->GetGPUVirtualAddress();
         top.ScratchAccelerationStructureData = scratch.back()->GetGPUVirtualAddress();
         builds.push_back(top);
-        context.BuildAccelerationStructures(builds);
+        {UINT64 block=0,used=0;D3D12_GPU_VIRTUAL_ADDRESS base=0;const UINT64 blockSize=256ull<<20;
+         for(auto& [build,bytes]:pooledScratch){if(!block||used+bytes>block){block=std::max(blockSize,bytes);used=0;scratch.push_back(Buffer(rayDevice.Get(),block,D3D12_RESOURCE_STATE_UNORDERED_ACCESS));base=scratch.back()->GetGPUVirtualAddress();}builds[build].ScratchAccelerationStructureData=base+used;used+=bytes;}}
+        stage("blas resources");        context.BuildAccelerationStructures(builds);stage("blas build");
         next.m_Instances=instances;next.m_ObjectCount=scene.GetObjects().size();
         if(includeGlass){next.m_UpdateScratch=Buffer(rayDevice.Get(),info.UpdateScratchDataSizeInBytes,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         next.m_PreviousTop=Buffer(rayDevice.Get(),info.ResultDataMaxSizeInBytes,D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);

@@ -5,6 +5,8 @@
 #include <cfloat>
 #include <cmath>
 #include <stdexcept>
+#include <map>
+#include <mutex>
 
 namespace e999
 {
@@ -97,7 +99,13 @@ namespace e999
         for (size_t t=0;t<triangles;++t) std::copy_n(indices.begin()+keys[t].second*3,3,ordered.begin()+t*3);
         indices.swap(ordered);
     }
-    void Mesh::SetMorphs(const D3D12Device& device,D3D12CommandContext& context,const std::vector<MorphVertex>& vertices){MorphVertex zero{};m_HasMorphs=!vertices.empty();m_MorphBuffer=std::make_unique<D3D12Buffer>(device,context,vertices.empty()?&zero:vertices.data(),UINT(vertices.empty()?sizeof(zero):vertices.size()*sizeof(MorphVertex)),D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);}
+    void Mesh::SetMorphs(const D3D12Device& device,D3D12CommandContext& context,const std::vector<MorphVertex>& vertices){
+        constexpr auto state=D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;m_HasMorphs=!vertices.empty();
+        if(m_HasMorphs){m_MorphBuffer=std::make_shared<D3D12Buffer>(device,context,vertices.data(),UINT(vertices.size()*sizeof(MorphVertex)),state);return;}
+        // One zero buffer per device for every mesh without morphs (a level of 9000 meshes made 9000 of them).
+        static std::mutex mutex;static std::map<ID3D12Device*,std::weak_ptr<const D3D12Buffer>> zeros;std::lock_guard lock(mutex);
+        auto& shared=zeros[device.GetDevice()];if(auto existing=shared.lock()){m_MorphBuffer=std::move(existing);return;}
+        MorphVertex zero{};auto created=std::make_shared<const D3D12Buffer>(device,context,&zero,UINT(sizeof(zero)),state);shared=created;m_MorphBuffer=std::move(created);}
     D3D12_VERTEX_BUFFER_VIEW Mesh::GetMorphView()const{return {m_MorphBuffer->GetGpuAddress(),m_MorphBuffer->GetSizeInBytes(),m_HasMorphs?UINT(sizeof(MorphVertex)):0};}
     void Mesh::ComputeBounds(const std::vector<MeshVertex>& vertices)
     {

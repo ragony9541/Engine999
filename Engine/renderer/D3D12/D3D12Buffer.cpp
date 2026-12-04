@@ -33,36 +33,16 @@ namespace e999
         description.SampleDesc.Count = 1;
         description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
+        // The copy below overwrites every byte: skip the driver's zero fill.
         if (FAILED(device.GetDevice()->CreateCommittedResource(
-            &heap, D3D12_HEAP_FLAG_NONE, &description,
+            &heap, D3D12_HEAP_FLAG_CREATE_NOT_ZEROED, &description,
             D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
             IID_PPV_ARGS(m_Resource.GetAddressOf()))))
         {
             throw std::runtime_error("GPU buffer creation failed.");
         }
 
-        heap.Type = D3D12_HEAP_TYPE_UPLOAD;
-        Microsoft::WRL::ComPtr<ID3D12Resource> upload;
-
-        if (FAILED(device.GetDevice()->CreateCommittedResource(
-            &heap, D3D12_HEAP_FLAG_NONE, &description,
-            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
-            IID_PPV_ARGS(upload.GetAddressOf()))))
-        {
-            throw std::runtime_error("Upload buffer creation failed.");
-        }
-
-        void* mapped = nullptr;
-        const D3D12_RANGE readRange{ 0, 0 };
-        if (FAILED(upload->Map(0, &readRange, &mapped)))
-        {
-            throw std::runtime_error("Upload buffer map failed.");
-        }
-
-        std::memcpy(mapped, data, sizeInBytes);
-        const D3D12_RANGE writtenRange{ 0, sizeInBytes };
-        upload->Unmap(0, &writtenRange);
-
-        context.UploadBuffer(m_Resource.Get(), upload.Get(), sizeInBytes, finalState);
+        // Inside an upload batch (model loading) this is recorded and submitted with the others.
+        context.UploadBufferData(m_Resource.Get(), data, sizeInBytes, finalState);
     }
 }

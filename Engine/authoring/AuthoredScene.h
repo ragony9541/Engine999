@@ -3,6 +3,7 @@
 #include "Engine/world/Scene.h"
 #include "Engine/assets/ModelLoader.h"
 #include <chrono>
+#include <functional>
 #include <future>
 #include <map>
 #include <set>
@@ -31,7 +32,7 @@ public:
  // Textures that arrived with fewer mips because video memory was near its budget.
  std::size_t TexturesReduced()const;
  // Waits for every queued texture and applies it (loading screens, tests). True if any arrived.
- bool FlushTextures(const D3D12Device&,D3D12CommandContext&);
+ bool FlushTextures(const D3D12Device&,D3D12CommandContext&,const std::function<void(std::size_t,std::size_t)>& progress={});
  std::size_t PendingTextures()const;
  std::size_t PendingModels()const{return m_ModelReads.size();}
  std::size_t ResidentTextures()const;

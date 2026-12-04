@@ -136,7 +136,7 @@ const AuthoredScene::BakedGraph& AuthoredScene::Graph(const D3D12Device& device,
 }
 // Graph roughness / metallic maps carry the full value; emission is the map x emissive_strength.
 void AuthoredScene::ApplyGraph(Material& material,const BakedGraph& baked){if(baked.textures[2])material.roughness=1;if(baked.textures[3])material.metallic=1;if(baked.textures[4])material.emissiveColor={baked.emissive,baked.emissive,baked.emissive};}
-bool AuthoredScene::FlushTextures(const D3D12Device& device,D3D12CommandContext& context){const bool models=ApplyModelReads(device,context,true);if(!m_Streamer)return models;m_Streamer->Flush(device,context);return ApplyStreamed()||models;}
+bool AuthoredScene::FlushTextures(const D3D12Device& device,D3D12CommandContext& context,const std::function<void(std::size_t,std::size_t)>& progress){const bool models=ApplyModelReads(device,context,true);if(!m_Streamer)return models;m_Streamer->Flush(device,context,progress);return ApplyStreamed()||models;}
 std::size_t AuthoredScene::PendingTextures()const{return m_Streamer?m_Streamer->Pending():0;}
 std::size_t AuthoredScene::ResidentTextures()const{return m_Streamer?m_Streamer->Resident():0;}
 std::uint64_t AuthoredScene::Pick(DirectX::FXMVECTOR origin,DirectX::FXMVECTOR direction)const{

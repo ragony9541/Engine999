@@ -4,7 +4,11 @@
 #include "Engine/renderer/resources/Mesh.h"
 #include "Engine/renderer/resources/Texture.h"
 #include "Engine/renderer/resources/TextureStreamer.h"
+#include "Engine/renderer/D3D12/D3D12CommandContext.h"
+#include "Engine/core/Parallel.h"
 #include <algorithm>
+#include <chrono>
+#include <iostream>
 #include <deque>
 #include <future>
 #include <map>
@@ -57,6 +61,8 @@ namespace e999
         }
     }
 
+    // E999_FRAME_PROFILE: seconds per model loading stage (huge levels).
+    static void LoadTiming(const char* stage,std::chrono::steady_clock::time_point start,size_t count){static const bool on=[]{wchar_t v[4]{};return GetEnvironmentVariableW(L"E999_FRAME_PROFILE",v,4)>0&&v[0]!=L'0';}();if(on)std::cout<<"[model] "<<stage<<' '<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<" s ("<<count<<" meshes)\n"<<std::flush;}
     Scene ModelLoader::Load(const D3D12Device& device, D3D12CommandContext& context,
         const std::filesystem::path& path, TextureStreamer* streamer)
     {
@@ -65,7 +71,7 @@ namespace e999
 
     ModelSource ModelLoader::Read(const std::filesystem::path& path)
     {
-        ModelSource source{ E999File::Load(path), {} };
+        const auto readStart=std::chrono::steady_clock::now();ModelSource source{ E999File::Load(path), {} };LoadTiming("read",readStart,source.asset.meshes.size());
         const auto& asset = source.asset;
         const auto curveSource=HairCurveSidecar(path);
         if(std::filesystem::is_regular_file(curveSource)){
@@ -83,10 +89,12 @@ namespace e999
         const auto directory = std::filesystem::absolute(path).parent_path();
         const auto& nativeCurves = model.curves;
         std::vector<std::shared_ptr<const Mesh>> meshes;
-        for (const auto& source : asset.meshes)
-        {
-            std::vector<MeshVertex> vertices;
-            vertices.reserve(source.vertices.size());
+        // One GPU submission per 256 MiB instead of one wait per buffer (thousands of meshes in a level).
+        const auto meshStart=std::chrono::steady_clock::now();
+        // Vertex conversion and triangle ordering run on every core; GPU buffers are then created in order.
+        std::vector<std::vector<MeshVertex>> converted(asset.meshes.size());std::vector<std::vector<std::uint32_t>> reordered(asset.meshes.size());
+        ParallelChunks(asset.meshes.size(),16,[&](size_t begin,size_t end,size_t){for(size_t m=begin;m<end;++m){
+            const auto& source=asset.meshes[m];auto& vertices=converted[m];vertices.reserve(source.vertices.size());
             for (const auto& input : source.vertices)
             {
                 MeshVertex vertex{};
@@ -98,7 +106,13 @@ namespace e999
             }
             // Large static meshes: spatially ordered triangles for per-cluster raster culling (same triangles for RT).
             const bool staticMesh=!skeleton&&source.morphs.empty()&&nativeCurves.endpoints.empty();
-            std::vector<std::uint32_t> ordered;if(staticMesh&&source.indices.size()/3>=2*Mesh::ClusterTriangles){ordered=source.indices;SpatialTriangleOrder(vertices,ordered);}
+            if(staticMesh&&source.indices.size()/3>=2*Mesh::ClusterTriangles){reordered[m]=source.indices;SpatialTriangleOrder(vertices,reordered[m]);}
+        }});
+        {D3D12CommandContext::UploadBatch batch(context);
+        for (size_t m=0;m<asset.meshes.size();++m)
+        {
+            const auto& source=asset.meshes[m];auto vertices=std::move(converted[m]);const auto& ordered=reordered[m];
+            const bool staticMesh=!skeleton&&source.morphs.empty()&&nativeCurves.endpoints.empty();
             const auto& indices=ordered.empty()?source.indices:ordered;
             auto mesh=std::make_shared<Mesh>(device,context,vertices,indices);if(skeleton){auto bounds=vertices;for(size_t i=0;i<bounds.size();++i){auto position=SkinPosition(source.vertices[i],*skeleton);std::copy(position.begin(),position.end(),bounds[i].position);}mesh->SetBounds(bounds);}if(!source.morphs.empty()){std::vector<MorphVertex> morphVertices(vertices.size());for(size_t i=0;i<vertices.size();++i)for(size_t j=0;j<source.morphs.size();++j){std::copy(source.morphs[j].positions[i].begin(),source.morphs[j].positions[i].end(),morphVertices[i].position[j]);std::copy(source.morphs[j].normals[i].begin(),source.morphs[j].normals[i].end(),morphVertices[i].normal[j]);}mesh->SetMorphs(device,context,morphVertices);}
             if(!nativeCurves.endpoints.empty()){
@@ -112,6 +126,8 @@ namespace e999
             if(staticMesh&&indices.size()/3>=Mesh::LodMinimumTriangles)mesh->SetSourceData(std::make_shared<std::vector<MeshVertex>>(std::move(vertices)),std::make_shared<std::vector<std::uint32_t>>(indices));
             meshes.push_back(mesh);
         }
+        }
+        LoadTiming("meshes",meshStart,meshes.size());
         using TextureKey = std::tuple<std::string, TextureColorSpace, float>;
         std::map<TextureKey, std::shared_ptr<const Texture>> textures;
         // Synchronous textures (all of them without a streamer, alpha-tested albedo with one) decode in

@@ -68,7 +68,7 @@ namespace e999
         DirectX::XMFLOAT3 m_Min{}, m_Max{};
         std::vector<Cluster> m_Clusters;
         std::unique_ptr<D3D12Buffer> m_NativeCurveVertices;
-        std::unique_ptr<D3D12Buffer> m_MorphBuffer;bool m_HasMorphs=false;
+        std::shared_ptr<const D3D12Buffer> m_MorphBuffer;bool m_HasMorphs=false; // meshes without morphs share one zero buffer per device
         std::shared_ptr<const std::vector<MeshVertex>> m_SourceVertices;std::shared_ptr<const std::vector<std::uint32_t>> m_SourceIndices;
         D3D12Buffer m_VertexBuffer;
         D3D12Buffer m_IndexBuffer;

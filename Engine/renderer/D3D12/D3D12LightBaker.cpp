@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <iostream>
 #include <stdexcept>
 namespace e999 {
 using Microsoft::WRL::ComPtr;
@@ -33,7 +34,9 @@ D3D12LightBaker::D3D12LightBaker(const D3D12Device& device,D3D12CommandContext& 
  const auto step=BakeAxisSpacing(lo,hi,settings.spacing);const float steps[3]={step.x,step.y,step.z};
  for(float* axis:{&lo.x,&lo.y,&lo.z}){const size_t i=axis==&lo.x?0:axis==&lo.y?1:2;float* top=i==0?&hi.x:i==1?&hi.y:&hi.z;const float inset=std::min(steps[i]*.5f,(*top-*axis)*.25f);*axis+=inset;*top-=inset;}
  m_Lighting=BakedLightingGrid(lo,hi,step,settings.maxProbes);
- m_Renderer=std::make_unique<D3D12RtRenderer>(device);m_Renderer->Resize(settings.faceSize,settings.faceSize);m_Renderer->SetPathOptions(true,settings.bounces,false);
+ const auto created=std::chrono::steady_clock::now();
+ m_Renderer=std::make_unique<D3D12RtRenderer>(device);
+ {wchar_t v[4]{};if(GetEnvironmentVariableW(L"E999_FRAME_PROFILE",v,4)>0&&v[0]!=L'0')std::cout<<"[light bake] RT renderer created in "<<std::chrono::duration<double>(std::chrono::steady_clock::now()-created).count()<<" s\n"<<std::flush;}m_Renderer->Resize(settings.faceSize,settings.faceSize);m_Renderer->SetPathOptions(true,settings.bounces,false);
  m_Renderer->SetBloom(false,0);m_Renderer->SetFog(false,0,0);m_Renderer->SetAtmosphere(context,settings.sky);m_Renderer->SetHdri(context,settings.hdri,settings.hdriIntensity,settings.hdriRotation);m_Renderer->Prepare(device,context,m_Scene);
  D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;desc.Width=desc.Height=settings.faceSize;desc.DepthOrArraySize=desc.MipLevels=desc.SampleDesc.Count=1;desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET|D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
  Check(device.GetDevice()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&m_Target)),"Light bake target allocation failed.");

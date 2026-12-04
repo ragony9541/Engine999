@@ -380,6 +380,9 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             catch(const std::exception& error){bakedFailed=time;status.message="Baked lighting "+file.filename().u8string()+" unavailable: "+error.what();}
         };
         auto stepLightBake=[&]{
+            // A bake taken while models or textures still stream would bake untextured (white) walls: wait.
+            if(control.bakeLighting&&!baker&&(authoredBuilder.PendingModels()||authoredBuilder.PendingTextures())){
+                status.bakeProgress=0;status.message="Light baking starts when the scene's textures finish loading.";return;}
             if(control.bakeLighting){control.bakeLighting=false;
                 if(!host.authoring)status.message="Light baking needs a project scene.";
                 else if(!status.rtSupported)status.message="Light baking needs a DXR 1.1 GPU (the result works on any GPU).";
@@ -389,27 +392,37 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                     baker=std::make_unique<D3D12LightBaker>(device,commandContext,authored,settings);status.message="Baking lighting...";}
                 catch(const std::exception& error){baker.reset();status.message=std::string("Light baking failed: ")+error.what();}}
             if(!baker){status.bakeProgress=-1;return;}
-            try{if(baker->Step(commandContext,25)){const auto file=bakedPath();baker->Result().Save(file);const auto& r=baker->Result();
+            // 12 ms a frame keeps the viewport usable (~35 FPS on Zero Day) while it bakes.
+            try{if(baker->Step(commandContext,12)){const auto file=bakedPath();baker->Result().Save(file);const auto& r=baker->Result();
                     status.message="Baked lighting saved: Lighting/"+file.filename().u8string()+" ("+std::to_string(r.nx)+"x"+std::to_string(r.ny)+"x"+std::to_string(r.nz)+" probes)";baker.reset();bakedTime={};bakedFailed={};status.bakeProgress=1;return;}
                 status.bakeProgress=baker->Progress();}
             catch(const std::exception& error){baker.reset();status.bakeProgress=-1;status.message=std::string("Light baking failed: ")+error.what();}
         };
         // Loading screen while a worker thread compiles RT pipelines (cold driver cache: first launch
         // after a driver or game update). Messages keep flowing, so the window never shows as hung.
+        // One loading-screen frame: title, a hint line and a bar (fraction < 0 = moving bar).
+        // Events keep flowing, so the window never shows as hung.
+        const auto loadingBegin=std::chrono::steady_clock::now();
+        auto drawLoading=[&](const std::string& title,const std::string& hintText,float fraction){
+            window.PollEvents();
+            if(window.ShouldClose()||!control.running)return;
+            RECT client{};GetClientRect(window.GetNativeHandle(),&client);const UINT w=UINT(client.right),h=UINT(client.bottom);
+            const auto back=swapChain.GetCurrentBackBuffer()->GetDesc();if(!w||!h||back.Width!=w||back.Height!=h)return;
+            const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-loadingBegin).count();
+            std::map<std::string,GameUiNode> nodes;
+            GameUiNode panel;panel.kind="panel";panel.rect={-6000,-6000,14000,14000};panel.color={.02f,.02f,.03f,1};nodes["loading0"]=panel;
+            GameUiNode text;text.order=1;text.kind="label";text.text=title;text.rect={0,300,1280,44};text.color={0,0,0,0};text.align=1;text.fontSize=28;nodes["loading1"]=text;
+            GameUiNode hint=text;hint.order=2;hint.text=hintText;hint.rect={0,348,1280,30};hint.fontSize=17;hint.textColor={.66f,.66f,.7f,1};nodes["loading2"]=hint;
+            GameUiNode bar;bar.order=3;bar.kind="progress";bar.rect={440,392,400,6};bar.color={.45f,.62f,1,1};bar.value=fraction>=0?std::min(fraction,1.f):float(std::fmod(seconds,1.6)/1.6);nodes["loading3"]=bar;
+            gameUi.Prepare(nodes,w,h,{},{});commandContext.RenderOverlay(swapChain.GetCurrentBackBuffer());swapChain.Present();
+        };
+        // Loading screen while a worker thread compiles RT pipelines (cold driver cache: first launch
+        // after a driver or game update).
         auto waitWithLoadingScreen=[&](auto& job,const char* title){
             const auto begin=std::chrono::steady_clock::now();
             while(job.wait_for(std::chrono::milliseconds(33))!=std::future_status::ready){
-                window.PollEvents();
-                if(window.ShouldClose()||!control.running)continue; // finish the job; the frame loop then quits
-                RECT client{};GetClientRect(window.GetNativeHandle(),&client);const UINT w=UINT(client.right),h=UINT(client.bottom);
-                const auto back=swapChain.GetCurrentBackBuffer()->GetDesc();if(!w||!h||back.Width!=w||back.Height!=h)continue;
-                const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();
-                std::map<std::string,GameUiNode> nodes;
-                GameUiNode panel;panel.kind="panel";panel.rect={-6000,-6000,14000,14000};panel.color={.02f,.02f,.03f,1};nodes["loading0"]=panel;
-                GameUiNode text;text.order=1;text.kind="label";text.text=title;text.rect={0,300,1280,44};text.color={0,0,0,0};text.align=1;text.fontSize=28;nodes["loading1"]=text;
-                GameUiNode hint=text;hint.order=2;hint.text="First launch after a driver or game update ("+std::to_string(int(seconds))+" s)";hint.rect={0,348,1280,30};hint.fontSize=17;hint.textColor={.66f,.66f,.7f,1};nodes["loading2"]=hint;
-                GameUiNode bar;bar.order=3;bar.kind="progress";bar.rect={440,392,400,6};bar.color={.45f,.62f,1,1};bar.value=float(std::fmod(seconds,1.6)/1.6);nodes["loading3"]=bar;
-                gameUi.Prepare(nodes,w,h,{},{});commandContext.RenderOverlay(swapChain.GetCurrentBackBuffer());swapChain.Present();
+                if(window.ShouldClose()||!control.running){window.PollEvents();continue;} // finish the job; the frame loop then quits
+                drawLoading(title,"First launch after a driver or game update ("+std::to_string(int(std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count()))+" s)",-1);
             }
             return job.get();
         };
@@ -472,7 +485,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             if(host.authoring&&!host.previewOnly){const auto physicsStart=std::chrono::steady_clock::now();physics.Step(*host.authoring,control.paused?(control.step?1.0/60:0):std::clamp(Time::DeltaTime(),0.0,.1));status.physicsMilliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-physicsStart).count();}status.physicsGpu=physics.UsesGpu();status.physicsActors=physics.ActorCount();{const auto stats=physics.Statistics();status.physicsContacts=stats.contacts;status.physicsJoints=stats.joints;status.clothParticles=stats.clothParticles;status.clothGpuParticles=stats.clothGpuParticles;}
             profile.Mark(2);
             bool authoredDirty=false,authoredRebuilt=false; // rebuilt: meshes/textures changed (RT Prepare); dirty also covers moves
-            if(host.authoring&&failedAuthoredRevision!=host.authoring->revision){try{authoredDirty=authoredBuilder.Update(device,commandContext,*host.authoring,cubeMesh,sphereMesh);authoredRebuilt=authoredDirty&&authoredBuilder.LastUpdateRebuilt();if(authoredStructure!=host.authoring->structure){/* Play starts textured: wait for the first scene's streamed textures. Editing keeps streaming. */if(!host.previewOnly&&authoredStructure==0&&authoredBuilder.FlushTextures(device,commandContext))authoredDirty=authoredRebuilt=true;if(pipeline)pipeline->ResetTaaHistory();authoredStructure=host.authoring->structure;}}catch(const std::exception& error){if(!host.previewOnly)throw;failedAuthoredRevision=host.authoring->revision;status.message=std::string("Asset error: ")+error.what();}}
+            if(host.authoring&&failedAuthoredRevision!=host.authoring->revision){try{authoredDirty=authoredBuilder.Update(device,commandContext,*host.authoring,cubeMesh,sphereMesh);authoredRebuilt=authoredDirty&&authoredBuilder.LastUpdateRebuilt();if(authoredStructure!=host.authoring->structure){/* Play starts textured: wait for the first scene's streamed textures. Editing keeps streaming. */if(profile.on&&authoredStructure==0)std::cout<<"[load] scene built "<<std::chrono::duration<double>(std::chrono::steady_clock::now()-loadingBegin).count()<<" s, textures pending "<<authoredBuilder.PendingTextures()<<"\n"<<std::flush;if(!host.previewOnly&&authoredStructure==0&&authoredBuilder.FlushTextures(device,commandContext,[&](std::size_t done,std::size_t total){drawLoading("Loading textures...",std::to_string(done)+" / "+std::to_string(total),total?float(done)/float(total):-1.f);}))authoredDirty=authoredRebuilt=true;if(pipeline)pipeline->ResetTaaHistory();if(profile.on&&authoredStructure==0)std::cout<<"[load] textures flushed "<<std::chrono::duration<double>(std::chrono::steady_clock::now()-loadingBegin).count()<<" s\n"<<std::flush;authoredStructure=host.authoring->structure;}}catch(const std::exception& error){if(!host.previewOnly)throw;failedAuthoredRevision=host.authoring->revision;status.message=std::string("Asset error: ")+error.what();}}
             profile.Mark(3);
             if(control.focusSelection&&host.authoring){DirectX::XMFLOAT3 center;float radius=0;if(authoredBuilder.Bounds(host.authoring->selected,center,radius)){const auto forward=camera.GetForward();float distance=radius*3.f+1;camera.LookAt({center.x-forward.x*distance,center.y-forward.y*distance,center.z-forward.z*distance},center);if(pipeline)pipeline->ResetTaaHistory();}control.focusSelection=false;}
             if(host.authoring&&!host.previewOnly&&rtMode&&authored.GetObjects().empty())throw std::runtime_error("Standalone RT scene has no traceable geometry. Stop Run and add a mesh.");
@@ -548,6 +561,8 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                                 rtRenderer=std::move(created.renderer);
                                 if(!created.ommError.empty()){control.rtOmm=false;status.message="OMM unavailable and disabled: "+created.ommError;}
                             }
+                            // Huge levels build thousands of BLAS here (Zero Day: 3 s): say so instead of a frozen frame.
+                            if(host.authoring&&authored.GetObjects().size()>=1000)drawLoading("Building the ray tracing scene...",std::to_string(authored.GetObjects().size())+" objects",-1);
                             rtRenderer->Prepare(device,commandContext,host.authoring?authored:featureMode?features:gallery);
                             rtRenderer->Resize(renderWidth,renderHeight); rtMode=true;
                             previewRtFailed=false;status.message=host.previewOnly?"RT preview active (game simulation stopped).":"Standalone RT active: no raster passes.";

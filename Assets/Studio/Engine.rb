@@ -23,7 +23,7 @@ def configure_graphics
   graphics.latitude = 40.0 # -89..89도.
   graphics.sky_haze = 1.0 # 0..10. 대기 미립자(클수록 뿌옇고 노을이 짙음).
   graphics.clouds = 0.0 # 0..1. 구름 덮임 정도(0 = 맑음). 하늘·환경광에 그려지며 그림자는 없음.
-  graphics.raster.exposure = -0.3 # Raster 노출 -10..10 EV. (미리 구운 조명이 있으면 baked_exposure 1.5를 씀)
+  graphics.raster.exposure = -0.3 # Raster 노출 -10..10 EV. (미리 구운 조명이 있으면 baked_exposure 1.0를 씀)
   graphics.rt.exposure = 0.0 # RT 노출 보정 -10..10 EV. RT는 자동 노출이 켜져 있어 이 값만큼 밝기를 더하거나 뺌.
 end
 

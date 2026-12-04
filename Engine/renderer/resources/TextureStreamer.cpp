@@ -52,14 +52,18 @@ namespace e999
         std::unique_lock lock(m_Mutex);
         while(true){
             m_Wake.wait(lock,[&]{return m_Stop||!m_Queue.empty();});if(m_Stop)return;
-            auto request=m_Queue.front();m_Queue.pop_front();const auto generation=m_Generation;++m_Decoding;lock.unlock();
-            Ready ready{request,nullptr,{},generation};
-            try{ready.data=Texture::Decode(request.path,request.colorSpace,request.alphaCutoff);}
-            catch(const std::exception& e){ready.error=e.what();}
-            lock.lock();--m_Decoding;
-            // Clear() already forgot older generations; their results are dropped.
-            if(generation==m_Generation)m_Ready.push_back(std::move(ready));
+            DecodeOne(lock);
         }
+    }
+    void TextureStreamer::DecodeOne(std::unique_lock<std::mutex>& lock)
+    {
+        auto request=m_Queue.front();m_Queue.pop_front();const auto generation=m_Generation;++m_Decoding;lock.unlock();
+        Ready ready{request,nullptr,{},generation};
+        try{ready.data=Texture::Decode(request.path,request.colorSpace,request.alphaCutoff);}
+        catch(const std::exception& e){ready.error=e.what();}
+        lock.lock();--m_Decoding;
+        // Clear() already forgot older generations; their results are dropped.
+        if(generation==m_Generation)m_Ready.push_back(std::move(ready));
     }
     std::shared_ptr<const Texture> TextureStreamer::Find(const TextureRequest& request)const
     {
@@ -99,12 +103,21 @@ namespace e999
         if(!staged.empty()){const auto fence=m_Upload->Submit();std::lock_guard lock(m_Mutex);for(auto& upload:staged){upload.fence=fence;m_Uploading.push_back(std::move(upload));}}
         return arrived;
     }
-    void TextureStreamer::Flush(const D3D12Device& device,D3D12CommandContext& context)
+    void TextureStreamer::Flush(const D3D12Device& device,D3D12CommandContext& context,const std::function<void(std::size_t,std::size_t)>& progress)
     {
+        // The caller waits anyway: helpers at normal priority decode beside the background workers
+        // on every free core (Zero Day: ~480 textures took 21 s on the 4 background workers alone).
+        std::vector<std::thread> helpers;const unsigned cores=std::max(1u,std::thread::hardware_concurrency());
+        for(unsigned i=unsigned(m_Workers.size())+1;i<cores;++i)helpers.emplace_back([this]{std::unique_lock lock(m_Mutex);while(!m_Stop&&!m_Queue.empty())DecodeOne(lock);});
+        struct Join{std::vector<std::thread>& threads;~Join(){for(auto& t:threads)t.join();}} join{helpers};
+        std::size_t total=Pending();auto last=std::chrono::steady_clock::now();
         while(true){
-            Pump(device,context,1e9);
+            // Short pumps between progress reports keep a loading screen alive.
+            Pump(device,context,progress?50:1e9);
             std::unique_lock lock(m_Mutex);if(m_Queue.empty()&&!m_Decoding&&m_Ready.empty()&&m_Uploading.empty())return;
-            const bool uploading=m_Ready.empty()&&!m_Uploading.empty();lock.unlock();
+            const bool uploading=m_Ready.empty()&&!m_Uploading.empty();const std::size_t pending=m_InFlight.size();lock.unlock();
+            total=std::max(total,pending);
+            if(progress&&std::chrono::steady_clock::now()-last>=std::chrono::milliseconds(33)){last=std::chrono::steady_clock::now();progress(total-pending,total);}
             if(uploading)m_Upload->WaitIdle();else std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }

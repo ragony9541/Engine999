@@ -2,6 +2,7 @@
 #include "Material.h"
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -39,8 +40,9 @@ namespace e999
         // Uploads decoded textures until the budget is spent. Returns how many became resident.
         // Rethrows the first decode failure (missing/corrupt file) with its path.
         unsigned Pump(const D3D12Device&, D3D12CommandContext&, double budgetMilliseconds = 4.0);
-        // Pumps until nothing is queued or decoding (loading screens, export, tests).
-        void Flush(const D3D12Device&, D3D12CommandContext&);
+        // Pumps until nothing is queued or decoding (loading screens, export, tests). Every free core
+        // helps decode meanwhile; progress(done, total) is called about 30 times a second when given.
+        void Flush(const D3D12Device&, D3D12CommandContext&, const std::function<void(std::size_t, std::size_t)>& progress = {});
         // Drops resident textures and abandons queued work (asset root changed).
         void Clear();
         std::size_t Resident() const;
@@ -65,6 +67,8 @@ namespace e999
         struct Ready { TextureRequest request; std::shared_ptr<TextureData> data; std::string error; std::uint64_t generation; };
         struct Uploading { TextureRequest request; std::shared_ptr<const Texture> texture; std::uint64_t fence; std::uint64_t generation; };
         void Run();
+        // Decodes the front of m_Queue (not empty); lock is held on entry and on return.
+        void DecodeOne(std::unique_lock<std::mutex>& lock);
         unsigned Promote();
         void Adjust();
         // Queue a decode even when the request is resident (re-stream at another size). Caller holds m_Mutex.

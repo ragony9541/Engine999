@@ -21,6 +21,8 @@
 #include <stdexcept>
 #include <cstring>
 #include <cstdio>
+#include <chrono>
+#include <iostream>
 #include <algorithm>
 #include <cmath>
 #include <future>
@@ -265,7 +267,11 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
     if(m_Nrc)m_Nrc->Reset();
     if(scene.GetObjects().empty() || scene.GetObjects().size()>RT_MAX_OBJECTS) throw std::runtime_error("RT scene needs 1.."+std::to_string(RT_MAX_OBJECTS)+" render objects.");
     m_Acceleration.SetClusterLod(m_MegaGeometryError);
+    // E999_FRAME_PROFILE: seconds per Prepare stage (huge levels: acceleration build vs material tables).
+    const bool timed=[]{wchar_t v[4]{};return GetEnvironmentVariableW(L"E999_FRAME_PROFILE",v,4)>0&&v[0]!=L'0';}();const auto prepareStart=std::chrono::steady_clock::now();
+    auto stage=[&](const char* name){if(timed)std::cout<<"[rt prepare] "<<name<<' '<<std::chrono::duration<double>(std::chrono::steady_clock::now()-prepareStart).count()<<" s ("<<scene.GetObjects().size()<<" objects)\n"<<std::flush;};
     if(!m_Acceleration.CanUpdate(scene,true,m_MegaGeometry,m_Omm,m_OmmLevel,m_NativeHair))m_Acceleration.Build(device,context,scene,true,m_MegaGeometry,m_Omm,m_OmmLevel,m_NativeHair);
+    stage("acceleration");
     if(!m_Acceleration.GetAddress()) throw std::runtime_error("RT scene has no traceable geometry.");
     std::unordered_map<UINT,UINT> meshes;m_MeshStrides=Upload(m_Device.Get(),RT_MAX_MESHES*sizeof(UINT));std::array<UINT,RT_MAX_MESHES> strides;strides.fill(80);
     auto descriptor=[&](UINT index) { auto h=m_Heap->GetCPUDescriptorHandleForHeapStart(); h.ptr+=SIZE_T(index)*m_Stride; return h; };
@@ -338,6 +344,7 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
         }
         data.push_back(gpu);
     }
+    stage("objects");
     std::vector<UINT> emitters;for(UINT i=0;i<scene.GetObjects().size();++i){auto& object=scene.GetObjects()[i];auto emission=object.material.emissiveColor;if(!object.material.glass&&object.material.windStrength==0&&!object.particles&&(emission.x>0||emission.y>0||emission.z>0))emitters.push_back(i);/* glowing particles are seen, not sampled as lights (free particles have NaN vertices) */}m_EmissiveCount=UINT(emitters.size());if(emitters.empty())emitters.push_back(0);m_EmissiveObjects=Upload(m_Device.Get(),emitters.size()*sizeof(UINT));void* emitterData=nullptr;D3D12_RANGE emitterRead{0,0};Check(m_EmissiveObjects->Map(0,&emitterRead,&emitterData),"RT emissive map failed");std::memcpy(emitterData,emitters.data(),emitters.size()*sizeof(UINT));m_EmissiveObjects->Unmap(0,nullptr);
     std::vector<std::array<UINT,2>> triangles;for(UINT id:emitters)if(m_EmissiveCount)for(UINT primitive=0;primitive<scene.GetObjects()[id].mesh->GetIndexCount()/3;++primitive)triangles.push_back({id,primitive});m_EmissiveTriangleCount=UINT(triangles.size());if(triangles.empty())triangles.push_back({0,0});m_EmissiveTriangles=Upload(m_Device.Get(),triangles.size()*sizeof(triangles[0]));void* triangleData=nullptr;Check(m_EmissiveTriangles->Map(0,&emitterRead,&triangleData),"RTXDI triangle upload failed");std::memcpy(triangleData,triangles.data(),triangles.size()*sizeof(triangles[0]));m_EmissiveTriangles->Unmap(0,nullptr);
     {D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;desc.Width=UINT64(triangles.size())*6*sizeof(XMFLOAT4);desc.Height=desc.DepthOrArraySize=desc.MipLevels=desc.SampleDesc.Count=1;desc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -353,6 +360,7 @@ void D3D12RtRenderer::Prepare(const D3D12Device& device,D3D12CommandContext& con
     m_SceneLobes=false;for(auto& object:scene.GetObjects())m_SceneLobes|=RtLobes(object.material);
     if(m_SceneLobes&&!m_LobesState){OmmPipelineScope pipelineScope(m_Device.Get(),m_Omm,D3D12Lss::Supported(m_Device.Get()));wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);ComPtr<ID3DBlob> blob;Check(D3DReadFileToBlob((std::filesystem::path(executable).parent_path()/L"Shaders/PureRtLobes.cso").c_str(),&blob),"Clear coat / sheen RT shader missing");D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};pso.pRootSignature=m_Root.Get();pso.CS={blob->GetBufferPointer(),blob->GetBufferSize()};Check(m_Device->CreateComputePipelineState(&pso,IID_PPV_ARGS(&m_LobesState)),"Clear coat / sheen RT PSO failed");}
     m_Source=&scene; m_HasHistory=false; m_Samples=0; m_PrepareSignature=PrepareSignature(scene);
+    stage("done");
 }
 void D3D12RtRenderer::SetDlssOptions(const D3D12Device& device,D3D12CommandContext& context,unsigned quality,unsigned model,unsigned multiplier,bool reconstruction){
  if(m_NativeHair&&m_HairReconstruction&&(quality||multiplier>1))throw std::invalid_argument("Hair reconstruction requires DLSS and frame generation disabled.");if(quality>5||model>1||multiplier<1||multiplier>4)throw std::invalid_argument("Invalid DLSS settings.");if(quality==m_Quality&&model==m_Model&&multiplier==m_Multiplier&&reconstruction==m_Reconstruction)return;

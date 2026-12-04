@@ -7,6 +7,7 @@
 #include "Engine/world/Scene.h"
 #include "Engine/renderer/scene/Camera.h"
 #include "Engine/core/Log.h"
+#include "Engine/core/Parallel.h"
 
 #include <DirectXMath.h>
 #include <d3dcompiler.h>
@@ -20,6 +21,9 @@
 #include <sstream>
 #include <iomanip>
 #include <array>
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
 
 namespace e999
 {
@@ -928,6 +932,32 @@ namespace e999
     {
         if (scene.GetObjects().size() > (D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 - 14 - DecalMapDescriptors - m_ObjectProbes.size()*3) / MaterialDescriptors)
             throw std::runtime_error("Too many scene texture descriptors.");
+        const bool hdri = m_Environment.IsHdriEnabled();
+        // Compare with the cached textures in place first: copying ~100k shared pointers every frame
+        // (atomic reference counts) cost about a millisecond on 9000-object scenes.
+        if (m_TextureDescriptorsReady && m_CachedHdri == hdri
+            && m_CachedTextures.size() == scene.GetObjects().size()*MaterialDescriptors + scene.GetProjectedDecals().size()*2)
+        {
+            const std::shared_ptr<const Texture>* cached = m_CachedTextures.data();
+            bool same = true;
+            for (const auto& object : scene.GetObjects())
+            {
+                const auto& m = object.material;
+                const Texture* now[MaterialDescriptors] = {m.albedoTexture.get(), m.normalTexture.get(), m.roughnessTexture.get(), m.metallicTexture.get(),
+                    m.emissiveTexture.get(), m.occlusionTexture.get(), m.heightTexture.get(), m.coatTexture.get(), m.sheenTexture.get(),
+                    m.anisotropyTexture.get(), m.detailTexture.get(), m.wrinkleTexture.get()};
+                for (UINT slot = 0; slot < MaterialDescriptors; ++slot) if (cached[slot].get() != now[slot]) { same = false; break; }
+                if (!same) break;
+                cached += MaterialDescriptors;
+            }
+            for (const auto& decal : scene.GetProjectedDecals())
+            {
+                if (!same) break;
+                same = cached[0].get() == decal.albedoTexture.get() && cached[1].get() == decal.normalTexture.get();
+                cached += 2;
+            }
+            if (same) return;
+        }
         std::vector<std::shared_ptr<const Texture>> descriptorTextures;
         descriptorTextures.reserve(scene.GetObjects().size()*MaterialDescriptors);
         for (const auto& object : scene.GetObjects())
@@ -946,7 +976,6 @@ namespace e999
             descriptorTextures.push_back(decal.albedoTexture);
             descriptorTextures.push_back(decal.normalTexture);
         }
-        const bool hdri = m_Environment.IsHdriEnabled();
         if (m_TextureDescriptorsReady && m_CachedHdri == hdri && m_CachedTextures == descriptorTextures) return;
         // SRV descriptors do not own their resources. Retain the exact probe
         // versions until this frame slot's fence retires before rewriting them.
@@ -1052,6 +1081,24 @@ namespace e999
         const float (&clearColor)[4])
     {
         using namespace DirectX;
+        // E999_FRAME_PROFILE: CPU time of the recording stages, printed every 2 s.
+        static const bool cpuProfile = std::getenv("E999_FRAME_PROFILE") != nullptr;
+        static std::array<double,6> cpuSum{}; static unsigned cpuFrames = 0; static auto cpuStart = std::chrono::steady_clock::now();
+        auto cpuLast = std::chrono::steady_clock::now();
+        const auto cpuMark = [&](size_t stage)
+        {
+            if (!cpuProfile) return;
+            const auto now = std::chrono::steady_clock::now();
+            cpuSum[stage] += std::chrono::duration<double,std::milli>(now-cpuLast).count(); cpuLast = now;
+            if (stage != cpuSum.size()-1) return;
+            ++cpuFrames;
+            if (now-cpuStart < std::chrono::seconds(2)) return;
+            static const char* names[] = {"lod+occlusion","setup","shadows","camera","post","history"};
+            std::cout << "[raster cpu] " << cpuFrames << " frames:";
+            for (size_t i=0;i<cpuSum.size();++i) std::cout << ' ' << names[i] << ' ' << cpuSum[i]/cpuFrames;
+            std::cout << " ms, draws " << m_DrawCount << std::endl;
+            cpuSum = {}; cpuFrames = 0; cpuStart = now;
+        };
         const auto& sceneObjects = scene.GetObjects();
         // Copied only when a LOD replaces a mesh this frame (thousands of objects otherwise copy per frame).
         std::vector<SceneObject> lodObjects;
@@ -1091,6 +1138,7 @@ namespace e999
             }
         }
         for (size_t i=0;i<frameObjects.size();++i) if (frameObjects[i].hidden) hidden[i]=true;
+        cpuMark(0);
         auto& retainedMeshes = m_FrameMeshes[m_ActiveFrame];
         retainedMeshes.clear();
         retainedMeshes.reserve(frameObjects.size());
@@ -1239,11 +1287,14 @@ namespace e999
         }
         const auto lightViewProjection = XMLoadFloat4x4(&cascades[0]);
         std::vector<XMFLOAT4X4> frameWorlds(frameObjects.size()), frameNormals(frameObjects.size());
-        for (size_t i = 0; i < frameObjects.size(); ++i)
+        ParallelChunks(frameObjects.size(), 1024, [&](size_t begin, size_t end, size_t)
         {
-            frameWorlds[i] = frameObjects[i].transform.GetMatrix();
-            XMStoreFloat4x4(&frameNormals[i], XMMatrixTranspose(XMMatrixInverse(nullptr,XMLoadFloat4x4(&frameWorlds[i]))));
-        }
+            for (size_t i = begin; i < end; ++i)
+            {
+                frameWorlds[i] = frameObjects[i].transform.GetMatrix();
+                XMStoreFloat4x4(&frameNormals[i], XMMatrixTranspose(XMMatrixInverse(nullptr,XMLoadFloat4x4(&frameWorlds[i]))));
+            }
+        });
         // Cloth (P5): simulated vertices of cloth parts go to one upload buffer each frame, drawn through vertex slot 2.
         m_ClothViews.assign(frameObjects.size(),D3D12_VERTEX_BUFFER_VIEW{});m_ClothPreviousViews.assign(frameObjects.size(),D3D12_VERTEX_BUFFER_VIEW{});m_ClothIndexViews.assign(frameObjects.size(),D3D12_INDEX_BUFFER_VIEW{});{UINT64 clothBytes=0;const auto clothFits=[](const SceneObject& o){if(!o.cloth||!o.mesh)return false;const auto view=o.mesh->GetVertexView();return view.StrideInBytes&&o.cloth->positions.size()==view.SizeInBytes/view.StrideInBytes&&o.cloth->normals.size()==o.cloth->positions.size();};for(auto& o:frameObjects)if(clothFits(o))clothBytes+=o.cloth->positions.size()*28+o.cloth->indices.size()*4;
          if(clothBytes){if(m_ClothCapacity<clothBytes){D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_UPLOAD;heap.CreationNodeMask=heap.VisibleNodeMask=1;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;desc.Width=clothBytes*2;desc.Height=1;desc.DepthOrArraySize=desc.MipLevels=1;desc.SampleDesc.Count=1;desc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;Check(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(m_ClothVertices.ReleaseAndGetAddressOf())),"Cloth vertex buffer creation failed.");const D3D12_RANGE none{0,0};void* mapped=nullptr;Check(m_ClothVertices->Map(0,&none,&mapped),"Cloth vertex buffer map failed.");m_ClothVertexData=static_cast<unsigned char*>(mapped);m_ClothCapacity=clothBytes*2;}
@@ -1556,16 +1607,15 @@ namespace e999
         // wind, skinned poses). Cascades and local shadow slices are re-rendered only when it or their
         // matrix changed.
         std::uint64_t casterSignature = 14695981039346656037ull;
-        const auto hashCaster = [&](const auto& value)
-        {
-            const auto* bytes=reinterpret_cast<const unsigned char*>(&value);
-            for (size_t i=0;i<sizeof(value);++i) { casterSignature^=bytes[i]; casterSignature*=1099511628211ull; }
-        };
+        // Eight bytes per step (byte-wise FNV cost ~1 ms a frame on 9000 casters).
         const auto hashBytes = [&](const void* data, size_t size)
         {
             const auto* bytes=static_cast<const unsigned char*>(data);
-            for (size_t i=0;i<size;++i) { casterSignature^=bytes[i]; casterSignature*=1099511628211ull; }
+            size_t i=0;
+            for (;i+8<=size;i+=8) { std::uint64_t word; std::memcpy(&word,bytes+i,8); casterSignature=(casterSignature^word)*1099511628211ull; casterSignature^=casterSignature>>29; }
+            for (;i<size;++i) { casterSignature^=bytes[i]; casterSignature*=1099511628211ull; }
         };
+        const auto hashCaster = [&](const auto& value) { hashBytes(&value, sizeof(value)); };
         hashCaster(reinterpret_cast<std::uintptr_t>(&scene));
         for (size_t i=0;i<frameObjects.size();++i)
         {
@@ -1598,6 +1648,7 @@ namespace e999
             if (material.AlphaTested()) return material.doubleSided ? m_DoubleSidedShadowState.Get() : m_ShadowState.Get();
             return material.doubleSided ? m_ShadowOpaqueDoubleSidedState.Get() : m_ShadowOpaqueState.Get();
         };
+        cpuMark(1);
         const bool sunShadows = m_SunIntensity > 0 || m_CascadeDebug;
         for (UINT cascade = 0; cascade < (sunShadows ? 4u : 0u); ++cascade)
         {
@@ -1673,6 +1724,7 @@ namespace e999
         const D3D12_VIEWPORT viewport{ 0, 0, static_cast<float>(m_Width), static_cast<float>(m_Height), 0, 1 };
         const D3D12_RECT scissor{ 0, 0, static_cast<LONG>(m_Width), static_cast<LONG>(m_Height) };
         mark(2);
+        cpuMark(2);
         cameraPass = true;
         const auto dsv = m_DsvHeap->GetCPUDescriptorHandleForHeapStart();
         list->RSSetViewports(1, &viewport);
@@ -1965,6 +2017,7 @@ namespace e999
             }
         }
         mark(7);
+        cpuMark(3);
         if (m_FogEnabled && m_FogDensity > 0 && !m_CascadeDebug && !m_MotionDebug)
         {
             list->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
@@ -2136,6 +2189,7 @@ namespace e999
             list->DrawInstanced(3,1,0,0);
         }
         mark(12);
+        cpuMark(4);
         if (gpuTiming)
         {
             list->ResolveQueryData(m_TimestampHeap.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,13,m_TimestampReadback.Get(),0);
@@ -2157,6 +2211,7 @@ namespace e999
         m_MotionHistoryValid = m_TaaEnabled || m_MotionDebug;
         m_TaaHistoryValid = m_TaaEnabled;
         if (m_TaaEnabled) { ++m_TaaFrame; m_TaaWrite = 1 - m_TaaWrite; }
+        cpuMark(5);
     }
 }
 

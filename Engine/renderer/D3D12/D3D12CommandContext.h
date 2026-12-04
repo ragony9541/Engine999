@@ -49,6 +49,15 @@ namespace e999
             UINT64 sizeInBytes,
             D3D12_RESOURCE_STATES finalState
         );
+        // Copies data into a new DEFAULT-heap buffer (destination, COPY_DEST state) and moves it to finalState.
+        // Outside an upload batch this waits for the GPU; inside one it is recorded and submitted at the end.
+        void UploadBufferData(ID3D12Resource* destination, const void* data, UINT64 sizeInBytes, D3D12_RESOURCE_STATES finalState);
+        // Upload batch (model loading): buffer uploads share staging memory and one submission per
+        // 256 MiB instead of a GPU round trip each (Zero Day: 27000 buffers). Nothing may use the
+        // buffers on the GPU before EndUploadBatch, which submits and waits. Use UploadBatch (RAII).
+        void BeginUploadBatch();
+        void EndUploadBatch();
+        struct UploadBatch { D3D12CommandContext& context; explicit UploadBatch(D3D12CommandContext& c) : context(c) { context.BeginUploadBatch(); } ~UploadBatch() noexcept(false) { context.EndUploadBatch(); } };
 
         // Asynchronous mode permits two frames in flight. Drain before destroying
         // the pipeline, resizing targets, or submitting it through another context.
@@ -86,6 +95,18 @@ namespace e999
 
         UINT64 m_FenceValue = 0;
         HANDLE m_FenceEvent = nullptr;
+        // Upload batch state (BeginUploadBatch): own list, staging chunks alive until the submission completes.
+        void FlushUploadBatch();
+        Microsoft::WRL::ComPtr<ID3D12Device> m_Device;
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator> m_BatchAllocator;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> m_BatchList;
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> m_BatchStaging;
+        // Copy targets stay alive until the batch runs (a mesh dropped mid-load would otherwise be freed first).
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> m_BatchTargets;
+        unsigned char* m_BatchMapped = nullptr;
+        UINT64 m_BatchChunkSize = 0, m_BatchChunkUsed = 0, m_BatchBytes = 0;
+        unsigned m_BatchDepth = 0;
+        bool m_BatchRecording = false;
     };
 }
 

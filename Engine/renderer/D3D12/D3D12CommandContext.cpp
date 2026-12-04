@@ -13,9 +13,51 @@
 #include <stdexcept>
 #include <limits>
 #include <chrono>
+#include <cstring>
+#include <algorithm>
 
 namespace e999
 {
+    void D3D12CommandContext::UploadBufferData(ID3D12Resource* destination,const void* data,UINT64 sizeInBytes,D3D12_RESOURCE_STATES finalState)
+    {
+        D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_UPLOAD;heap.CreationNodeMask=heap.VisibleNodeMask=1;
+        D3D12_RESOURCE_DESC description{};description.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;description.Height=description.DepthOrArraySize=description.MipLevels=1;description.SampleDesc.Count=1;description.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if(!m_BatchDepth){
+            description.Width=sizeInBytes;Microsoft::WRL::ComPtr<ID3D12Resource> upload;
+            if(FAILED(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&description,D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(upload.GetAddressOf()))))throw std::runtime_error("Upload buffer creation failed.");
+            void* mapped=nullptr;const D3D12_RANGE none{0,0};if(FAILED(upload->Map(0,&none,&mapped)))throw std::runtime_error("Upload buffer map failed.");
+            std::memcpy(mapped,data,size_t(sizeInBytes));const D3D12_RANGE written{0,SIZE_T(sizeInBytes)};upload->Unmap(0,&written);
+            UploadBuffer(destination,upload.Get(),sizeInBytes,finalState);return;
+        }
+        if(m_BatchBytes+sizeInBytes>(256ull<<20)&&m_BatchBytes)FlushUploadBatch();
+        if(!m_BatchRecording){
+            if(!m_BatchAllocator){if(FAILED(m_Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(m_BatchAllocator.GetAddressOf())))||FAILED(m_Device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,m_BatchAllocator.Get(),nullptr,IID_PPV_ARGS(m_BatchList.GetAddressOf()))))throw std::runtime_error("Upload batch command list creation failed.");}
+            else if(FAILED(m_BatchAllocator->Reset())||FAILED(m_BatchList->Reset(m_BatchAllocator.Get(),nullptr)))throw std::runtime_error("Upload batch reset failed.");
+            m_BatchRecording=true;
+        }
+        const UINT64 aligned=(sizeInBytes+15)&~15ull;
+        if(!m_BatchMapped||m_BatchChunkUsed+aligned>m_BatchChunkSize){
+            m_BatchChunkSize=std::max<UINT64>(64ull<<20,aligned);m_BatchChunkUsed=0;description.Width=m_BatchChunkSize;Microsoft::WRL::ComPtr<ID3D12Resource> chunk;
+            if(FAILED(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&description,D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(chunk.GetAddressOf()))))throw std::runtime_error("Upload batch staging creation failed.");
+            void* mapped=nullptr;const D3D12_RANGE none{0,0};if(FAILED(chunk->Map(0,&none,&mapped)))throw std::runtime_error("Upload batch staging map failed.");
+            m_BatchMapped=static_cast<unsigned char*>(mapped);m_BatchStaging.push_back(std::move(chunk));
+        }
+        std::memcpy(m_BatchMapped+m_BatchChunkUsed,data,size_t(sizeInBytes));
+        m_BatchList->CopyBufferRegion(destination,0,m_BatchStaging.back().Get(),m_BatchChunkUsed,sizeInBytes);m_BatchTargets.emplace_back(destination);
+        if(finalState!=D3D12_RESOURCE_STATE_COPY_DEST){D3D12_RESOURCE_BARRIER barrier{};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;barrier.Transition={destination,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_COPY_DEST,finalState};m_BatchList->ResourceBarrier(1,&barrier);}
+        m_BatchChunkUsed+=aligned;m_BatchBytes+=aligned;
+    }
+    void D3D12CommandContext::BeginUploadBatch(){++m_BatchDepth;}
+    void D3D12CommandContext::EndUploadBatch(){if(!m_BatchDepth)return;if(--m_BatchDepth==0)FlushUploadBatch();}
+    void D3D12CommandContext::FlushUploadBatch()
+    {
+        if(m_BatchRecording){
+            m_BatchRecording=false;if(FAILED(m_BatchList->Close()))throw std::runtime_error("Upload batch close failed.");
+            ID3D12CommandList* lists[]={m_BatchList.Get()};m_CommandQueue->ExecuteCommandLists(1,lists);WaitForGpu();
+        }
+        for(auto& chunk:m_BatchStaging)chunk->Unmap(0,nullptr);
+        m_BatchStaging.clear();m_BatchTargets.clear();m_BatchMapped=nullptr;m_BatchChunkSize=m_BatchChunkUsed=m_BatchBytes=0;
+    }
     void D3D12CommandContext::ExecuteCompute(const std::function<void(ID3D12GraphicsCommandList*)>& record){WaitForGpu();if(FAILED(m_CommandAllocator->Reset())||FAILED(m_CommandList->Reset(m_CommandAllocator.Get(),nullptr)))throw std::runtime_error("Compute command reset failed.");record(m_CommandList.Get());if(FAILED(m_CommandList->Close()))throw std::runtime_error("Compute command close failed.");ID3D12CommandList* lists[]={m_CommandList.Get()};m_CommandQueue->ExecuteCommandLists(1,lists);WaitForGpu();}
     void D3D12CommandContext::MakeComputeReadable(ID3D12Resource* texture)
     {
@@ -284,7 +326,7 @@ namespace e999
 
     D3D12CommandContext::D3D12CommandContext(
         const D3D12Device& device
-    )
+    ) : m_Device(device.GetDevice())
     {
         HRESULT result = device.GetDevice()->CreateCommandAllocator(
             D3D12_COMMAND_LIST_TYPE_DIRECT,
