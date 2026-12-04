@@ -217,7 +217,7 @@ float4 TaaPS(FullscreenInput input) : SV_TARGET
         int2 q = clamp(historyBase+int2(hx,hy),int2(0,0),int2(width-1,height-1));
         float4 sample = historyTexture.Load(int3(q,0));
         float weight = (hx ? fraction.x : 1-fraction.x)*(hy ? fraction.y : 1-fraction.y);
-        float tolerance = max(0.01,motion.z*0.002);
+        float tolerance = max(0.05,motion.z*0.01);
         weight *= 1-smoothstep(tolerance,tolerance*2,abs(sample.a-motion.z));
         historyRadiance += sample.rgb*weight;
         historyCoverage += weight;
@@ -243,7 +243,7 @@ float4 TaaPS(FullscreenInput input) : SV_TARGET
     float3 history = ToTemporalColor(historyRadiance);
     history = clamp(history, low, high);
     float3 now = ToTemporalColor(current);
-    float weight = lerp(0.95, 0.5, saturate(speed / 8)) * saturate(historyCoverage*2);
+    float weight = lerp(0.96, 0.5, saturate(speed / 8)) * saturate(historyCoverage*2);
     // The refracted background is not described by the glass surface's
     // velocity. Keep stationary jitter accumulation, respond sooner in motion.
     if(transparentSurface) weight=lerp(.98,.35,saturate(speed/2))*saturate(historyCoverage*2);
@@ -253,6 +253,10 @@ float4 TaaPS(FullscreenInput input) : SV_TARGET
     low=lerp(low,max(low,reconstructed-0.06),movingEdge);
     high=lerp(high,min(high,reconstructed+0.06),movingEdge);
     history=clamp(history,low,high);
-    weight *= 1 - saturate(length(history-now) * lerp(0.5,2.0,saturate(speed/2)));
+    // Extra history rejection by colour difference only while the pixel moves: on a still image the neighbourhood
+    // clamp already bounds the history, and this term let every jittered edge (difference between the jitter
+    // positions) through to the screen - the whole frame shimmered along silhouettes (2026-12-05: 1.66% of
+    // Zero Day pixels changed by more than 8/255 between still frames, RT 0.22%).
+    weight *= 1 - saturate(length(history-now) * lerp(0.5,2.0,saturate(speed/2)) * smoothstep(0.05,0.5,speed));
     return float4(min(FromTemporalColor(lerp(now,history,weight)),65504), motion.w);
 }
