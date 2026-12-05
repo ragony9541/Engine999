@@ -11,5 +11,7 @@ struct WeatherState{
     float puddles=.6f; // 0..1 how much flat ground holds standing water
     float time=0;      // seconds, animates falling and ripples
     DirectX::XMFLOAT3 light{0,0,0}; // radiance lighting the streaks and flakes (sky + sun)
+    // Storm lightning (graphics.lightning): bolt azimuth (rad), bolt shape seed, bolt brightness 0..1, sky flash 0..1.
+    DirectX::XMFLOAT4 lightning{0,0,0,0};
     bool Active()const{return wetness>0||snowCover>0||rain>0||snow>0;}
 };

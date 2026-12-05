@@ -89,6 +89,7 @@ def configure_graphics
   graphics.raster.wetness = -1.0 # -1..1. -1 = 자동(비가 오면 약 25초에 젖고 약 3분에 마름). 0..1 = 젖은 정도를 직접 지정(어두워지고 반짝임).
   graphics.raster.snow_cover = -1.0 # -1..1. -1 = 자동(눈이 오면 약 1분에 쌓이고 약 4분에 녹음). 0..1 = 위를 향한 면에 쌓인 눈을 직접 지정.
   graphics.raster.puddles = 0.6 # 0..1. 평평한 바닥의 물웅덩이 양(젖었을 때). 0 = 웅덩이 없음.
+  graphics.raster.lightning = 0.0 # 0..1. 폭풍 번개. 0 = 없음. 1이면 약 5초, 0.05면 약 28초마다 무작위로 침. 번쩍임 2~3번(약 0.4초), 4번 중 1번은 구름 속 번쩍임만. 하늘과 지붕 없는 면이 밝아짐(rain cover map). weather = :storm은 0.7.
   graphics.raster.dynamic_probe = false # 동적 반사 프로브 갱신 (GPU 비용 증가).
   graphics.raster.fog = true # 거리 안개.
   graphics.raster.fog_density = 0.0008 # 소광 밀도 0..1. 낮추면 옅어짐.
@@ -267,6 +268,7 @@ def configure_graphics
   graphics.rt.wetness = -1.0 # -1..1. -1 = 비를 따라 자동, 0..1 = 직접 지정.
   graphics.rt.snow_cover = -1.0 # -1..1. -1 = 눈을 따라 자동, 0..1 = 직접 지정.
   graphics.rt.puddles = 0.6 # 0..1. 물웅덩이 양.
+  graphics.rt.lightning = 0.0 # 0..1. 폭풍 번개(raster.lightning과 같음). 번쩍임이 하늘 빛(경로 추적 간접광)과 구름 속을 밝히고, 지평선까지 갈라지는 줄기를 그림.
   # 입체 구름(RT 전용, Horizon Zero Dawn 방식): 고도 1500~3300 m 구름층을 카메라 광선과 거울 반사에서 레이마칭하고, 햇빛에 구름 그림자를 줍니다.
   # 구름 그림자는 직사광, 안개(fog) 산란, ReSTIR에 모두 적용됩니다(태양 쪽 그림자 광선에 구름 투과율을 곱함). clouds > 0이어야 보입니다. 하늘이 보이는 픽셀마다 40단계 레이마칭이라 하늘이 넓은 화면일수록 무겁습니다(성능 수치는 아직 측정 전).
   # 켜면 하늘 텍스처에는 구름을 그리지 않아 흐린 날 하늘빛(간접광)은 맑은 하늘 기준입니다.

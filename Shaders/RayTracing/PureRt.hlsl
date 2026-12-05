@@ -81,6 +81,7 @@ cbuffer Frame : register(b0) {
     float4 waterRipples[16];        // rings: x, z, start (s), strength
     float4 stainOptions;            // stain count, effects clock (s)
     float4 stains[64],stainColors[64]; // xyz radius; rgb time made
+    float4 weatherLightning;        // storm: bolt azimuth (rad), bolt seed, bolt brightness 0..1, sky flash 0..1
 };
 // Projected decals (C-7). rows: world -> unit box; color.a opacity; material: roughness,
 // metallic, normal strength, fade; textures: albedo / normal table slots; axisU/V for normals.
@@ -139,7 +140,7 @@ float3 PhysicalSky(float3 d){
     const float2 uv=float2(atan2(d.z,d.x)/6.2831853+.5,clamp(.5+.5*sign(latitude)*sqrt(abs(latitude)),halfTexel,1-halfTexel));
     return materialTextures[RT_SKY_TEXTURE].SampleLevel(wrapSampler,uv,0).rgb;
 }
-float3 Sky(float3 d) { [branch]if(skyOptions.x>.5)return PhysicalSky(d); return lerp(float3(.012,.016,.024),float3(.12,.17,.24),saturate(d.y*.5+.5)); }
+float3 Sky(float3 d) { const float3 flash=LightningFlash(d,weatherLight.rgb); [branch]if(skyOptions.x>.5)return PhysicalSky(d)+flash; return lerp(float3(.012,.016,.024),float3(.12,.17,.24),saturate(d.y*.5+.5))+flash; }
 // The sun is a cone light (uniform cone sampling). Sun radiance = irradiance / cone solid angle.
 float SunPdf(){return 1/(6.2831853*(1-sunDirection.w));}
 float3 SunDisk(float3 d){return sunIrradiance.w>.5&&dot(d,sunDirection.xyz)>=sunDirection.w?sunIrradiance.rgb*SunPdf():0;}
@@ -623,7 +624,9 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
             // Stars per pixel for camera rays and mirror reflections (the sky texture is too coarse for points); clouds then cover them.
             [branch]if(nightOptions.y>0&&(bounce==0||previousDelta)){const float4 a=mul(float4(0,0,1,1),inverseVp),b=mul(float4(2/parameters.y,0,1,1),inverseVp);const float pixelAngle=acos(saturate(dot(normalize(a.xyz/a.w-eye.xyz),normalize(b.xyz/b.w-eye.xyz))));sky+=NightStars(ray.Direction,nightOptions.z,nightOptions.y,pixelAngle);}
             // Volumetric clouds in front of the sky for camera rays and mirror-like reflections.
-            [branch]if(CloudsOn()&&(bounce==0||previousDelta)){const float4 cloud=CloudMarch(ray.Origin,ray.Direction,seed);sky=sky*cloud.a+cloud.rgb;}
+            [branch]if(CloudsOn()&&(bounce==0||previousDelta)){const float4 cloud=CloudMarch(ray.Origin,ray.Direction,seed);sky=sky*cloud.a+cloud.rgb+LightningFlash(ray.Direction,weatherLight.rgb)*(1-cloud.a);} // lightning lights the clouds from inside
+            // Storm lightning bolt below the cloud base, for camera rays and mirror-like reflections.
+            [branch]if(weatherLightning.z>0&&(bounce==0||previousDelta)){const float4 a=mul(float4(0,0,1,1),inverseVp),b=mul(float4(2/parameters.y,0,1,1),inverseVp);sky+=LightningBolt(ray.Direction,acos(saturate(dot(normalize(a.xyz/a.w-eye.xyz),normalize(b.xyz/b.w-eye.xyz)))),weatherLight.rgb);}
 #if SHARC_UPDATE
             SharcUpdateMiss(cache,cacheState,sky);
 #endif

@@ -18,31 +18,31 @@
 # 2026-12-04: ReSTIR DI BRDF-ray candidates (one VNDF ray, emitter binary search) +0.3..0.5%; variants over budget raised to
 # current + 2%. Zero Day 1600x900 FPS unchanged within noise.
 # 2026-12-05: water surface (waves, rings), stains and shore wetness (+7% PureRt variants; RainRipples looped instead of unrolled) raised.
-PureRt.cso 1146094
+PureRt.cso 1155835
 PureRtBloom.cso 10167
-PureRtDenoise.cso 6422
+PureRtDenoise.cso 6457
 # 2026-10-25: emissive triangle world-vertex cache pass (8288 B + 5%).
 PureRtEmissiveCache.cso 8921
 PureRtGiSpatial.cso 105992
 PureRtHistorySurface.cso 58017
 PureRtMotionBlur.cso 13322
 PureRtNrcComposite.cso 9472
-PureRtNrcQuery.cso 1151570
-PureRtNrcSer.cso 1221132
-PureRtNrcUpdate.cso 760657
+PureRtNrcQuery.cso 1161407
+PureRtNrcSer.cso 1231294
+PureRtNrcUpdate.cso 768182
 PureRtNrdComposite.cso 7904
-PureRtNtc.cso 1481007
+PureRtNtc.cso 1492401
 PureRtPtFinal.cso 401241
 PureRtPtInitial.cso 148668
 PureRtPtSpatial.cso 1221051
 PureRtPtTemporal.cso 1226876
 PureRtReGir.cso 10488
-PureRtSer.cso 1213659
-PureRtSharcClear.cso 6482
-PureRtSharcQuery.cso 1149005
+PureRtSer.cso 1223701
+PureRtSharcClear.cso 6525
+PureRtSharcQuery.cso 1158765
 PureRtSharcResolve.cso 8156
-PureRtSharcSer.cso 1217747
-PureRtSharcUpdate.cso 744790
+PureRtSharcSer.cso 1227849
+PureRtSharcUpdate.cso 752259
 # 2026-11-13: local exposure (pyramid log-luminance blend in ToneMain) +12% on Tone; current + 5%.
 PureRtTone.cso 74141
 PureRtExposure.cso 10505
@@ -51,9 +51,9 @@ RtHairResolve.cso 4587
 RtHistoryProbe.cso 4154
 RtSkin.cso 9463
 RtParticles.cso 5331
-PureRtLobes.cso 1198801
+PureRtLobes.cso 1208597
 # 2026-10-18: experimental RTX Neural Shading variant (preview DXC, SM 6.10), current + 5%.
-PureRtNeural.cso 1233505
+PureRtNeural.cso 1246438
 # 2026-10-19: post-process firefly removal (8-neighbour clamp in BasePostHdr) grew the small Bloom /
 # MotionBlur / Tone / Exposure shaders by a few KB (PSO cost negligible); re-based to current + 5%.
 # Same day: second-rank bright/dark speck clamp in BasePostHdr; re-based again to current + 5%.
@@ -65,3 +65,4 @@ PureRtToonOutline.cso 8406
 ClothCompute.cso 20186
 # 2026-11-22: RT face shadow map, procedural weave / pore detail ([loop] cells) and clear coat normal map:
 # GiSpatial, HistorySurface and Neural raised to current + 5%.
+# 2026-12-05: storm lightning (bolt and sky flash, +0.35% PureRt); exceeded entries set to actual x 1.005.

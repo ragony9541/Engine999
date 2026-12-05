@@ -109,6 +109,7 @@ cbuffer Lighting : register(b2)
     float4 waterRipples[16]; // rings: x, z, start (s), strength
     float4 stainOptions; // stain count, effects clock (s)
     float4 stains[64], stainColors[64]; // xyz radius; rgb time made
+    float4 weatherLightning; // storm: bolt azimuth (rad), bolt seed, bolt brightness 0..1, sky flash 0..1
 };
 // Non-negative L1 reconstruction (Geomerics): the linear a + b.n rings below zero where normal maps
 // turn away from a strong directional term (black speckles on ceilings and walls); this matches it for
@@ -419,7 +420,34 @@ void WeatherSurface(float3 p,float3 up,float exposure,float4 weather,float puddl
     // Snow: settles on faces turned up, thins out at its slope limit.
     color=lerp(color,float3(.86,.88,.92),snow);roughness=lerp(roughness,.72,snow);metallic*=1-snow;n=normalize(lerp(n,up,snow*.7));
 }
-// Falling precipitation along one view ray. fall: x rain 0..1, y snow 0..1, z time (s). sceneDistance: distance along
+// ---- Storm lightning. weatherLightning: x bolt azimuth (rad), y seed, z bolt brightness 0..1, w sky flash 0..1.
+// skyLight: the weather streak light (follows the sky), so a flash stays visible by day and blinds at night.
+// Flash: the clouds light up, brightest toward the strike. Used for lighting (sky misses) and seen through thinner cloud.
+float3 LightningFlash(float3 d,float3 skyLight){
+    const float4 l=weatherLightning;if(l.w<=0)return 0;
+    const float2 h=d.xz/max(length(d.xz),1e-4),b=float2(cos(l.x),sin(l.x));const float toward=pow(saturate(dot(h,b)*.5+.5),4);
+    return float3(.72,.78,1)*l.w*saturate(d.y*1.5+.35)*(.25+1.6*toward)*(dot(skyLight,1.0/3)*1.5+.4);
+}
+// Jagged value noise: straight segments between random points (lightning kinks instead of smooth waves).
+float LightningNoise(float x,float seed){const float i=floor(x);return lerp(WeatherHash(float2(i,seed)),WeatherHash(float2(i+1,seed)),frac(x))-.5;}
+// Sideways offset (rad) of a channel at height s (0 ground .. 1 cloud base).
+float LightningPath(float s,float seed){float offset=0,amplitude=.07,frequency=5;
+    [unroll]for(int o=0;o<5;++o){offset+=LightningNoise(s*frequency,seed+o*13.1)*amplitude;amplitude*=.5;frequency*=2.1;}return offset;}
+// The bolt seen in direction d: a bright jagged core from the cloud base to the horizon with a glow and one fork.
+// pixelAngle: radians per pixel (keeps the core at least ~1 pixel wide).
+float3 LightningBolt(float3 d,float pixelAngle,float3 skyLight){
+    const float4 l=weatherLightning;if(l.z<=0||d.y<-.01)return 0;
+    const float elevation=asin(saturate(d.y)),top=.3+.15*WeatherHash(float2(l.y,3.7));if(elevation>top)return 0;
+    const float s=elevation/top,around=atan2(d.z,d.x),squeeze=cos(elevation);
+    float da=around-l.x-LightningPath(s,l.y);da-=6.2831853*round(da/6.2831853);da=abs(da)*squeeze;
+    // fork: leaves the main channel at height f and drifts sideways on the way down
+    const float f=.35+.35*WeatherHash(float2(l.y,9.1)),side=WeatherHash(float2(l.y,5.3))<.5?-1:1;float fork=1e3;
+    if(s<f){float dfork=around-l.x-LightningPath(f,l.y)-side*(f-s)*.25-LightningPath(s,l.y+41)*.6;dfork-=6.2831853*round(dfork/6.2831853);fork=abs(dfork)*squeeze;}
+    const float width=max(.0007,pixelAngle*.75),thin=.0007/width;
+    const float core=saturate(1-da/width)*thin+saturate(1-fork/width)*thin*.45*saturate((f-s)*6);
+    const float glow=exp(-da/.012)*.25+exp(-fork/.01)*.08;
+    return float3(.82,.86,1)*l.z*(core*40+glow*6)*(dot(skyLight,1.0/3)*2+1)*saturate(s*12+.2);
+}// Falling precipitation along one view ray. fall: x rain 0..1, y snow 0..1, z time (s). sceneDistance: distance along
 // the ray to the first surface. pixelAngle: radians per pixel. Returns premultiplied colour (rgb) and coverage (a).
 float4 Precipitation(float3 eye,float3 dir,float sceneDistance,float3 fall,float3 light,float pixelAngle){
     float4 result=0;const float horizontal=length(dir.xz);if(horizontal<1e-3||(fall.x<=0&&fall.y<=0))return 0;
@@ -494,6 +522,7 @@ float4 SkyPS(SkyInput input) : SV_TARGET
         const float pixelAngle = max(length(ddx(direction)), length(ddy(direction)));
         sky += NightStars(direction, angle, strength, pixelAngle);
     }
+    [branch] if (weatherLightning.w > 0) sky += LightningFlash(direction, weatherLight.rgb) + LightningBolt(direction, max(length(ddx(direction)), length(ddy(direction))), weatherLight.rgb);
     return float4(StoreHDR(sky), 1);
 }
 
@@ -1442,6 +1471,8 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     float3 emission = max(emissive.rgb, 0);
     if ((flags & 4096u) != 0) emission *= emissiveTexture.Sample(albedoSampler, input.uv).rgb;
     float3 ambient = (indirectDiffuse * diffuseScale + indirectSpecular) * ao;
+    // Storm lightning: the flashing sky lights surfaces open to it (rain cover map), mostly from above.
+    [branch] if (weatherLightning.w > 0) direct += color.rgb * (1 - metallic) * LightningFlash(n, weatherLight.rgb) * .5 * (weatherFall.w > .5 ? RasterRainOpen(input.worldPosition + geometricNormal * .02) : 1);
     float3 result = ambient + direct + emission;
     // Toon rim light: a bright fresnel edge (strength characterSettings.w) tinted by the surface.
     // Sheer fabric: fibres catch light at grazing angles (a soft sheen along the silhouette of the leg).

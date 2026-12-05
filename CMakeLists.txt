@@ -818,7 +818,7 @@ endif()
 
 if(BUILD_TESTING)
  add_test(NAME StudioEmbeddedSmoke COMMAND Editor --studio-smoke)
- set_tests_properties(StudioEmbeddedSmoke PROPERTIES TIMEOUT 200 RUN_SERIAL TRUE LABELS "gpu;editor")
+ set_tests_properties(StudioEmbeddedSmoke PROPERTIES TIMEOUT 480 RUN_SERIAL TRUE LABELS "gpu;editor" ENVIRONMENT "E999_SMOKE_LIMIT=450") # cold driver PSO compile of PureRt after a shader change
 endif()
 if(BUILD_TESTING)
  add_executable(PhysicsTests Tests/PhysicsTests.cpp)

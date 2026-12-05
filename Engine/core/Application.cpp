@@ -387,7 +387,11 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
         float rasterNightEv=0; // night eye adaptation for the fixed raster exposure (RT does it in its meter)
         /* Weather: graphics.rain / snow fall at once; the ground gets wet in ~25 s and dries in ~3 min, snow settles in ~1 min
            and melts in ~4 min (graphics.wetness / snow_cover >= 0 set the surface directly). The streak light follows the sky. */
-        WeatherState weather;float weatherWet=-1,weatherSnow=-1;DirectX::XMFLOAT3 weatherSkyLight{.25f,.25f,.27f};
+        WeatherState weather;float weatherWet=-1,weatherSnow=-1;
+        /* Storm lightning (graphics.lightning 0..1): strikes at random, every ~28 s at 0.05 down to ~5 s at 1. A strike is two or
+           three flickers over ~0.4 s; about one in four is a flash inside the clouds without a visible bolt. */
+        struct{double next=-1,start=-1e9;float azimuth=0,seed=0,strength=0;int pulses=2;bool bolt=true;std::uint32_t random=0x9E3779B9u;
+            float Next(){random=random*1664525u+1013904223u;return float(random>>8)/16777216.f;}}strike;DirectX::XMFLOAT3 weatherSkyLight{.25f,.25f,.27f};
         const auto weatherStart=std::chrono::steady_clock::now();auto weatherClock=weatherStart;
         auto skyLightOf=[](const AtmosphereState& state){const auto& lut=state.lut;if(lut.empty())return DirectX::XMFLOAT3{.25f,.25f,.27f};
             const auto& top=lut[lut.size()-AtmosphereState::LutWidth/2];const auto& side=lut[size_t(AtmosphereState::LutHeight/2+4)*AtmosphereState::LutWidth];
@@ -401,6 +405,14 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             weather.time=float(std::fmod(std::chrono::duration<double>(now-weatherStart).count(),3600.));
             weather.light=control.rtSky?(rt&&rtRenderer?skyLightOf(rtRenderer->GetAtmosphere()):weatherSkyLight):DirectX::XMFLOAT3{.25f,.25f,.27f};
             if(!rt){const float k=std::max(1.f,control.environment);weather.light={weather.light.x*k,weather.light.y*k,weather.light.z*k};} // raster scales its sky light by graphics.raster.environment
+            {const double t=std::chrono::duration<double>(now-weatherStart).count();const float amount=std::clamp(control.rtLightning,0.f,1.f);weather.lightning={0,0,0,0};
+             if(amount<=0)strike.next=-1;
+             else{const double mean=28.0+(5.0-28.0)*amount;if(strike.next<0)strike.next=t+mean*(.15+.35*strike.Next());
+              if(t>=strike.next){strike.start=t;strike.azimuth=strike.Next()*6.2831853f;strike.seed=strike.Next()*97;strike.strength=.45f+.55f*strike.Next();strike.pulses=strike.Next()<.5f?2:3;strike.bolt=strike.Next()<.75f;strike.next=t+mean*(.35+1.3*strike.Next());}
+              const float age=float(t-strike.start);float envelope=0;const float at[3]{0,.09f,.23f},peak[3]{1,.7f,.85f};
+              for(int i=0;i<strike.pulses;++i)if(age>=at[i])envelope=std::max(envelope,peak[i]*std::exp(-(age-at[i])/.05f));
+              if(age<.6f)envelope=std::max(envelope,.12f*(1-age/.6f)); // faint afterglow between flickers
+              weather.lightning={strike.azimuth,strike.seed,strike.bolt?envelope:0.f,envelope*strike.strength};}}
             if(rt&&rtRenderer)rtRenderer->SetWeather(weather);if(!rt&&pipeline)pipeline->SetWeather(weather);};
         std::string rasterSkyKey;const D3D12Pipeline* rasterSkyPipeline=nullptr;auto rasterSkyTime=std::chrono::steady_clock::now()-std::chrono::seconds(10);
         auto updateRasterSky=[&]{
