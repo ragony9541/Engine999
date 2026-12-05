@@ -101,6 +101,10 @@ cbuffer Lighting : register(b2)
     float4 bakedMinimum;
     float4 bakedMaximum; // w: baked lighting enabled
     float4 bakedCells;
+    row_major float4x4 rainMatrix; // top-down rain cover map (shadowMap slice 4)
+    float4 weatherOptions; // wetness, snow cover, rain (ripples), time
+    float4 weatherFall; // falling rain, falling snow, puddles, weather active
+    float4 weatherLight; // radiance lighting rain streaks and snow flakes
 };
 // Non-negative L1 reconstruction (Geomerics): the linear a + b.n rings below zero where normal maps
 // turn away from a strong directional term (black speckles on ceilings and walls); this matches it for
@@ -322,6 +326,82 @@ SkyInput SkyVS(uint id : SV_VertexID)
     return output;
 }
 
+// Rain cover: 1 open to the sky, 0 under a roof (2x2 taps of the top-down depth map, 0.36 m bias). Outside the map: open.
+float RasterRainOpen(float3 p)
+{
+    const float4 r = mul(float4(p, 1), rainMatrix);
+    const float2 uv = r.xy * float2(.5, -.5) + .5;
+    if (any(uv <= 0) || any(uv >= 1) || weatherFall.w < .5) return 1;
+    uint width, height, slices; shadowMap.GetDimensions(width, height, slices);
+    const int2 texel = int2(uv * float2(width, height));
+    float open = 0;
+    [unroll] for (int y = 0; y < 2; ++y) [unroll] for (int x = 0; x < 2; ++x)
+        open += r.z <= shadowMap.Load(int4(clamp(texel + int2(x, y), 0, int2(width, height) - 1), 4, 0)) + .0012 ? .25 : 0;
+    return open;
+}
+#define WEATHER_COVERED(p) (RasterRainOpen(p) < .5)
+// Copy of Shaders/common/Weather.hlsli (this file is compiled alone at run time): keep the two in step.
+float WeatherHash(float2 p){p=frac(p*float2(443.897,441.423));p+=dot(p,p.yx+19.19);return frac((p.x+p.y)*p.x);}
+float WeatherNoise(float2 p){const float2 i=floor(p);float2 f=frac(p);f=f*f*(3-2*f);
+    return lerp(lerp(WeatherHash(i),WeatherHash(i+float2(1,0)),f.x),lerp(WeatherHash(i+float2(0,1)),WeatherHash(i+float2(1,1)),f.x),f.y);}
+// Rain ripples on standing water: rings from random drops in small cells, as an xz slope.
+float2 RainRipples(float2 p,float time,float rain){
+    float2 slope=0;
+    [unroll]for(int layer=0;layer<2;++layer){
+        const float2 q=p*(layer?4.1:2.7)+layer*17.3,cell=floor(q),f=frac(q);
+        [unroll]for(int y=-1;y<=1;++y)[unroll]for(int x=-1;x<=1;++x){
+            const float2 c=cell+float2(x,y);const float h=WeatherHash(c),cycle=time*(.9+.5*h)+h,t=frac(cycle);
+            if(WeatherHash(c+floor(cycle)*1.37)>rain)continue; // this cell has a drop in this cycle
+            const float2 d=f-(float2(x,y)+float2(WeatherHash(c+3.1),WeatherHash(c+7.7))*.8+.1);const float r=length(d),ring=r-t*.5;
+            const float w=exp(-ring*ring*700)*(1-t)*(1-t);slope+=(r>1e-4?d/r:0)*sin(ring*70)*w;}}
+    return slope*.35;
+}
+// weather: x wetness 0..1, y snow cover 0..1, z rain (ripples) 0..1, w time (s). up: geometric normal facing the viewer.
+// exposure: 1 open to the sky, 0 under a roof (rain occlusion map / RT up ray).
+void WeatherSurface(float3 p,float3 up,float exposure,float4 weather,float puddleAmount,inout float3 color,inout float roughness,inout float metallic,inout float3 n){
+    const float facingUp=saturate(up.y);
+    const float snowNoise=WeatherNoise(p.xz*1.7)*.3+WeatherNoise(p.xz*7.3)*.15;
+    const float snow=saturate(weather.y*exposure*smoothstep(.35,.75,facingUp+snowNoise-.2)*1.35);
+    const float wet=saturate(weather.x*exposure*lerp(.55,1,facingUp))*(1-snow),porous=1-metallic;
+    // Wet: porous materials darken (water fills the pores), every surface gets a thin glossy film.
+    color*=lerp(1,.55,wet*porous);roughness=lerp(roughness,min(roughness,.14),wet);
+    // Puddles: low spots of flat ground (noise), deeper with more water; a mirror with rain ripples.
+    const float level=WeatherNoise(p.xz*.21)*.7+WeatherNoise(p.xz*.93)*.3;
+    const float puddle=smoothstep(.62-.25*puddleAmount,.7-.25*puddleAmount,level)*smoothstep(.93,.985,facingUp)*saturate(weather.x*1.5-.35)*exposure*(1-snow)*step(.001,puddleAmount);
+    color*=lerp(1,.5,puddle*porous);roughness=lerp(roughness,.02,puddle);metallic*=1-puddle;
+    n=normalize(lerp(n,up,puddle));
+    [branch]if(weather.z>0&&wet>0){const float2 s=RainRipples(p.xz,weather.w,weather.z)*lerp(.25*facingUp,1,puddle)*wet;n=normalize(n-float3(s.x,0,s.y));}
+    // Snow: settles on faces turned up, thins out at its slope limit.
+    color=lerp(color,float3(.86,.88,.92),snow);roughness=lerp(roughness,.72,snow);metallic*=1-snow;n=normalize(lerp(n,up,snow*.7));
+}
+// Falling precipitation along one view ray. fall: x rain 0..1, y snow 0..1, z time (s). sceneDistance: distance along
+// the ray to the first surface. pixelAngle: radians per pixel. Returns premultiplied colour (rgb) and coverage (a).
+float4 Precipitation(float3 eye,float3 dir,float sceneDistance,float3 fall,float3 light,float pixelAngle){
+    float4 result=0;const float horizontal=length(dir.xz);if(horizontal<1e-3||(fall.x<=0&&fall.y<=0))return 0;
+    const float angle=atan2(dir.z,dir.x);
+    [loop]for(int i=0;i<6;++i){
+        const float radius=1.2*pow(1.85,float(i)),t=radius/horizontal;if(t>sceneDistance)break;
+        const float height=eye.y+dir.y*t,around=angle*radius,fade=saturate(1-float(i)/6.5);float4 layer=0;
+        if(WEATHER_COVERED(eye+dir*t))continue;
+        [branch]if(fall.x>0){ // rain: thin bright streaks, 9 m/s, slanted by the wind
+            const float v=height+fall.z*9+i*13.7,u=around+v*.12;const float2 cell=float2(.09,1.4),c=floor(float2(u,v)/cell),f=frac(float2(u,v)/cell);
+            const float h=WeatherHash(c+i*7.1);
+            if(h<fall.x*lerp(.25,.6,saturate(i/2.0))){const float drop=max(.0016,pixelAngle*t*.7),width=drop/cell.x,x=abs(f.x-(.2+.6*WeatherHash(c+3.3)));
+                const float g=f.y-.7*WeatherHash(c+5.9),along=smoothstep(0,.03,g)*smoothstep(.26,.08,g); // a ~.3 m blurred drop
+                const float a=saturate(1-x/width)*along*.2*fade*(.0016/drop);
+                layer=float4(light*a,a);}}
+        [branch]if(fall.y>0){ // snow: soft flakes, 1.2 m/s, drifting sideways
+            const float v=height+fall.z*1.2+i*5.3;const float2 cell=float2(.32,.32),c=floor(float2(around,v)/cell);
+            const float h=WeatherHash(c+i*3.7);
+            if(h<fall.y*.6){const float2 centre=(c+.5+float2(.35*sin(fall.z*(.7+h)+h*40),0))*cell;const float size=max(.006,pixelAngle*t*1.2);
+                const float d=length(float2(around,v)-centre)/size,a=saturate(1-d*d)*.8*fade*min(1,.006/size*2);
+                layer=float4(light*a,a)*(1-layer.a)+layer;}}
+        result+=layer*(1-result.a);
+        if(result.a>.98)break;
+    }
+    return result;
+}
+
 // Copy of Shaders/common/NightStars.hlsli (this file is compiled alone at run time): keep the two in step.
 uint NightStarHash(int3 c){uint h=uint(c.x)*73856093u^uint(c.y)*19349663u^uint(c.z)*83492791u;h^=h>>13;h*=0x5bd1e995u;h^=h>>15;return h;}
 float NightStarUnit(uint h){return float(h&0xffffffu)/16777215.0;}
@@ -342,6 +422,21 @@ float3 NightStars(float3 d,float starAngle,float strength,float pixelAngle){
     return color*(bright*k*strength*horizon);
 }
 
+// Falling rain / snow (premultiplied; blend ONE, INV_SRC_ALPHA) behind the scene depth.
+float4 PrecipitationPS(SkyInput input) : SV_TARGET
+{
+    const int2 pixel = int2(input.position.xy);
+    uint width, height; sceneDepth.GetDimensions(width, height);
+    const float depth = sceneDepth.Load(int3(pixel, 0));
+    const float2 ndc = (float2(pixel) + .5) / float2(width, height) * float2(2, -2) + float2(-1, 1);
+    const float4 farPoint = mul(float4(ndc, 1, 1), inverseViewProjection), surface = mul(float4(ndc, depth, 1), inverseViewProjection);
+    const float3 direction = normalize(farPoint.xyz / farPoint.w - skyCameraPosition.xyz);
+    const float distance = depth >= 1 ? 1e6 : length(surface.xyz / surface.w - skyCameraPosition.xyz);
+    const float4 next = mul(float4(ndc + float2(0, 2.0 / height), 1, 1), inverseViewProjection);
+    const float angle = acos(saturate(dot(direction, normalize(next.xyz / next.w - skyCameraPosition.xyz))));
+    const float4 fall = Precipitation(skyCameraPosition.xyz, direction, distance, float3(weatherFall.xy, weatherOptions.w), weatherLight.rgb, angle);
+    return float4(StoreHDR(fall.rgb), fall.a);
+}
 float4 SkyPS(SkyInput input) : SV_TARGET
 {
     float4 position = mul(float4(input.ndc, 1, 1), inverseViewProjection);
@@ -1144,6 +1239,11 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     }
     [branch] if (projectedDecals && texturedDecalCount.x > 0)
         ApplyTexturedDecals(input.worldPosition, normalize(input.normal) * (frontFace ? 1 : -1), color.rgb, roughness, metallic, n);
+    [branch] if (weatherOptions.x > 0 || weatherOptions.y > 0)
+    {
+        const float3 up = normalize(input.normal) * (frontFace ? 1 : -1);
+        WeatherSurface(input.worldPosition, up, RasterRainOpen(input.worldPosition + up * .02), weatherOptions, weatherFall.z, color.rgb, roughness, metallic, n);
+    }
     float3 normalDx = ddx(n), normalDy = ddy(n);
     // Filter the GGX slope variance (alpha squared = roughness to the fourth).
     // Filtering perceptual roughness squared underestimates narrow highlights.

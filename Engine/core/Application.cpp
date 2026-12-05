@@ -385,6 +385,23 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             if(control.rtDayLength>0){hours+=std::chrono::duration<double>(std::chrono::steady_clock::now()-skyClockStart).count()/(control.rtDayLength*60.)*24.;hours=std::round(hours*60)/60;/* whole game minutes */const double days=std::floor(hours/24);hours-=days*24;day=std::fmod(day-1+days,365.)+1;}
             sky.timeOfDay=float(std::clamp(hours,0.,24.));sky.dayOfYear=float(day);return sky;};
         float rasterNightEv=0; // night eye adaptation for the fixed raster exposure (RT does it in its meter)
+        /* Weather: graphics.rain / snow fall at once; the ground gets wet in ~25 s and dries in ~3 min, snow settles in ~1 min
+           and melts in ~4 min (graphics.wetness / snow_cover >= 0 set the surface directly). The streak light follows the sky. */
+        WeatherState weather;float weatherWet=-1,weatherSnow=-1;DirectX::XMFLOAT3 weatherSkyLight{.25f,.25f,.27f};
+        const auto weatherStart=std::chrono::steady_clock::now();auto weatherClock=weatherStart;
+        auto skyLightOf=[](const AtmosphereState& state){const auto& lut=state.lut;if(lut.empty())return DirectX::XMFLOAT3{.25f,.25f,.27f};
+            const auto& top=lut[lut.size()-AtmosphereState::LutWidth/2];const auto& side=lut[size_t(AtmosphereState::LutHeight/2+4)*AtmosphereState::LutWidth];
+            return DirectX::XMFLOAT3{(top.x+side.x)*1.2f+state.sunIrradiance.x*.05f,(top.y+side.y)*1.2f+state.sunIrradiance.y*.05f,(top.z+side.z)*1.2f+state.sunIrradiance.z*.05f};};
+        auto updateWeather=[&](bool rt){const auto now=std::chrono::steady_clock::now();const float dt=std::clamp(std::chrono::duration<float>(now-weatherClock).count(),0.f,.25f);weatherClock=now;
+            const float wetTarget=control.rtWetness>=0?control.rtWetness:control.rtRain,snowTarget=control.rtSnowCover>=0?control.rtSnowCover:control.rtSnow;
+            if(weatherWet<0){weatherWet=wetTarget;weatherSnow=snowTarget;}
+            else{weatherWet+=std::clamp(wetTarget-weatherWet,-dt/180,dt/25);weatherSnow+=std::clamp(snowTarget-weatherSnow,-dt/240,dt/60);}
+            if(control.rtWetness>=0)weatherWet=control.rtWetness;if(control.rtSnowCover>=0)weatherSnow=control.rtSnowCover;
+            weather.wetness=std::clamp(weatherWet,0.f,1.f);weather.snowCover=std::clamp(weatherSnow,0.f,1.f);weather.rain=control.rtRain;weather.snow=control.rtSnow;weather.puddles=control.rtPuddles;
+            weather.time=float(std::fmod(std::chrono::duration<double>(now-weatherStart).count(),3600.));
+            weather.light=control.rtSky?(rt&&rtRenderer?skyLightOf(rtRenderer->GetAtmosphere()):weatherSkyLight):DirectX::XMFLOAT3{.25f,.25f,.27f};
+            if(!rt){const float k=std::max(1.f,control.environment);weather.light={weather.light.x*k,weather.light.y*k,weather.light.z*k};} // raster scales its sky light by graphics.raster.environment
+            if(rt&&rtRenderer)rtRenderer->SetWeather(weather);if(!rt&&pipeline)pipeline->SetWeather(weather);};
         std::string rasterSkyKey;const D3D12Pipeline* rasterSkyPipeline=nullptr;auto rasterSkyTime=std::chrono::steady_clock::now()-std::chrono::seconds(10);
         auto updateRasterSky=[&]{
             std::ostringstream key;key<<control.rtSky<<'|'<<control.hdri<<'|'<<control.hdriMap<<'|'<<control.hdriIntensity<<'|'<<control.hdriRotation;
@@ -397,8 +414,8 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                 AtmosphereSettings sky=skySettings();{const AtmosphereSettings defaults;sky.enabled=true;sky.sunIntensity=defaults.sunIntensity;sky.sunSize=defaults.sunSize;}
                 const auto state=ComputeAtmosphere(sky);const auto image=AtmosphereEquirect(state,state.night>0?1024:512,sky.clouds);pipeline->SetEnvironmentImage(device,&image);
                 // Sun colour relative to the same sky's overhead sun: 1 at noon, red at sunset, 0 at night.
-                AtmosphereSettings zenith=sky;zenith.latitude=0;zenith.timeOfDay=12;zenith.dayOfYear=125;const auto reference=ComputeAtmosphere(zenith).sunIrradiance;const float scale=1/std::max(1e-6f,(reference.x+reference.y+reference.z)/3);
-                pipeline->SetSun(state.sunDirection,{state.sunIrradiance.x*scale,state.sunIrradiance.y*scale,state.sunIrradiance.z*scale});pipeline->SetNightSky(state.night*state.stars,state.starAngle);rasterNightEv=1.8f*state.night;
+                AtmosphereSettings zenith=sky;zenith.latitude=0;zenith.timeOfDay=12;zenith.dayOfYear=125;zenith.clouds=0;const auto reference=ComputeAtmosphere(zenith).sunIrradiance;const float scale=1/std::max(1e-6f,(reference.x+reference.y+reference.z)/3);
+                pipeline->SetSun(state.sunDirection,{state.sunIrradiance.x*scale,state.sunIrradiance.y*scale,state.sunIrradiance.z*scale});pipeline->SetNightSky(state.night*state.stars,state.starAngle);weatherSkyLight=skyLightOf(state);rasterNightEv=1.8f*state.night;
             }else{
                 std::shared_ptr<HdrImage> source=control.hdri?projectHdri():nullptr;
                 if(source){const auto image=TransformHdri(*source,control.hdriIntensity,control.hdriRotation);pipeline->SetEnvironmentImage(device,&image);}else pipeline->SetEnvironmentImage(device,nullptr);
@@ -735,7 +752,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                 }
                 status.fluidEmitters=fluid?fluid->EmitterCount():0;status.fluidBlocks=fluid?fluid->ActiveBlocks():0;status.fluidColliders=fluid?fluid->ColliderCount():0;
             }
-            /* RT sky clock: a running day re-lights the RT sky twice a second. */if(rtMode&&rtRenderer&&control.rtSky&&control.rtDayLength>0&&std::chrono::steady_clock::now()-rtSkyTime>std::chrono::milliseconds(500)){rtRenderer->SetAtmosphere(commandContext,skySettings());rtSkyTime=std::chrono::steady_clock::now();}if(!rtMode&&pipeline){updateRasterSky();updateBakedLighting();if(!control.autoExposure)pipeline->SetExposureEV((pipeline->HasBakedLighting()?control.bakedExposure:control.exposure)+rasterNightEv);}stepLightBake();status.bakedLightingActive=!rtMode&&pipeline&&pipeline->HasBakedLighting();
+            updateWeather(rtMode);/* RT sky clock: a running day re-lights the RT sky twice a second. */if(rtMode&&rtRenderer&&control.rtSky&&control.rtDayLength>0&&std::chrono::steady_clock::now()-rtSkyTime>std::chrono::milliseconds(500)){rtRenderer->SetAtmosphere(commandContext,skySettings());rtSkyTime=std::chrono::steady_clock::now();}if(!rtMode&&pipeline){updateRasterSky();updateBakedLighting();if(!control.autoExposure)pipeline->SetExposureEV((pipeline->HasBakedLighting()?control.bakedExposure:control.exposure)+rasterNightEv);}stepLightBake();status.bakedLightingActive=!rtMode&&pipeline&&pipeline->HasBakedLighting();
             const Scene& activeScene=host.authoring?authored:featureMode?features:galleryMode?gallery:scene;
             if (featureMode) features.LightAt(0).position.x=-3+std::sin(angle)*2;
             probeTimer+=deltaTime;

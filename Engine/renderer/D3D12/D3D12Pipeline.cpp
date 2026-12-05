@@ -374,6 +374,9 @@ namespace e999
         const auto fogComposeReferencePs=CompileShader(shaderPath,"FogComposeReferencePS","ps_5_1");
         fogPipeline.PS={fogComposeReferencePs->GetBufferPointer(),fogComposeReferencePs->GetBufferSize()};
         Check(m_Device->CreateGraphicsPipelineState(&fogPipeline,IID_PPV_ARGS(&m_FogComposeReferenceState)),"Fog compose reference PSO failed.");
+        {const auto precipitationPs=CompileShader(shaderPath,"PrecipitationPS","ps_5_1");fogBlend.BlendEnable=TRUE;fogBlend.SrcBlend=D3D12_BLEND_ONE;fogBlend.DestBlend=D3D12_BLEND_INV_SRC_ALPHA;
+         fogPipeline.PS={precipitationPs->GetBufferPointer(),precipitationPs->GetBufferSize()};Check(m_Device->CreateGraphicsPipelineState(&fogPipeline,IID_PPV_ARGS(&m_PrecipitationState)),"Precipitation PSO failed.");
+         fogBlend.SrcBlend=D3D12_BLEND_ONE;fogBlend.DestBlend=D3D12_BLEND_SRC_ALPHA;fogBlend.BlendEnable=FALSE;}
         auto aoPipeline = skyPipeline;
         aoPipeline.DSVFormat = DXGI_FORMAT_UNKNOWN;
         aoPipeline.RTVFormats[0] = DXGI_FORMAT_R16_FLOAT;
@@ -479,14 +482,15 @@ namespace e999
             IID_PPV_ARGS(m_Depth.GetAddressOf())), "Depth buffer creation failed.");
         device.GetDevice()->CreateDepthStencilView(m_Depth.Get(), nullptr,
             m_DsvHeap->GetCPUDescriptorHandleForHeapStart());
-        heap.NumDescriptors = 4;
+        heap.NumDescriptors = 5; // four sun cascades + the top-down rain cover map
         Check(device.GetDevice()->CreateDescriptorHeap(&heap,
             IID_PPV_ARGS(m_ShadowDsvHeap.GetAddressOf())), "Shadow depth heap creation failed.");
+        heap.NumDescriptors = 4;
         heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         Check(device.GetDevice()->CreateDescriptorHeap(&heap,
             IID_PPV_ARGS(m_ShadowSrvHeap.GetAddressOf())), "Shadow shader heap creation failed.");
-        depth.DepthOrArraySize = 4;
+        depth.DepthOrArraySize = 5;
         depth.Width = ShadowSize;
         depth.Height = ShadowSize;
         depth.Format = DXGI_FORMAT_R32_TYPELESS;
@@ -498,7 +502,7 @@ namespace e999
         shadowDsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
         shadowDsv.Texture2DArray.ArraySize = 1;
         auto cascadeDsv = m_ShadowDsvHeap->GetCPUDescriptorHandleForHeapStart();
-        for (UINT cascade = 0; cascade < 4; ++cascade)
+        for (UINT cascade = 0; cascade < 5; ++cascade)
         {
             shadowDsv.Texture2DArray.FirstArraySlice = cascade;
             m_Device->CreateDepthStencilView(m_ShadowMap.Get(), &shadowDsv, cascadeDsv);
@@ -509,7 +513,7 @@ namespace e999
         shadowSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
         shadowSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         shadowSrv.Texture2DArray.MipLevels = 1;
-        shadowSrv.Texture2DArray.ArraySize = 4;
+        shadowSrv.Texture2DArray.ArraySize = 5;
         device.GetDevice()->CreateShaderResourceView(m_ShadowMap.Get(), &shadowSrv,
             m_ShadowSrvHeap->GetCPUDescriptorHandleForHeapStart());
         auto localDepth = depth;
@@ -1024,7 +1028,7 @@ namespace e999
         srv.Texture2D.MipLevels = 1;
         srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
         srv.Texture2DArray.MipLevels = 1;
-        srv.Texture2DArray.ArraySize = 4;
+        srv.Texture2DArray.ArraySize = 5; // 4 sun cascades + the rain cover map
         m_Device->CreateShaderResourceView(m_ShadowMap.Get(), &srv, handle);
         srv = {};
         srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -1634,8 +1638,11 @@ namespace e999
         };
         struct GpuLight { XMFLOAT4 positionRange, colorIntensity, directionInner, outerType; };
         struct GpuDecal { XMFLOAT4X4 worldToDecal; XMFLOAT4 color,settings; };
-        struct LightConstants { XMFLOAT4 count; GpuLight lights[Scene::MaxRasterLights]; XMFLOAT4X4 matrices[LocalShadowSlices]; XMFLOAT4X4 cascades[4]; XMFLOAT4 splits; XMFLOAT4 options; XMFLOAT4 fogColorDensity; XMFLOAT4 fogHeight; XMFLOAT4 fogDistance; XMFLOAT4X4 frameViewProjection; XMFLOAT4 probePosition, probeMinimum, probeMaximum; XMFLOAT4 aoKernelOptions; XMFLOAT4 aoKernel[64]; XMFLOAT4 decalCount; GpuDecal decals[Scene::MaxDecals]; XMFLOAT4 sunLight, sunTint, bakedMinimum, bakedMaximum, bakedCells; } lightConstants{};
-        static_assert(sizeof(LightConstants) == 6720);
+        struct LightConstants { XMFLOAT4 count; GpuLight lights[Scene::MaxRasterLights]; XMFLOAT4X4 matrices[LocalShadowSlices]; XMFLOAT4X4 cascades[4]; XMFLOAT4 splits; XMFLOAT4 options; XMFLOAT4 fogColorDensity; XMFLOAT4 fogHeight; XMFLOAT4 fogDistance; XMFLOAT4X4 frameViewProjection; XMFLOAT4 probePosition, probeMinimum, probeMaximum; XMFLOAT4 aoKernelOptions; XMFLOAT4 aoKernel[64]; XMFLOAT4 decalCount; GpuDecal decals[Scene::MaxDecals]; XMFLOAT4 sunLight, sunTint, bakedMinimum, bakedMaximum, bakedCells; XMFLOAT4X4 rainMatrix; XMFLOAT4 weatherOptions, weatherFall, weatherLight; } lightConstants{};
+        static_assert(sizeof(LightConstants) == 6832); // the light buffer holds 6912 bytes
+        // Rain cover map: 96 m top-down depth around the camera (texel-snapped), shadow array slice 4.
+        {constexpr float extent=96,range=300;const float step=extent/float(ShadowSize);const float cx=std::floor(cameraPosition.x/step)*step,cz=std::floor(cameraPosition.z/step)*step,top=std::floor(cameraPosition.y/4)*4+150;
+         const auto view=XMMatrixLookAtLH(XMVectorSet(cx,top,cz,1),XMVectorSet(cx,top-1,cz,1),XMVectorSet(0,0,1,0));XMStoreFloat4x4(&m_RainMatrix,view*XMMatrixOrthographicLH(extent,extent,0,range));}
         if (m_DecalsEnabled)
             for (const auto& decal:scene.GetDecals())
             {
@@ -1668,6 +1675,7 @@ namespace e999
         std::memcpy(lightConstants.cascades, cascades, sizeof(cascades));
         lightConstants.splits = {splits[0], splits[1], splits[2], splits[3]};
         lightConstants.options = {m_CascadeDebug ? 1.0f : 0.0f, m_EnvironmentIntensity, m_SunIntensity, m_Environment.IsLocalEnabled() ? 1.0f : 0.0f};lightConstants.sunLight={m_SunDirection.x,m_SunDirection.y,m_SunDirection.z,0};lightConstants.sunTint={m_SunColor.x,m_SunColor.y,m_SunColor.z,1};lightConstants.bakedMinimum={m_BakedMinimum.x,m_BakedMinimum.y,m_BakedMinimum.z,0};lightConstants.bakedMaximum={m_BakedMaximum.x,m_BakedMaximum.y,m_BakedMaximum.z,m_BakedEnabled?1.f:0.f};lightConstants.bakedCells={float(m_BakedCells[0]),float(m_BakedCells[1]),float(m_BakedCells[2]),0};
+        {const auto& w=m_Weather;lightConstants.rainMatrix=m_RainMatrix;lightConstants.weatherOptions={w.wetness,w.snowCover,w.rain,w.time};lightConstants.weatherFall={w.rain,w.snow,w.puddles,w.Active()?1.f:0.f};lightConstants.weatherLight={w.light.x,w.light.y,w.light.z,0};}
         lightConstants.probePosition={m_ProbePosition.x,m_ProbePosition.y,m_ProbePosition.z,0};
         lightConstants.aoKernelOptions = {m_PrecomputedSsaoKernel ? 1.0f : 0.0f,static_cast<float>(m_SsaoSamples),static_cast<float>(m_SsrSteps),m_GtaoEnabled ? 1.f : 0.f};
         if(m_GtaoEnabled)
@@ -1857,7 +1865,30 @@ namespace e999
             }
             shadowDsv.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
         }
-        barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+        // Rain cover map (slice 4): what the sky sees straight down, for dry ground under roofs. Re-rendered when the
+        // casters or the (snapped) camera window change, and only while there is weather.
+        if (m_Weather.Active())
+        {
+            const bool cached = m_RainCacheValid && m_RainSignature==casterSignature && std::memcmp(&m_RainRendered, &m_RainMatrix, sizeof(XMFLOAT4X4))==0;
+            if (!cached)
+            {
+                auto rainDsv = m_ShadowDsvHeap->GetCPUDescriptorHandleForHeapStart();
+                rainDsv.ptr += 4 * m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+                list->ClearDepthStencilView(rainDsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+                list->OMSetRenderTargets(0, nullptr, FALSE, &rainDsv);
+                auto materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+                materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
+                resetBindings();
+                for (const auto& object : frameObjects)
+                {
+                    if (!object.hidden && !object.material.glass && !object.particles)
+                        drawObject(object, XMLoadFloat4x4(&m_RainMatrix), shadowState(object), materialHandle);
+                    materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
+                }
+                m_RainRendered = m_RainMatrix; m_RainSignature = casterSignature; m_RainCacheValid = true;
+            }
+        }
+        else m_RainCacheValid = false;        barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
         barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         list->ResourceBarrier(1, &barrier);
 
@@ -2267,7 +2298,18 @@ namespace e999
             else list->SetPipelineState(m_FogBlending ? m_FogState.Get() : m_FogReferenceState.Get());
             list->DrawInstanced(3,1,0,0);
         }
-        list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+        // Falling rain / snow over the lit scene (premultiplied, behind scene depth), before TAA and post.
+        if ((m_Weather.rain > 0 || m_Weather.snow > 0) && !m_CascadeDebug && !m_MotionDebug && !m_ProbeCapture)
+        {
+            list->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
+            copySceneDepth();
+            list->OMSetRenderTargets(1,&hdrRtv,FALSE,nullptr);
+            auto depthTable = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+            depthTable.ptr += static_cast<UINT64>(m_SrvDescriptorSize)*4;
+            list->SetGraphicsRootDescriptorTable(5,depthTable);
+            list->SetPipelineState(m_PrecipitationState.Get());
+            list->DrawInstanced(3,1,0,0);
+        }        list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
         if (m_ProbeCapture)
         {
             transition(m_HdrColor.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);

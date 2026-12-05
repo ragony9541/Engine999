@@ -383,7 +383,7 @@ if(E999_DXC)
     # skip unchanged shaders and let Ninja compile variants in parallel.
     # SDK shader headers live in version/commit-named out/deps folders; a new
     # SDK changes the include paths, so Ninja's command tracking rebuilds.
-    file(GLOB_RECURSE E999_DXR_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/*.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/*.hlsli")
+    file(GLOB_RECURSE E999_DXR_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/*.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/RayTracing/*.hlsli" "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/common/*.hlsli")
     list(APPEND E999_DXR_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Engine/renderer/D3D12/RtSceneLimits.h" "${CMAKE_CURRENT_SOURCE_DIR}/Engine/fluid/shaders/FluidFire.hlsli")
     set_property(GLOBAL APPEND PROPERTY JOB_POOLS dxr=12)
     # Arguments are the DXC command line; -Fo names the file placed in bin/Shaders.

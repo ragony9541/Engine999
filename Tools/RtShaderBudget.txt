@@ -17,7 +17,7 @@
 # path-tracing variants +3% with [loop] cloud code ([unroll] was +18%), Tone +56 KB; grown entries set to current + 2%.
 # 2026-12-04: ReSTIR DI BRDF-ray candidates (one VNDF ray, emitter binary search) +0.3..0.5%; variants over budget raised to
 # current + 2%. Zero Day 1600x900 FPS unchanged within noise.
-PureRt.cso 1038283
+PureRt.cso 1056911
 PureRtBloom.cso 9937
 PureRtDenoise.cso 6422
 # 2026-10-25: emissive triangle world-vertex cache pass (8288 B + 5%).
@@ -26,9 +26,9 @@ PureRtGiSpatial.cso 97900
 PureRtHistorySurface.cso 50900
 PureRtMotionBlur.cso 13322
 PureRtNrcComposite.cso 9472
-PureRtNrcQuery.cso 1043391
-PureRtNrcSer.cso 1111633
-PureRtNrcUpdate.cso 699708
+PureRtNrcQuery.cso 1061867
+PureRtNrcSer.cso 1130099
+PureRtNrcUpdate.cso 708244
 PureRtNrdComposite.cso 7700
 PureRtNtc.cso 1481007
 PureRtPtFinal.cso 368404
@@ -36,14 +36,14 @@ PureRtPtInitial.cso 139578
 PureRtPtSpatial.cso 1119013
 PureRtPtTemporal.cso 1124019
 PureRtReGir.cso 10488
-PureRtSer.cso 1103836
+PureRtSer.cso 1122650
 PureRtSharcClear.cso 6482
-PureRtSharcQuery.cso 1041318
+PureRtSharcQuery.cso 1059882
 PureRtSharcResolve.cso 8156
-PureRtSharcSer.cso 1108002
-PureRtSharcUpdate.cso 685877
+PureRtSharcSer.cso 1126698
+PureRtSharcUpdate.cso 692638
 # 2026-11-13: local exposure (pyramid log-luminance blend in ToneMain) +12% on Tone; current + 5%.
-PureRtTone.cso 71009
+PureRtTone.cso 73759
 PureRtExposure.cso 10300
 RtClusterPack.cso 4329
 RtHairResolve.cso 4587

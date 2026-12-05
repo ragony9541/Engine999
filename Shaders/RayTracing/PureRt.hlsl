@@ -74,6 +74,9 @@ cbuffer Frame : register(b0) {
     float4 cloudOptions; // coverage (0 off), density scale, shadow strength, wind offset x (RtCinema.hlsli)
     float4 cloudLayer; // wind offset z, time, base altitude, thickness
     float4 nightOptions; // night 0..1, star strength (night x graphics.stars), star field angle, unused
+    float4 weatherOptions; // surface wetness, snow cover, rain (ripples), time (s) - Shaders/common/Weather.hlsli
+    float4 weatherFall; // falling rain 0..1, falling snow 0..1, puddles 0..1, unused
+    float4 weatherLight; // radiance lighting rain streaks and snow flakes (rgb)
 };
 // Projected decals (C-7). rows: world -> unit box; color.a opacity; material: roughness,
 // metallic, normal strength, fade; textures: albedo / normal table slots; axisU/V for normals.
@@ -119,6 +122,10 @@ float Random(inout uint state) {
     return (state & 0xffffff)/16777216.0;
 }
 #include "../common/NightStars.hlsli"
+// Rain cover: a ray straight up from p hits a roof (anything opaque within 300 m).
+bool RtRoofAbove(float3 p){RayDesc up;up.Origin=p+float3(0,.05,0);up.Direction=float3(0,1,0);up.TMin=0;up.TMax=300;RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH|RAY_FLAG_FORCE_OPAQUE> q;q.TraceRayInline(scene,RAY_FLAG_NONE,1,up);q.Proceed();return q.CommittedStatus()!=COMMITTED_NOTHING;}
+#define WEATHER_COVERED(p) (i<3&&RtRoofAbove(p))
+#include "../common/Weather.hlsli"
 #include "RtNtcMaterial.hlsli"
 #include "RtTextureFilter.hlsli"
 // Physical sky radiance (B-6): lat-long LUT with sqrt latitude spacing in the last material
@@ -665,6 +672,8 @@ uint flags=(uint)o.uvMesh.w;
         if((flags&4)!=0){roughness=max(.045,roughness*materialSamples[2].r);}
         if((flags&8)!=0){metallic=saturate(metallic*materialSamples[3].r);}
         [branch]if(skyOptions.w>0&&(flags&16384)==0)ApplyDecals(p,geometricNormal,footprint,color,roughness,metallic,n);
+        // Weather on surfaces open to the sky (one up ray on the first two hits; deeper bounces count as open).
+        [branch]if((weatherOptions.x>0||weatherOptions.y>0)&&(flags&16384)==0){const float exposure=bounce<2&&RtRoofAbove(p+geometricNormal*.02)?0:1;WeatherSurface(p,geometricNormal,exposure,weatherOptions,weatherFall.z,color,roughness,metallic,n);if(dot(n,ray.Direction)>0)n=-n;}
         const float3 hitEmission=EmissionAt(o,uv,footprint);const float occlusion=OcclusionAt(o,uv,footprint);
         uint character=CharacterType(o);float3 characterTangent=CharacterTangent(n,p0,p1,p2,uv0,uv1,uv2);
         n=LayerNormals(o,uv,footprint,n,characterTangent);if(dot(n,ray.Direction)>0)n=-n;{const float3 along=characterTangent-n*dot(characterTangent,n);if(dot(along,along)>1e-8)characterTangent=normalize(along);}SetLobesAt(o,uv,footprint,n,characterTangent);
@@ -1137,7 +1146,12 @@ void ToonOutlineMain(uint3 dispatch:SV_DispatchThreadID){
 #include "RtLook.hlsli"
 [numthreads(8,8,1)]
 void ToneMain(uint3 dispatch:SV_DispatchThreadID){
-    uint2 pixel=dispatch.xy;if(any(pixel>=uint2(counts.zw)))return;const float2 uv=(float2(pixel)+.5)/counts.zw;float3 color=LensHdr(pixel)*SceneExposure();
+    uint2 pixel=dispatch.xy;if(any(pixel>=uint2(counts.zw)))return;const float2 uv=(float2(pixel)+.5)/counts.zw;float3 color=LensHdr(pixel);
+    // Falling rain / snow over the scene, hidden behind the first surface (depth at render resolution).
+    [branch]if(weatherFall.x>0||weatherFall.y>0){const uint2 source=min(uint2(uv*parameters.xy),uint2(parameters.xy)-1);const float viewZ=LinearRtDepth(depthImage[source]);const float2 ndc=uv*float2(2,-2)+float2(-1,1);const float4 far=mul(float4(ndc,1,1),inverseVp);const float3 dir=normalize(far.xyz/far.w-eye.xyz);
+        const float4 a=mul(float4(0,0,1,1),inverseVp),b=mul(float4(2/counts.w,0,1,1),inverseVp);const float pixelAngle=acos(saturate(dot(normalize(a.xyz/a.w-eye.xyz),normalize(b.xyz/b.w-eye.xyz))));
+        const float4 fall=Precipitation(eye.xyz,dir,viewZ/max(dot(dir,normalize(cameraForward.xyz)),.05),float3(weatherFall.xy,weatherOptions.w),weatherLight.rgb,pixelAngle);color=color*(1-fall.a)+fall.rgb;}
+    color*=SceneExposure();
     color*=LocalExposure(uv,color);
     if(postOptions.x>0){float3 bloom=0;for(uint level=0;level<6;++level)bloom+=BloomAt(level,uv);color+=bloom*(postOptions.x/6);}
     color=LookScene((color+LensFlare(uv))*Vignette(uv));

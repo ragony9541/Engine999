@@ -151,6 +151,12 @@ AtmosphereState ComputeAtmosphere(const AtmosphereSettings& s){
  for(unsigned x=0;x<width;++x){const auto top=state.lut[size_t(horizon)*width+x];
   for(unsigned y=0;y<horizon;++y){const double down=-AtmosphereLutDirection(x,y).y,t=std::clamp(down/.26,0.,1.),w=t*t*(3-2*t);auto& v=state.lut[size_t(y)*width+x];
    v={float(top.x+(v.x-top.x)*w),float(top.y+(v.y-top.y)*w),float(top.z+(v.z-top.z)*w),1};}}
+ // Overcast (clouds above 0.5, rain / snow weather): the deck hides the sun, so direct light and the cloud tops' sun term
+ // fade (15% left under full cover) and the sky behind the gaps turns grey and dimmer.
+ {const double t=std::clamp((double(s.clouds)-.5)/.5,0.,1.),overcast=t*t*(3-2*t);
+  if(overcast>0){const float direct=float(1-.85*overcast),grey=float(.65*overcast),dim=float(1-.35*overcast);
+   state.sunIrradiance={state.sunIrradiance.x*direct,state.sunIrradiance.y*direct,state.sunIrradiance.z*direct};
+   for(auto& v:state.lut){const float l=(v.x+v.y+v.z)/3;v={(v.x+(l-v.x)*grey)*dim,(v.y+(l-v.y)*grey)*dim,(v.z+(l-v.z)*grey)*dim,1};}}}
  return state;
 }
 }

@@ -12,6 +12,7 @@
 #include "Engine/renderer/resources/EnvironmentMap.h"
 #include "Engine/renderer/FluidPass.h"
 #include "Engine/renderer/scene/BakedLighting.h"
+#include "Engine/renderer/scene/Weather.h"
 
 namespace e999
 {
@@ -46,6 +47,8 @@ namespace e999
         // Raster lens / film filters 0..1 (0 = off): vignette, luminance film grain, chromatic aberration, sharpen.
         void SetFilters(float vignette, float grain, float chromaticAberration, float sharpen);
     // Night stars in the sky pass: strength = night x graphics.stars (0 = none), angle = star field turn (radians).
+    // Rain / snow / wet surfaces (Shaders/common/Weather.hlsli); a top-down rain cover map (shadow array slice 4) keeps roofed ground dry.
+    void SetWeather(const WeatherState& weather){m_Weather=weather;}
     void SetNightSky(float strength, float angle){m_NightStars=strength>0?2+std::round(std::min(strength,2.f)*1000)+std::fmod(std::max(angle,0.f)/6.2831853f,1.f)*.999f:1.f;}
         void SetExposureCompensation(float ev);
         void ConfigureDynamicProbe(const DirectX::XMFLOAT3& position, const DirectX::XMFLOAT3& minimum,
@@ -142,7 +145,7 @@ namespace e999
         UINT m_OcclusionCulled = 0, m_LodCount = 0;
         std::vector<unsigned> m_LodHistory;
         DirectX::XMFLOAT4 m_ColorGrade{0,0,1,1};
-        DirectX::XMFLOAT4 m_Filters{0,0,0,0};unsigned m_PostFrame=0;float m_NightStars=1;
+        DirectX::XMFLOAT4 m_Filters{0,0,0,0};unsigned m_PostFrame=0;float m_NightStars=1;WeatherState m_Weather;DirectX::XMFLOAT4X4 m_RainMatrix{},m_RainRendered{};bool m_RainCacheValid=false;std::uint64_t m_RainSignature=0;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_PrecipitationState;
         float m_ExposureCompensation = 0;
         Microsoft::WRL::ComPtr<ID3D12Resource> m_OitAccumulation, m_OitRevealage;
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_OitRtv, m_OitSrv;

@@ -275,6 +275,8 @@ def configure_graphics
   graphics.season = :autumn            # 계절(:spring / :summer / :autumn / :winter) 또는 graphics.day_of_year = 1..366
   graphics.day_length = 20.0           # 게임 하루 = 실제 20분. 해·달·별이 움직이고 날짜(달 모양)도 넘어감. 0 = 시간 정지
   graphics.clouds = 0.3
+  graphics.weather = :rain             # :clear / :cloudy / :rain / :storm / :snow / :blizzard. 비·눈·구름을 한꺼번에. 땅은 서서히 젖고(웅덩이) 눈은 서서히 쌓임
+  graphics.puddles = 0.6               # 웅덩이 양 0..1. graphics.rain / snow / wetness / snow_cover로 따로 조절
   graphics.rt.exposure = 0.5           # RT에서만 적용 (자동 노출 보정)
   graphics.raster.exposure = -0.3      # Raster에서만 적용
 end

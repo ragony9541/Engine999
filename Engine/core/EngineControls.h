@@ -25,7 +25,7 @@ struct EngineControls {
  bool rtOmm=false;unsigned rtOmmLevel=6;
  bool rtSer=false;bool rtNrc=false;float rtNrcBounds=1024.f,rtNrcThreshold=.1f,rtNrcLearningRate=.01f;unsigned rtNrcIterations=4; bool rtSharc=false;float rtSharcScale=64.f;
  bool rtAutoExposure=false,rtColorGrading=false;float rtAutoExposureSpeed=1.5f,rtSaturation=1,rtContrast=1,rtTemperature=0;bool rtLocalExposure=false;float rtLocalExposureStrength=.4f;
- bool rtSky=false;float rtTimeOfDay=10,rtSunAzimuth=0,rtLatitude=40,rtSunIntensity=1,rtSkyHaze=1,rtSunSize=.53f,rtClouds=0,rtDayOfYear=125,rtStars=1,rtDayLength=0;bool rtMoon=true;
+ bool rtSky=false;float rtTimeOfDay=10,rtSunAzimuth=0,rtLatitude=40,rtSunIntensity=1,rtSkyHaze=1,rtSunSize=.53f,rtClouds=0,rtDayOfYear=125,rtStars=1,rtDayLength=0,rtRain=0,rtSnow=0,rtWetness=-1,rtSnowCover=-1,rtPuddles=.6f;bool rtMoon=true;
  bool rtHdr=false;float rtHdrPaperWhite=200,rtHdrPeak=1000;
  // graphics.rt.look / film / camera / lens / volumetric clouds (Cinema.h).
  RtCinema rtCinema;
