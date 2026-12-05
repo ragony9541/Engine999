@@ -74,6 +74,8 @@ struct EngineControls {
  // XInput pads polled by the application; rumble (low, high 0..1) is set by scripts.
  std::array<GamepadState,GamepadInput::MaxPads> gamepads{};std::array<std::array<float,2>,GamepadInput::MaxPads> rumble{};
  std::uint64_t viewCamera=0;bool cameraScriptOwned=false;float gameFov=0;
+ // Script camera.focus (m, 0 = graphics.rt.focus_distance) and camera.shake: amplitude (m), frequency (Hz), seconds left.
+ float gameFocus=0;std::array<float,3> cameraShake{};
  bool gameCamera=false,cameraRequested=false;std::array<float,3> cameraEye{},cameraTarget{};
  float bloomStrength=.09f, exposure=-.3f, fogDensity=.0008f, fogStart=6.f;
  /* Raster filters (graphics.raster.color_grading / saturation / contrast / temperature / tint, vignette, film_grain,

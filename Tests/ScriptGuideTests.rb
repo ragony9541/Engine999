@@ -27,11 +27,11 @@ keys=StudioInput.new;guide.scan(/input\.(?:down|pressed)\?\(:([a-z0-9_]+)\)/).un
 need(keys.code(:f5)==116&&keys.code(:f12)==123&&keys.code(:escape)==27&&keys.code(:enter)==13&&keys.code(:e)==69&&keys.code('e')==69&&keys.code(:mouse_middle)==4,'Key names wrong')
 bad=begin;keys.code(:nope);false;rescue RuntimeError => error;error.message.include?(':f5');end;need(bad,'Unknown key message lacks the key list')
 Dir.mktmpdir do |folder|
-  entities={};physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=StudioState.new(folder,'guide');audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input);graphics=StudioGraphics.new
+  entities={};physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=StudioState.new(folder,'guide');audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;fx=StudioFx.new(physics,camera,scene,audio);sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input,fx,scene);graphics=StudioGraphics.new
   gameplay=StudioGameplay.new(entities,physics,input,scene,state,ui,skeletal)
   {'Player'=>[0,1,0],'Door'=>[1,1,0],'Crystal'=>[0,1,1],'Coin'=>[3,1,0]}.each_with_index { |(name,at),i| e=StudioEntity.new(i+1,at+[0,0,0]+[1,1,1]+[1,1,1]);e.name=name;entities[i+1]=e }
   extra=StudioEntity.new(9,[5,1,0]+[0,0,0]+[1,1,1]+[1,1,1]);extra.name='Coin';entities[9]=extra
-  make=->(entity) { StudioBehaviour.new(entity,graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay,net,sequencer) }
+  make=->(entity) { StudioBehaviour.new(entity,graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay,net,sequencer,fx) }
   host=make.(nil)
   need(host.find('Door').id==2&&host.find('None').nil?&&host.find_all('Coin').map(&:id)==[4,9]&&host.entity_by_id(3).name=='Crystal','find failed')
   need(host.add([1,2,3],[1,1,1])==[2,3,4]&&host.sub([1,2,3],[1,1,1])==[0,1,2]&&host.mul([1,2,3],2)==[2,4,6]&&host.length([3,4,0])==5&&host.distance([0,0,0],[0,3,4])==5,'Vector math wrong')

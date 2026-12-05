@@ -66,7 +66,7 @@ private:
  // Particle clouds published by physics become RT objects; a changed set rebuilds the scene.
  std::map<unsigned,std::shared_ptr<const Mesh>> m_ParticleMeshes;std::string m_ParticleSignature;
  // Visible water surface (physics.water visible: true): one quad over the area at y 0, moved to the water height each update.
- std::shared_ptr<const Mesh> m_WaterMesh;std::string m_WaterMeshKey;int m_WaterObject=-1;
+ std::shared_ptr<const Mesh> m_WaterMesh;std::string m_WaterMeshKey;int m_WaterObject=-1;bool m_Flashing=false;
  std::uint64_t m_Structure=0,m_Revision=0,m_Assets=0;bool m_LastRebuilt=false;bool m_TexturesWaiting=false;std::chrono::steady_clock::time_point m_TextureRebuild{};
  std::filesystem::path m_Root;
  // Characters advanced every N frames (AuthoringSession::RuntimeHint): frames skipped and time accumulated per pose.

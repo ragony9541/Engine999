@@ -266,7 +266,38 @@ end
   - `skippable: true`(기본)면 Escape나 게임패드 Start로 끝까지 건너뛴다. 남은 이벤트는 순서대로 실행한다.
   - `sequencer.skip` / `stop` / `playing?` / `time`을 제공한다.
   - 끝 콜백은 정상 종료와 건너뛰기에서 `true`, `stop`에서 `false`를 받는다.
-- **아직 없는 것**: 에디터 타임라인 편집기, 시퀀스 파일 저장, 카메라 셰이크·피사계 심도 키.
+- **샷 옵션**: `s.camera(0..4, ..., blend: 1, fov: [50, 35], focus: [6, 2], look: :forward)`
+  - `blend:` 초 동안 앞 카메라 위치에서 부드럽게 넘어온다(0 = 바로 컷).
+  - `fov:` / `focus:` [시작, 끝]은 샷 동안 바뀐다. focus는 RT 피사계 심도 초점(m)이라 `graphics.rt.dof = true`가 필요하다. 시퀀스가 끝나면 그래픽 값으로 돌아간다.
+  - `look: :forward`는 `path:` 레일을 따라가며 진행 방향을 본다(`target:` 없이).
+- **키프레임**: `s.keys(id, [{t: 0, position: [0, 0, 0]}, {t: 2, position: [4, 0, 0], rotation: [0, 1.57, 0], ease: :in_out}])`
+  - 채널은 position, rotation, scale, color(0..1), intensity(조명). 그 채널이 있는 키 사이를 보간하고, `ease:`는 뒤 키의 값이다.
+  - 첫 키 전과 마지막 키 뒤에는 그 값을 유지한다. 조명 세기는 `scene.light(id, intensity:)`로 보낸다.
+- **신호와 효과**:
+  - `s.signal(3, 'door_open')` → 모든 스크립트의 `def on_cue(name)`이 그 시각에 불린다.
+  - `s.fx(2, :explosion, position: [0, 1, 0])`, `s.shake(2, 0.3, frequency: 16, duration: 0.6)`.
+- **시퀀스 파일**: 에디터 Sequencer 창이 `Assets/Cutscenes/<이름>.e999seq`(JSON)로 저장한다. `sequencer.play('<이름>')`이 처음 부를 때 읽고, `sequencer.load('Assets/Cutscenes/intro.e999seq')`로 직접 읽을 수도 있다.
+  - 형식(version 1): `duration`, `skippable`, `letterbox`, `shots`(start, end, eye 또는 path, target, look, ease, blend, fov, focus), `keys`(id, keys), `clips`, `skeletal`, `sounds`(t, path, volume), `subtitles`(start, end, text), `fades`, `signals`(t, name), `fx`(t, effect, position, direction, scale), `shakes`(t, amplitude, frequency, duration).
+- **카메라 직접**: `camera.focus = 3.5`(0 = 그래픽 값), `camera.shake(0.2, frequency: 18, duration: 0.5)`(스크립트 카메라에만, 끝날수록 약해짐).
+
+## 시각 효과 (fx)
+
+한 번 부르면 파티클, 사라지는 섬광 조명, 카메라 흔들림, 소리가 함께 나온다.
+
+```ruby
+fx.play(:explosion, position: [0, 1, 0])
+fx.play(:blood_hit, position: hit, direction: normal, scale: 0.5)
+fx.play('Assets/FX/Boom.e999fx', position: p)
+scene.flash([0, 2, 0], color: [1, 0.6, 0.3], intensity: 300, range: 10, duration: 0.3)
+```
+
+- **프리셋**: `:explosion`, `:blood_hit`(바닥에 자국), `:magic`, `:sparks`, `:splash`. `fx.presets`가 목록이다.
+- **효과 파일** `.e999fx`(JSON, 에디터 VFX 창이 `Assets/FX`에 저장):
+  - `particles`: 최대 8개. `preset`(blood, paint, mud, water, sparks, dust) 또는 `system`(particle_system 설정)에 `count` 1..4096, `speed`, `spread`, `delay` 초, `offset`.
+  - `flash`: color, intensity 0..100000, range m, duration 초. `shake`: amplitude 0..2 m, frequency, duration. `sound`: path, volume.
+- **scale**: 개수·범위·섬광·흔들림을 함께 키운다(0.05..20). `direction`은 파티클이 튀는 방향이다.
+- 파티클 시스템은 프리셋/설정마다 한 번만 만든다(`fx_<preset>`). 스크립트의 시스템과 합쳐 8개 제한을 지킨다.
+- 섬광 조명은 64개까지, 그림자는 없다. 두 렌더러 모두 비춘다.
 
 ## 네트워킹
 

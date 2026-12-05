@@ -141,6 +141,9 @@ struct AuthoringSession {
  std::map<std::string,std::shared_ptr<ParticleCloud>> particles;
  // Stains and the water surface for the renderers (physics updates it in place); stainClear wipes the stains.
  std::shared_ptr<SurfaceEffects> effects=std::make_shared<SurfaceEffects>();bool stainClear=false;
+ // Short-lived point lights from scripts (fx.play explosions, muzzle flashes; FLASH command): start / duration on the effects
+ // clock, intensity falls off as (1 - age / duration)^2. At most 64; expired ones are dropped when a new one arrives.
+ struct FlashLight{std::array<float,3> position{},color{1,1,1};float intensity=0,range=1,start=0,duration=0;};std::vector<FlashLight> flashes;
  // Fluids (NVIDIA Flow): emitters by name from fluid.emitter; fluid.clear sets fluidReset.
  std::map<std::string,FluidEmitterSettings> fluidEmitters;bool fluidReset=false;
  std::uint64_t structure=1,revision=1,selected=0;

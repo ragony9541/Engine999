@@ -711,6 +711,14 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             camera.Move(control.forward,control.right,control.up,1.f);
             control.forward=control.right=control.up=control.yaw=control.pitch=0.f;
             if(control.cameraRequested){if(control.cameraCollision)control.cameraEye=physics.ResolveCamera(control.cameraTarget,control.cameraEye,control.cameraRadius,control.cameraIgnore);camera.LookAt({control.cameraEye[0],control.cameraEye[1],control.cameraEye[2]},{control.cameraTarget[0],control.cameraTarget[1],control.cameraTarget[2]});control.cameraRequested=false;}
+             /* camera.shake: smooth noise offsets of the script camera pose that fade out over the remaining time; the pose is
+                re-applied without the offset when it ends. */
+             {static auto shakeClock=std::chrono::steady_clock::now();const auto shakeNow=std::chrono::steady_clock::now();const float shakeDt=std::clamp(std::chrono::duration<float>(shakeNow-shakeClock).count(),0.f,.1f);shakeClock=shakeNow;static float shakeTime=0;static bool shaking=false;
+              auto& s=control.cameraShake;if(s[2]>0&&control.gameCamera){shakeTime+=shakeDt;s[2]=std::max(0.f,s[2]-shakeDt);const float fade=std::min(1.f,s[2]*2)*s[0],w=6.2831853f*s[1]*shakeTime;
+               const float ox=(std::sin(w)*.6f+std::sin(w*2.31f+1.7f)*.4f)*fade,oy=(std::sin(w*1.13f+.4f)*.6f+std::sin(w*2.77f+2.9f)*.4f)*fade,oz=(std::sin(w*.93f+2.2f)*.6f+std::sin(w*2.03f+.3f)*.4f)*fade*.5f;
+               camera.LookAt({control.cameraEye[0]+ox,control.cameraEye[1]+oy,control.cameraEye[2]+oz},{control.cameraTarget[0]+ox*.3f,control.cameraTarget[1]+oy*.3f,control.cameraTarget[2]+oz*.3f});shaking=true;}
+              else if(shaking){shaking=false;s={};if(control.gameCamera)camera.LookAt({control.cameraEye[0],control.cameraEye[1],control.cameraEye[2]},{control.cameraTarget[0],control.cameraTarget[1],control.cameraTarget[2]});}}
+             {static float lastFocus=0;if(rtRenderer&&(control.gameFocus>0||lastFocus>0))rtRenderer->SetDepthOfField(control.rtDof,control.gameFocus>0?control.gameFocus:control.rtFocusDistance,control.rtLensRadius);lastFocus=control.gameFocus;} // camera.focus overrides graphics.rt.focus_distance
             for(int key=0;key<256;++key){control.inputDown[key]=inputFocus&&Input::IsKeyDown(key);control.inputPressed[key]=inputFocus&&Input::IsKeyPressed(key);}
             // Clicks on visible UI nodes go to the UI (buttons raise ui.clicked?), not to the game.
             {POINT cursor{};GetCursorPos(&cursor);ScreenToClient(window.GetNativeHandle(),&cursor);const bool inside=inputFocus&&cursor.x>=0&&cursor.y>=0&&UINT(cursor.x)<width&&UINT(cursor.y)<height;

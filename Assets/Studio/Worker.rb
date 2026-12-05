@@ -617,6 +617,13 @@ class StudioCamera
   def look_at(eye,target);@follow=nil;@orbit=nil;@commands<<['CAMERA','look',*vector(eye),*vector(target)];end
   def follow(id,offset: [0,3,-6],target_offset: [0,0.5,0],collision:true,radius:0.2);raise "Camera radius must be 0.05..2" unless radius.is_a?(Numeric)&&radius.finite?&&radius.between?(0.05,2);@commands<<["CAMERA","collision",collision ? 1 : 0,radius,id];@entities.fetch(id);@orbit=nil;@eye=nil;@follow=[id,vector(offset).dup,vector(target_offset).dup];end
   def fov=(value);raise 'Camera FOV must be 10..120' unless value.is_a?(Numeric)&&value.finite?&&value>=10&&value<=120;@commands<<['CAMERA','fov',value];end
+  # Depth of field focus distance in metres for RT (needs graphics.rt.dof = true); 0 goes back to graphics.rt.focus_distance.
+  def focus=(value);raise 'Camera focus must be 0 or 0.05..10000 m' unless value.is_a?(Numeric)&&value.finite?&&(value==0||value.between?(0.05,10000));@commands<<['CAMERA','focus',value];end
+  # Shakes the script camera (look_at / follow / sequencer): amplitude in metres, fading out over duration seconds.
+  def shake(amplitude=0.2,frequency:18,duration:0.5)
+    raise 'Camera shake: amplitude 0..2 m, frequency 0.5..60 Hz, duration 0..30 s' unless [[amplitude,0,2],[frequency,0.5,60],[duration,0,30]].all? { |v,lo,hi| v.is_a?(Numeric)&&v.finite?&&v.between?(lo,hi) }
+    @commands<<['CAMERA','shake',amplitude,frequency,duration];self
+  end
   def removed(id);release if @follow&&@follow[0]==id;end
   def release;@follow=nil;@orbit=nil;@commands<<['CAMERA','free'];end
   # Sequencer: hand the camera to a cutscene and give it back (free camera if none was set).
@@ -672,6 +679,14 @@ class StudioScene
   attr_reader :commands
   def initialize;@commands=[];@next=0;@pending={};end
   def load(name);@commands<<['SCENE',name];end
+  # Light objects at run time: intensity (and colour via the object's entity.color). The editor value comes back on Stop.
+  def light(id,intensity:);raise 'Light intensity must be 0..100000' unless intensity.is_a?(Numeric)&&intensity.finite?&&intensity.between?(0,100000);raise 'Light needs an object id' unless id.is_a?(Integer)&&id>0;@commands<<['LIGHT',id,intensity];self;end
+  # A point light that fades out (explosions, muzzle flashes): colour 0..1, intensity, range in metres, duration in seconds.
+  def flash(position,color:[1,0.8,0.6],intensity:200,range:8,duration:0.3)
+    raise 'Flash needs finite XYZ' unless position.is_a?(Array)&&position.size==3&&position.all? { |v| v.is_a?(Numeric)&&v.finite?&&v.abs<=1_000_000 }
+    raise 'Flash: colour 0..1, intensity 0..100000, range 0.1..1000 m, duration 0.01..30 s' unless color.is_a?(Array)&&color.size==3&&color.all? { |v| v.is_a?(Numeric)&&v.between?(0,1) }&&[[intensity,0,100000],[range,0.1,1000],[duration,0.01,30]].all? { |v,lo,hi| v.is_a?(Numeric)&&v.finite?&&v.between?(lo,hi) }
+    @commands<<['FLASH',*position,*color,intensity,range,duration];self
+  end
   # from: id gives the spawned bodies that object's rotation and current motion (breakables use it for their pieces).
   def spawn(prefab,position: [0,0,0],from: nil);raise 'Spawn requires finite XYZ' unless position.size==3&&position.all? { |v| v.is_a?(Numeric)&&v.finite?&&v.abs<=1_000_000 };raise 'Spawn from: needs an object id' unless from.nil?||(from.is_a?(Integer)&&from>0);@next+=1;handle=StudioSpawn.new;@pending[@next]=handle;@commands<<['SPAWN',@next,prefab,*position,*(from ? [from] : [])];handle;end
   def resolve(token,id);handle=@pending.delete(token);handle.id=id if handle;end
@@ -813,8 +828,8 @@ module StudioScriptHelpers
 end
 class StudioBehaviour
   include StudioScriptHelpers
-  attr_reader :entity, :graphics, :physics, :input, :camera, :scene, :debug, :state, :audio, :ui, :animation, :skeletal, :gameplay, :net, :sequencer
-  def initialize(entity,graphics=nil,physics=nil,input=nil,camera=nil,scene=nil,debug=nil,state=nil,audio=nil,ui=nil,animation=nil,skeletal=nil,gameplay=nil,net=nil,sequencer=nil); @net=net;@sequencer=sequencer;@gameplay=gameplay;@entity=entity; @graphics=graphics; @physics=physics;@input=input;@camera=camera;@scene=scene;@debug=debug;@state=state;@audio=audio;@ui=ui;@animation=animation;@skeletal=skeletal; end
+  attr_reader :entity, :graphics, :physics, :input, :camera, :scene, :debug, :state, :audio, :ui, :animation, :skeletal, :gameplay, :net, :sequencer, :fx
+  def initialize(entity,graphics=nil,physics=nil,input=nil,camera=nil,scene=nil,debug=nil,state=nil,audio=nil,ui=nil,animation=nil,skeletal=nil,gameplay=nil,net=nil,sequencer=nil,fx=nil); @net=net;@sequencer=sequencer;@fx=fx;@gameplay=gameplay;@entity=entity; @graphics=graphics; @physics=physics;@input=input;@camera=camera;@scene=scene;@debug=debug;@state=state;@audio=audio;@ui=ui;@animation=animation;@skeletal=skeletal; end
   def nav;physics&.nav;end
   def fluid;physics&.fluid;end
   def cloth;physics&.cloth;end
@@ -850,6 +865,8 @@ class StudioBehaviour
   def on_trigger_enter(*ids); end
   def on_trigger_exit(*ids); end
   def on_joint_break(*handles); end
+  # sequencer s.signal(t, 'name'): every script's on_cue('name') runs at that time.
+  def on_cue(name); end
   def on_break(*args); end
 end
 # Script errors in plain words: the message, the project-script line that raised it (clicking the issue opens it in
@@ -919,7 +936,7 @@ module StudioScriptLoader
 end
 # on_collision(other) or on_collision(other, contact): the contact details go only to scripts that take them.
 contact_call=->(behaviour,other,contact){next unless behaviour;arity=behaviour.method(:on_collision).arity;(arity>=2||arity<=-3||(arity==-2&&contact)) ? behaviour.on_collision(other,contact) : behaviour.on_collision(other)}
-entities={}; behaviours={}; logs=[]; graphics=StudioGraphics.new; config=nil; physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input)
+entities={}; behaviours={}; logs=[]; graphics=StudioGraphics.new; config=nil; physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;fx=StudioFx.new(physics,camera,scene,audio);sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input,fx,scene);sequencer.cue_handler=->(name) { config&.on_cue(name);behaviours.each_value { |b| b.on_cue(name) } }
 $stdout=StudioOutput.new(logs)
 escape=->(value){value.to_s.gsub(/[\\\t\n\r]/) { |c| {"\\"=>"\\\\", "\t"=>"\\t", "\n"=>"\\n", "\r"=>""}[c] }}
 # Editor breakpoints (F9): when a script reaches a marked line the worker reports its local and
@@ -952,7 +969,7 @@ while (line=STDIN.gets)
     case command
     when 'RESET'
       debug_step=nil
-      entities={};behaviours={};script_paths={};config_path=nil;logs.clear;graphics=StudioGraphics.new;config=nil;physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input)
+      entities={};behaviours={};script_paths={};config_path=nil;logs.clear;graphics=StudioGraphics.new;config=nil;physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;fx=StudioFx.new(physics,camera,scene,audio);sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input,fx,scene);sequencer.cue_handler=->(name) { config&.on_cue(name);behaviours.each_value { |b| b.on_cue(name) } }
     when 'SERVICES'
       state=StudioState.new(fields[0],fields[1]);state.load;gameplay=StudioGameplay.new(entities,physics,input,scene,state,ui,skeletal)
     when 'STATE_RESTORE'
@@ -1020,12 +1037,12 @@ while (line=STDIN.gets)
       PreviewGraphics.load(fields[0],graphics)
       graphics.preview_scope=fields[1]=='2' ? :rt : fields[1]=='1' ? :raster : nil
     when 'CONFIG'
-      path=fields[0]; config_path=path; config=StudioBehaviour.new(nil,graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay,net,sequencer)
+      path=fields[0]; config_path=path; config=StudioBehaviour.new(nil,graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay,net,sequencer,fx)
       ui.root=File.dirname(File.dirname(File.expand_path(path)))
       StudioScriptLoader.run(config,File.read(path,encoding:'BOM|UTF-8'),path); config.configure_graphics; config.start
     when 'SCRIPT' 
       id=fields[0].to_i; path=fields[1]
-      behaviour=StudioBehaviour.new(entities.fetch(id),graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay,net,sequencer)
+      behaviour=StudioBehaviour.new(entities.fetch(id),graphics,physics,input,camera,scene,debug,state,audio,ui,animation,skeletal,gameplay,net,sequencer,fx)
       behaviour.instance_variable_set(:@__params,StudioBehaviour.params(fields[2]))
       StudioScriptLoader.run(behaviour,File.read(path,encoding:'UTF-8'),path)
       behaviour.start
@@ -1055,7 +1072,7 @@ while (line=STDIN.gets)
       config&.on_joint_break(h); behaviours[a]&.on_joint_break(h); behaviours[b]&.on_joint_break(h) if b!=0&&b!=a
     when 'TICK'
       dt=Float(fields[0]);break_hits.clear;ui.input_tick(input,dt);gameplay&.update(dt); config&.update(dt); behaviours.each_value { |b| b.update(dt) };physics.nav.update(dt)
-      sequencer.update(dt);animation.update(dt);skeletal.update(dt);camera.update(dt);camera.commands.each { |command| protocol.puts(command.join("\t")) };camera.commands.clear
+      sequencer.update(dt);fx.update(dt);animation.update(dt);skeletal.update(dt);camera.update(dt);camera.commands.each { |command| protocol.puts(command.join("\t")) };camera.commands.clear
       entities.each_value { |e| next unless e.changed?; protocol.puts(['ENTITY',e.id,*e.validate].join("\t")); e.mark_sent }
       unless logs.empty?; protocol.puts("LOG\t#{escape.call(logs.join)}"); end; logs.clear
       graphics.drain.each { |key,value| protocol.puts(['GRAPHICS',key,value=='' ? '-' : value].join("\t")) }

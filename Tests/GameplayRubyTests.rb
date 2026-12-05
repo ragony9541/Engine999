@@ -4,6 +4,7 @@ require_relative '../Assets/Studio/Gameplay'
 source=File.read(File.expand_path('../Assets/Studio/Worker.rb',__dir__),encoding:'UTF-8')
 eval(source[source.index('class StudioEntity')...source.index('class StudioGraphics')])
 eval(source[source.index('class StudioPhysicsHit')...source.index('class StudioSpawn')])
+eval(source[source.index('class StudioSpawn')...source.index('class StudioDebug')])
 eval(source[source.index('class StudioSkeletal')...source.index('class StudioBehaviour')])
 def need(ok,message);raise message unless ok;end
 entities={};[[1,[0,1,0]],[2,[0,1,1]],[3,[0,1,0.5]]].each { |id,p| entities[id]=StudioEntity.new(id,p+[0,0,0]+[1,1,1]+[1,1,1]) }
@@ -67,4 +68,27 @@ skip_now=true;sequencer.update(0.01);need(fired==[:a,:b]&&ended==true&&!sequence
 seq_camera.commands.clear;seq_camera.update(0.016);need(seq_camera.commands.any? { |c| c[0..1]==['CAMERA','look'] },'Follow camera not restored')
 [->{sequencer.define('bad',duration:0)},->{sequencer.define('bad',duration:2) { |s| s.camera(0..3,eye:[[0,0,0],[1,1,1]],target:[0,0,0]) }},->{sequencer.play('missing')},->{sequencer.define('bad',duration:2) { |s| s.fade(0..1,from:0,to:2) }}].each { |bad| rejected=false;begin;bad.call;rescue RuntimeError,KeyError;rejected=true;end;need(rejected,'Invalid sequence accepted') }
 puts 'Sequencer shots / spline / FOV / subtitles / letterbox / events / skip / camera restore passed.'
+fx_physics=StudioPhysics.new(entities);fx_scene=StudioScene.new;fx_camera=StudioCamera.new(entities);fx_audio=StudioAudio.new;fx=StudioFx.new(fx_physics,fx_camera,fx_scene,fx_audio)
+fx.play(:explosion,position:[0,1,0]);need(fx_physics.commands.any? { |c| c[0]=='PARTICLE_SYSTEM'&&c[1]=='fx_sparks' }&&fx_physics.commands.count { |c| c[0]=='PARTICLE_EMIT' }==1,'fx particles wrong')
+need(fx_scene.commands.any? { |c| c[0]=='FLASH'&&c[1..3]==[0,1,0] }&&fx_camera.commands.any? { |c| c[0..1]==['CAMERA','shake'] },'fx flash / shake missing')
+fx.update(0.05);need(fx_physics.commands.count { |c| c[0]=='PARTICLE_EMIT' }==2,'fx delayed particles not emitted');need(fx_physics.commands.any? { |c| c[0]=='FLUID_EMITTER'&&c[1].start_with?('fx_fire_') },'fx fire burst missing');fx.update(0.4);need(fx_physics.commands.any? { |c| c[0]=='FLUID_REMOVE' },'fx fire not removed')
+fx_physics.commands.clear;fx.play(:explosion,position:[1,1,1]);need(fx_physics.commands.none? { |c| c[0]=='PARTICLE_SYSTEM' },'fx systems made twice')
+fx.play(:magic,position:[0,0,0]);fx.play(:magic,position:[0,0,0]);need(fx_physics.commands.count { |c| c[0]=='PARTICLE_SYSTEM'&&c[1].start_with?('fx_c') }==1,'fx custom system not shared')
+[{'version'=>2},{'version'=>1,'particles'=>[{'preset'=>'nope'}]},{'version'=>1,'flash'=>{'color'=>[2,0,0]}},{'version'=>1,'particles'=>[{'system'=>{'bad'=>1}}]},{'version'=>1,'sound'=>{'path'=>'C:/x.wav'}}].each { |bad| rejected=false;begin;StudioFx.validate(bad);rescue RuntimeError;rejected=true;end;need(rejected,'Invalid effect accepted') }
+need(StudioFx.validate(StudioFx::PRESETS['explosion'])&&fx.presets.include?(:blood_hit),'fx presets invalid')
+cues=[];fx_seq_camera=StudioCamera.new(entities);fx_seq_scene=StudioScene.new;light_id=entities.keys.first
+seq2=StudioSequencer.new(entities,fx_seq_camera,StudioAnimation.new(entities),skeletal,audio,StudioUi.new,StudioInput.new,fx,fx_seq_scene);seq2.cue_handler=->(name) { cues<<name }
+seq2.define_from('json',{'version'=>1,'duration'=>4,'letterbox'=>false,
+  'shots'=>[{'start'=>0,'end'=>2,'eye'=>[[0,0,0],[2,0,0]],'target'=>[0,0,5]},{'start'=>2,'end'=>4,'path'=>[[10,0,0],[10,0,4],[10,0,8]],'look'=>'forward','blend'=>1,'fov'=>[50,30],'focus'=>[4,2]}],
+  'keys'=>[{'id'=>light_id,'keys'=>[{'t'=>0,'position'=>[0,0,0],'intensity'=>10},{'t'=>2,'position'=>[4,0,0],'intensity'=>30,'ease'=>'in_out'}]}],
+  'signals'=>[{'t'=>1,'name'=>'door'}],'fx'=>[{'t'=>1.5,'effect'=>'sparks','position'=>[0,0,0]}],'shakes'=>[{'t'=>3,'amplitude'=>0.1}]})
+seq2.play('json');seq2.update(1.0);need(entities[light_id].position.map { |v| v.round(6) }==[2,0,0]&&fx_seq_scene.commands.any? { |c| c==['LIGHT',light_id,20.0] },'Sequence keys wrong')
+need(cues==['door'],'Sequence signal not dispatched');seq2.update(0.6);need(fx_physics.commands.any? { |c| c[0]=='PARTICLE_SYSTEM'&&c[1]=='fx_sparks' }||fx_scene.commands.count { |c| c[0]=='FLASH' }>=3,'Sequence fx cue not played')
+seq2.update(0.9);look=fx_seq_camera.commands.select { |c| c[0..1]==['CAMERA','look'] }.last;need(look[2]>2&&look[2]<10,'Shot blend did not start from the previous camera')
+seq2.update(1.0);look=fx_seq_camera.commands.select { |c| c[0..1]==['CAMERA','look'] }.last;need((look[2]-10).abs<1e-6&&look[7]>look[4],'Rail look: :forward wrong')
+need(fx_seq_camera.commands.any? { |c| c[0..1]==['CAMERA','focus'] }&&fx_seq_camera.commands.any? { |c| c[0..1]==['CAMERA','fov'] }&&fx_seq_camera.commands.any? { |c| c[0..1]==['CAMERA','shake'] },'Shot fov / focus / shake missing')
+seq2.update(1.0);need(!seq2.playing?&&fx_seq_camera.commands.last(3).any? { |c| c==['CAMERA','focus',0] },'Focus not released after the sequence')
+[->{seq2.define_from('bad',{'version'=>1,'duration'=>2,'keys'=>[{'id'=>1,'keys'=>[{'t'=>3,'position'=>[0,0,0]}]}]})},->{seq2.define_from('bad',{'version'=>3,'duration'=>2})},->{seq2.define_from('bad',{'version'=>1,'duration'=>2,'shots'=>[{'start'=>0,'end'=>1,'eye'=>[[0,0,0],[1,0,0]],'target'=>[0,0,1],'fov'=>[5,50]}]})}].each { |bad| rejected=false;begin;bad.call;rescue RuntimeError,KeyError;rejected=true;end;need(rejected,'Invalid sequence file accepted') }
+fx_camera.commands.clear;rejected=false;begin;fx_camera.shake(5);rescue RuntimeError;rejected=true;end;need(rejected,'Invalid shake accepted');fx_camera.focus=3.5;need(fx_camera.commands==[['CAMERA','focus',3.5]],'Camera focus command wrong')
+puts 'fx presets / files / flash / shake, sequence keys / blend / rail / focus / signals / fx cues / .e999seq JSON passed.'
 puts 'Combat obstruction / factions / cooldown / death / reward once / inventory persistence / interaction LOS / dialogue / checkpoint / AI obstruction / smooth movement / dodge / orbit / audio lips / visemes passed.'

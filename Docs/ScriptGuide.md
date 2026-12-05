@@ -444,6 +444,12 @@ def start
     s.fade(0..1, from: 1, to: 0)
   end
   sequencer.play('intro')
+  fx.play(:sparks, position: [0, 1, 0])          # 파티클 + 섬광 + 흔들림 묶음 (:explosion, :blood_hit, :magic, :splash)
+end
+
+# 시퀀스의 s.signal(2, 'door') 시각에 불림
+def on_cue(name)
+  camera.shake(0.2) if name == 'door'
 end
 ```
 
