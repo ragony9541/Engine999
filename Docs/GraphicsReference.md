@@ -80,6 +80,10 @@ def configure_graphics
   graphics.raster.latitude = 40.0 # -89..89도.
   graphics.raster.sky_haze = 1.0 # 0..10. 대기 미립자(클수록 뿌옇고 노을이 짙음).
   graphics.raster.clouds = 0.0 # 0..1. 구름 덮임 정도(0 = 맑음). 하늘·환경광에 그려지며 그림자는 없음.
+  graphics.raster.day_of_year = 125.0 # 1..366. 날짜(계절). 태양 높이·낮 길이·달 모양이 따라감. graphics.season = :spring / :summer / :autumn / :winter 로도 지정(80 / 172 / 266 / 355, 북반구 기준, latitude < 0이면 계절이 반대).
+  graphics.raster.moon = true # 밤에 달이 뜨고 달빛(태양의 약 2%, 위상에 따라 15..100%)이 그림자 광원이 됨. 달빛이 대기에 산란해 달밤 하늘이 파랗게 됨.
+  graphics.raster.stars = 1.0 # 0..2. 별(화면 픽셀 단위로 셰이더에서 그림)과 은하수 밝기. 0 = 끔. 해가 지평선 아래 2..10도에서 서서히 나타나고 시간·날짜에 따라 회전.
+  graphics.raster.day_length = 0.0 # 0..1440분. 게임 하루가 실제 몇 분인지. 0 = 시간 정지. >0이면 time_of_day부터 시간이 흐르고 24시간마다 day_of_year가 하루씩 넘어감. Raster는 밤에 노출을 최대 +1.8 EV 자동으로 올림.
   graphics.raster.dynamic_probe = false # 동적 반사 프로브 갱신 (GPU 비용 증가).
   graphics.raster.fog = true # 거리 안개.
   graphics.raster.fog_density = 0.0008 # 소광 밀도 0..1. 낮추면 옅어짐.
@@ -249,6 +253,10 @@ def configure_graphics
   graphics.rt.sky_haze = 1.0 # 0..10. 대기 에어로졸(뿌연 정도, 해 주변 광륜).
   graphics.rt.sun_size = 0.53 # 0.1..5도. 태양 겉보기 지름. 클수록 그림자 가장자리가 부드러움.
   graphics.rt.clouds = 0.0 # 0..1. sky = true일 때 구름 덮임 정도. volumetric_clouds = true면 입체 구름층, false면 하늘 텍스처에 그린 평면 구름(1024x512, 바꿀 때 CPU 수 ms, 그림자 없음).
+  graphics.rt.day_of_year = 125.0 # 1..366. 날짜(계절): 태양 적위(±23.44도), 달 위상(29.53일 주기). graphics.season = :summer 등으로도 지정.
+  graphics.rt.moon = true # 밤에 달빛이 태양 슬롯을 대신함(부드러운 그림자, 산란된 달밤 하늘). 밤 자동 노출은 1.5 EV 어둡게 유지해 밤처럼 보임.
+  graphics.rt.stars = 1.0 # 0..2. 카메라 광선·거울 반사에 픽셀 단위 별, 하늘 텍스처에 은하수. 밤에는 하늘 텍스처가 1024x512로 커짐.
+  graphics.rt.day_length = 0.0 # 0..1440분. 게임 하루 길이. >0이면 하늘을 0.5초마다 다시 계산(CPU 수 ms).
   # 입체 구름(RT 전용, Horizon Zero Dawn 방식): 고도 1500~3300 m 구름층을 카메라 광선과 거울 반사에서 레이마칭하고, 햇빛에 구름 그림자를 줍니다.
   # 구름 그림자는 직사광, 안개(fog) 산란, ReSTIR에 모두 적용됩니다(태양 쪽 그림자 광선에 구름 투과율을 곱함). clouds > 0이어야 보입니다. 하늘이 보이는 픽셀마다 40단계 레이마칭이라 하늘이 넓은 화면일수록 무겁습니다(성능 수치는 아직 측정 전).
   # 켜면 하늘 텍스처에는 구름을 그리지 않아 흐린 날 하늘빛(간접광)은 맑은 하늘 기준입니다.

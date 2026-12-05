@@ -44,7 +44,7 @@ PureRtSharcSer.cso 1108002
 PureRtSharcUpdate.cso 685877
 # 2026-11-13: local exposure (pyramid log-luminance blend in ToneMain) +12% on Tone; current + 5%.
 PureRtTone.cso 71009
-PureRtExposure.cso 10118
+PureRtExposure.cso 10300
 RtClusterPack.cso 4329
 RtHairResolve.cso 4587
 RtHistoryProbe.cso 4154

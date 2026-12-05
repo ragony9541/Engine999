@@ -42,7 +42,7 @@ std::vector<DirectX::XMFLOAT4> CloudySkyLut(const AtmosphereState& a,float cloud
  ParallelChunks(size_t(height),8,[&](size_t begin,size_t end,size_t){
   for(size_t y=begin;y<end;++y)for(unsigned x=0;x<width;++x){
    const double u=(x+.5)/width,v=(y+.5)/height,s=v-.5,latitude=(s<0?-1:1)*(4*s*s)*Pi*.5,azimuth=(u-.5)*2*Pi;auto& t=lut[size_t(y)*width+x];
-   const auto c=CloudySky(a,{t.x,t.y,t.z},std::cos(latitude)*std::cos(azimuth),std::sin(latitude),std::cos(latitude)*std::sin(azimuth),clouds);t={c.x,c.y,c.z,1};}});
+   const double dx=std::cos(latitude)*std::cos(azimuth),dy=std::sin(latitude),dz=std::cos(latitude)*std::sin(azimuth);const auto c=CloudySky(a,{t.x,t.y,t.z},dx,dy,dz,clouds);const auto n=NightSky(a,dx,dy,dz);const float clear=1-.9f*clouds;t={c.x+n.x*clear,c.y+n.y*clear,c.z+n.z*clear,1};}});
  return lut;
 }
 HdrImage AtmosphereEquirect(const AtmosphereState& atmosphere,unsigned width,float clouds){
@@ -56,7 +56,7 @@ HdrImage AtmosphereEquirect(const AtmosphereState& atmosphere,unsigned width,flo
     const double latitude=std::asin(std::clamp(dy,-1.,1.))/(Pi*.5),u=std::atan2(dz,dx)/(2*Pi)+.5,v=.5+.5*(latitude<0?-1:1)*std::sqrt(std::abs(latitude));
     const Rgb c=Bilinear(u*W-.5,v*H-.5,W,H,[&](unsigned px,unsigned py){const auto& t=atmosphere.lut[size_t(py)*W+px];return Rgb{t.x,t.y,t.z};});
     const auto cloudy=CloudySky(atmosphere,{float(c.r),float(c.g),float(c.b)},dx,dy,dz,clouds);
-    const size_t i=(size_t(y)*image.width+x)*3;image.pixels[i]=cloudy.x;image.pixels[i+1]=cloudy.y;image.pixels[i+2]=cloudy.z;}}});
+    const auto n=NightSky(atmosphere,dx,dy,dz);const float clear=1-.9f*clouds;const size_t i=(size_t(y)*image.width+x)*3;image.pixels[i]=cloudy.x+n.x*clear;image.pixels[i+1]=cloudy.y+n.y*clear;image.pixels[i+2]=cloudy.z+n.z*clear;}}});
  return image;
 }
 std::vector<DirectX::XMFLOAT4> HdriSkyLut(const HdrImage& image,unsigned width,unsigned height,float intensity,float rotation){

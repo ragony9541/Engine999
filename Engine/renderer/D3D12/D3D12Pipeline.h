@@ -3,6 +3,8 @@
 #include "D3D12Device.h"
 #include "Engine/assets/E999File.h"
 #include <DirectXMath.h>
+#include <algorithm>
+#include <cmath>
 #include <vector>
 #include <array>
 #include <memory>
@@ -43,6 +45,8 @@ namespace e999
         void SetColorGrade(float temperature, float tint, float saturation, float contrast);
         // Raster lens / film filters 0..1 (0 = off): vignette, luminance film grain, chromatic aberration, sharpen.
         void SetFilters(float vignette, float grain, float chromaticAberration, float sharpen);
+    // Night stars in the sky pass: strength = night x graphics.stars (0 = none), angle = star field turn (radians).
+    void SetNightSky(float strength, float angle){m_NightStars=strength>0?2+std::round(std::min(strength,2.f)*1000)+std::fmod(std::max(angle,0.f)/6.2831853f,1.f)*.999f:1.f;}
         void SetExposureCompensation(float ev);
         void ConfigureDynamicProbe(const DirectX::XMFLOAT3& position, const DirectX::XMFLOAT3& minimum,
             const DirectX::XMFLOAT3& maximum, int probeIndex = -1);
@@ -138,7 +142,7 @@ namespace e999
         UINT m_OcclusionCulled = 0, m_LodCount = 0;
         std::vector<unsigned> m_LodHistory;
         DirectX::XMFLOAT4 m_ColorGrade{0,0,1,1};
-        DirectX::XMFLOAT4 m_Filters{0,0,0,0};unsigned m_PostFrame=0;
+        DirectX::XMFLOAT4 m_Filters{0,0,0,0};unsigned m_PostFrame=0;float m_NightStars=1;
         float m_ExposureCompensation = 0;
         Microsoft::WRL::ComPtr<ID3D12Resource> m_OitAccumulation, m_OitRevealage;
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_OitRtv, m_OitSrv;

@@ -98,8 +98,8 @@ struct LightGpu { XMFLOAT4 positionRange,colorIntensity,directionInner,options; 
 // strength, fade, texture slots, and the box's world U/V axes for normal mapping. 128 bytes.
 struct DecalGpu { XMFLOAT4 rows[3]; XMFLOAT4 color,material; XMUINT4 textures; XMFLOAT4 axisU,axisV; };
 static_assert(sizeof(DecalGpu)==128);
-struct FrameGpu { XMFLOAT4X4 inverse; XMFLOAT4 eye,parameters; XMFLOAT4 counts;XMFLOAT4X4 current,previous;XMFLOAT4 jitter,previousEye,pathOptions,lightingOptions,diOptions; XMFLOAT4 giOptions,postOptions,fogOptions,cameraForward,nrdOptions,regirOptions,ptOptions,lensOptions,motionOptions,volumeOptions,glassOptions,sharcOptions,skinOptions,exposureOptions,gradeOptions,sunDirection,sunIrradiance,skyOptions,hdrOptions,fluidOptions,toonOptions,cinemaLook,cinemaLens,cinemaFlare,cinemaBokeh,cloudOptions,cloudLayer; };
-static_assert(sizeof(ObjectGpu)==368 && sizeof(LightGpu)==64 && sizeof(FrameGpu)==752);
+struct FrameGpu { XMFLOAT4X4 inverse; XMFLOAT4 eye,parameters; XMFLOAT4 counts;XMFLOAT4X4 current,previous;XMFLOAT4 jitter,previousEye,pathOptions,lightingOptions,diOptions; XMFLOAT4 giOptions,postOptions,fogOptions,cameraForward,nrdOptions,regirOptions,ptOptions,lensOptions,motionOptions,volumeOptions,glassOptions,sharcOptions,skinOptions,exposureOptions,gradeOptions,sunDirection,sunIrradiance,skyOptions,hdrOptions,fluidOptions,toonOptions,cinemaLook,cinemaLens,cinemaFlare,cinemaBokeh,cloudOptions,cloudLayer,nightOptions; };
+static_assert(sizeof(ObjectGpu)==368 && sizeof(LightGpu)==64 && sizeof(FrameGpu)==768);
 }
 D3D12RtRenderer::D3D12RtRenderer(const D3D12Device& device,bool omm,UINT ommLevel):m_Device(device.GetDevice()),m_Dlss(device.Dlss()),m_Omm(omm),m_OmmLevel(ommLevel) {
     if(ommLevel>8)throw std::invalid_argument("OMM subdivision level must be 0..8");
@@ -458,7 +458,7 @@ void D3D12RtRenderer::SetHdr(bool enabled,float paperWhite,float peak){
 void D3D12RtRenderer::SetAtmosphere(const AtmosphereSettings& settings){
     ValidateAtmosphere(settings);if(settings==m_AtmosphereSettings)return;
     const bool toggled=settings.enabled!=m_AtmosphereSettings.enabled;m_AtmosphereSettings=settings;m_Atmosphere=ComputeAtmosphere(settings);++m_AtmosphereUpdates;
-    EnsureSkySize(nullptr);m_CloudLut=CloudyAtmosphere()?CloudySkyLut(m_Atmosphere,settings.clouds,m_SkyWidth,m_SkyHeight):std::vector<XMFLOAT4>{};
+    EnsureSkySize(nullptr);m_CloudLut=CloudyAtmosphere()?CloudySkyLut(m_Atmosphere,m_Cinema.volumetricClouds?0.f:settings.clouds,m_SkyWidth,m_SkyHeight):std::vector<XMFLOAT4>{};
     m_Samples=0;if(toggled){m_HasHistory=false;m_Serial=0;}}
 void D3D12RtRenderer::SetAtmosphere(D3D12CommandContext& context,const AtmosphereSettings& settings){
     ValidateAtmosphere(settings);if(settings==m_AtmosphereSettings)return;
@@ -467,7 +467,9 @@ void D3D12RtRenderer::SetAtmosphere(D3D12CommandContext& context,const Atmospher
 void D3D12RtRenderer::EnsureSkySize(D3D12CommandContext* context){
     const bool large=HdriActive()||CloudyAtmosphere();const UINT width=large?1024u:AtmosphereState::LutWidth,height=large?512u:AtmosphereState::LutHeight;
     if(width==m_SkyWidth&&height==m_SkyHeight)return;
-    if(!context&&!large)return; // keep the large texture; the LUT is resized on upload
+    // Keep the current texture when only the night asks for the large one (the Milky Way is smooth; stars are drawn per pixel).
+    const bool required=HdriActive()||(m_AtmosphereSettings.enabled&&m_AtmosphereSettings.clouds>0&&!m_Cinema.volumetricClouds);
+    if(!context&&(!large||!required))return; // keep the large texture; the LUT is resized on upload
     if(!context)throw std::logic_error("RT sky clouds/HDRI change the sky texture size: use SetAtmosphere(context, settings) / SetHdri.");
     context->WaitForGpu();CreateSkyResources(width,height);}
 void D3D12RtRenderer::CreateSkyResources(UINT width,UINT height){
@@ -483,7 +485,7 @@ void D3D12RtRenderer::SetHdri(D3D12CommandContext& context,std::shared_ptr<const
     if(image==m_Hdri&&intensity==m_HdriIntensity&&rotation==m_HdriRotation)return;
     std::vector<XMFLOAT4> lut;if(image)lut=HdriSkyLut(*image,1024,512,intensity,rotation);
     context.WaitForGpu();m_Hdri=std::move(image);m_HdriIntensity=intensity;m_HdriRotation=rotation;m_HdriLut=std::move(lut);EnsureSkySize(&context);
-    if(CloudyAtmosphere())m_CloudLut=CloudySkyLut(m_Atmosphere,m_AtmosphereSettings.clouds,m_SkyWidth,m_SkyHeight);
+    if(CloudyAtmosphere())m_CloudLut=CloudySkyLut(m_Atmosphere,m_Cinema.volumetricClouds?0.f:m_AtmosphereSettings.clouds,m_SkyWidth,m_SkyHeight);
     ++m_AtmosphereUpdates;m_Samples=0;m_HasHistory=false;m_Serial=0;
 }
 void D3D12RtRenderer::SetExposureEV(float ev) { if(!std::isfinite(ev)) throw std::invalid_argument("RT exposure must be finite."); m_ExposureEV=std::clamp(ev,-5.f,5.f); }
@@ -569,7 +571,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
      const float coverage=c.volumetricClouds&&m_AtmosphereSettings.enabled?m_AtmosphereSettings.clouds:0.f;
      frame.cloudOptions={coverage,c.cloudDensity,c.cloudShadow,m_WindTime*c.cloudWind};frame.cloudLayer={m_WindTime*c.cloudWind*.35f,m_WindTime,1500,1800};}
     {const bool hdri=HdriActive(),sky=m_AtmosphereSettings.enabled||hdri;const auto& a=m_Atmosphere;const bool sun=m_AtmosphereSettings.enabled&&(a.sunIrradiance.x+a.sunIrradiance.y+a.sunIrradiance.z)>0;
-     frame.sunDirection={a.sunDirection.x,a.sunDirection.y,a.sunDirection.z,a.sunCosine};frame.sunIrradiance={a.sunIrradiance.x,a.sunIrradiance.y,a.sunIrradiance.z,sun?1.f:0.f};frame.skyOptions={sky?1.f:0.f,float(m_SkyWidth),float(m_SkyHeight),0};
+     frame.sunDirection={a.sunDirection.x,a.sunDirection.y,a.sunDirection.z,a.sunCosine};frame.sunIrradiance={a.sunIrradiance.x,a.sunIrradiance.y,a.sunIrradiance.z,sun?1.f:0.f};frame.skyOptions={sky?1.f:0.f,float(m_SkyWidth),float(m_SkyHeight),0};{const float night=m_AtmosphereSettings.enabled?a.night:0.f;frame.nightOptions={night,night*a.stars,a.starAngle,0};}
      // Projected decals (skyOptions.w = count). Decals whose maps were not prepared draw untextured.
      {std::array<DecalGpu,RT_MAX_DECALS> decals{};UINT count=0;const auto slotOf=[&](const std::shared_ptr<const Texture>& map){auto found=map?m_DecalSlots.find(map.get()):m_DecalSlots.end();return found==m_DecalSlots.end()?RT_NO_TEXTURE:found->second;};
       for(auto& source:scene.GetProjectedDecals()){if(count>=RT_MAX_DECALS)break;const auto world=XMLoadFloat4x4(&source.world);XMVECTOR determinant;const auto inverse=XMMatrixInverse(&determinant,world);if(std::abs(XMVectorGetX(determinant))<1e-12f)continue;

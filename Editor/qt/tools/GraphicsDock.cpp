@@ -95,7 +95,7 @@ QDockWidget* CreateGraphicsDock(QWidget* parent,ProjectDocument& project,EngineC
  auto save=[edit,&controls](const QString& scope,const QString& key,const QString& value){if(key.isEmpty())return;
   const QStringList scopes=scope=="both"?QStringList{"raster","rt"}:scope=="active"?QStringList{controls.renderer==RendererMode::RayTracing?"rt":"raster"}:QStringList{scope};
   edit([scopes,scope,key,value](QString source){auto targets=scopes;
-    if(scope=="both"&&QStringList{"sky","time_of_day","sun_azimuth","latitude","sky_haze","clouds"}.contains(key)&&QRegularExpression("(?m)^[ \\t]*graphics\\."+QRegularExpression::escape(key)+"[ \\t]*=").match(source).hasMatch()){
+    if(scope=="both"&&QStringList{"sky","time_of_day","sun_azimuth","latitude","sky_haze","clouds","day_of_year","moon","stars","day_length"}.contains(key)&&QRegularExpression("(?m)^[ \\t]*graphics\\."+QRegularExpression::escape(key)+"[ \\t]*=").match(source).hasMatch()){
      targets={QString()};for(const auto& s:scopes)if(QRegularExpression("(?m)^[ \\t]*graphics\\."+s+"\\."+QRegularExpression::escape(key)+"[ \\t]*=").match(source).hasMatch())targets<<s;}
     for(const auto& s:targets){
     // Leaving a box without a change must not rewrite "0.0" as "0" (and reload a running game) - skip equal values.
@@ -138,6 +138,14 @@ QDockWidget* CreateGraphicsDock(QWidget* parent,ProjectDocument& project,EngineC
  auto* sky=section("Sky and time of day","sun","graphicsSectionSky");
  sky->addRow("Physical sky",check("graphicsSky","Rayleigh / Mie sky, sun follows the time of day",controls.rtSky,"both","sky"));
  sky->addRow("Time of day (h)",spin("graphicsTimeOfDay",0,24,2,.25,controls.rtTimeOfDay,"both","time_of_day"));sky->addRow("Sun direction (deg)",spin("graphicsSunAzimuth",0,360,1,5,controls.rtSunAzimuth,"both","sun_azimuth"));
+ sky->addRow("Day of year",spin("graphicsDayOfYear",1,366,0,1,controls.rtDayOfYear,"both","day_of_year"));
+ {auto* season=new QComboBox(host);season->setObjectName("graphicsSeason");season->addItems({"Pick a season...","Spring (day 80)","Summer (day 172)","Autumn (day 266)","Winter (day 355)"});
+  season->setToolTip("Sets Day of year: sun height, day length and moon phase follow it (northern hemisphere; a negative latitude flips the seasons).");sky->addRow("Season",season);
+  QObject::connect(season,qOverload<int>(&QComboBox::activated),dock,[season,dock,save,&controls](int index){if(index<1)return;const float days[]{80,172,266,355};controls.rtDayOfYear=days[index-1];controls.Changed();
+   if(auto* day=dock->findChild<QDoubleSpinBox*>("graphicsDayOfYear")){const QSignalBlocker block(day);day->setValue(controls.rtDayOfYear);}save("both","day_of_year",QString::number(controls.rtDayOfYear,'f',1));const QSignalBlocker block(season);season->setCurrentIndex(0);});}
+ sky->addRow("Day length (min)",spin("graphicsDayLength",0,1440,1,1,controls.rtDayLength,"both","day_length"));
+ sky->addRow("Night sky",check("graphicsMoon","Moon (lights the night, phase follows the day of year)",controls.rtMoon,"both","moon"));
+ sky->addRow("Stars and Milky Way",spin("graphicsStars",0,2,2,.1,controls.rtStars,"both","stars"));
  sky->addRow("Clouds",spin("graphicsClouds",0,1,2,.05,controls.rtClouds,"both","clouds"));sky->addRow("Haze",spin("graphicsHaze",0,10,2,.1,controls.rtSkyHaze,"both","sky_haze"));
  auto* light=section("Exposure, bloom and fog","graphics","graphicsSectionExposure");light->addRow("Exposure, raster (EV)",spin("graphicsExposure",-10,10,2,.1,controls.exposure,"raster","exposure"));
  light->addRow("Exposure, RT (EV)",spin("graphicsRtExposure",-10,10,2,.1,controls.rtExposure,"rt","exposure"));
@@ -220,7 +228,7 @@ void UpdateGraphicsDock(QDockWidget* dock,const EngineStatus& status,const Engin
  number("graphicsBloomStrength",controls.bloomStrength);number("graphicsFogDensity",controls.fogDensity);number("graphicsExposure",controls.exposure);number("graphicsBakedExposure",controls.bakedExposure);number("graphicsEnvironment",controls.environment);number("graphicsSun",controls.sun);
  box("graphicsGrading",controls.rasterGrading);number("graphicsSaturation",controls.rasterSaturation);number("graphicsContrast",controls.rasterContrast);number("graphicsTemperature",controls.rasterTemperature);number("graphicsTint",controls.rasterTint);number("graphicsVignette",controls.vignette);number("graphicsGrain",controls.rasterGrain);number("graphicsAberration",controls.chromaticAberration);number("graphicsSharpen",controls.sharpen);
  for(auto [name,value]:{std::pair<const char*,unsigned>{"graphicsRtLook",controls.rtCinema.look},{"graphicsRtFilm",controls.rtCinema.film}})if(auto* combo=dock->findChild<QComboBox*>(name);combo&&!combo->view()->isVisible()&&combo->currentIndex()!=int(value)){const QSignalBlocker block(combo);combo->setCurrentIndex(int(value));}
- number("graphicsTimeOfDay",controls.rtTimeOfDay);number("graphicsSunAzimuth",controls.rtSunAzimuth);number("graphicsClouds",controls.rtClouds);number("graphicsHaze",controls.rtSkyHaze);number("graphicsHdriIntensity",controls.hdriIntensity);number("graphicsHdriRotation",controls.hdriRotation);number("graphicsBakeSpacing",controls.bakeSpacing);
+ number("graphicsTimeOfDay",controls.rtTimeOfDay);number("graphicsSunAzimuth",controls.rtSunAzimuth);number("graphicsClouds",controls.rtClouds);number("graphicsDayOfYear",controls.rtDayOfYear);number("graphicsDayLength",controls.rtDayLength);number("graphicsStars",controls.rtStars);box("graphicsMoon",controls.rtMoon);number("graphicsHaze",controls.rtSkyHaze);number("graphicsHdriIntensity",controls.hdriIntensity);number("graphicsHdriRotation",controls.hdriRotation);number("graphicsBakeSpacing",controls.bakeSpacing);
  if(auto* map=dock->findChild<QComboBox*>("graphicsHdriMap");map&&!map->view()->isVisible()){const int index=map->findData(QString::fromUtf8(controls.hdriMap.c_str()));if(index>=0&&index!=map->currentIndex()){const QSignalBlocker block(map);map->setCurrentIndex(index);}}
  if(auto* label=dock->findChild<QLabel*>("graphicsBakeStatus"))label->setText(status.bakeProgress>=0&&status.bakeProgress<1?QString("Baking... %1%").arg(int(status.bakeProgress*100)):status.bakedLightingActive?"Baked lighting active in the raster renderer.":controls.bakedLighting?"No bake for this scene yet (raster uses environment light).":"Baked lighting off.");
  if(auto* bake=dock->findChild<QPushButton*>("graphicsBake"))bake->setEnabled(!(status.bakeProgress>=0&&status.bakeProgress<1));

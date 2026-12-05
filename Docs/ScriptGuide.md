@@ -272,6 +272,8 @@ def configure_graphics
   graphics.target_fps = 60             # auto_quality가 맞추는 FPS (20..240)
   graphics.resolution = :window        # 창/뷰포트 크기를 따름. 고정하려면 [2560, 1440]
   graphics.time_of_day = 18.0          # 장면 분위기: 하늘·시간은 Raster와 RT에 함께 적용
+  graphics.season = :autumn            # 계절(:spring / :summer / :autumn / :winter) 또는 graphics.day_of_year = 1..366
+  graphics.day_length = 20.0           # 게임 하루 = 실제 20분. 해·달·별이 움직이고 날짜(달 모양)도 넘어감. 0 = 시간 정지
   graphics.clouds = 0.3
   graphics.rt.exposure = 0.5           # RT에서만 적용 (자동 노출 보정)
   graphics.raster.exposure = -0.3      # Raster에서만 적용

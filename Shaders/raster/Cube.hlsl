@@ -322,11 +322,39 @@ SkyInput SkyVS(uint id : SV_VertexID)
     return output;
 }
 
+// Copy of Shaders/common/NightStars.hlsli (this file is compiled alone at run time): keep the two in step.
+uint NightStarHash(int3 c){uint h=uint(c.x)*73856093u^uint(c.y)*19349663u^uint(c.z)*83492791u;h^=h>>13;h*=0x5bd1e995u;h^=h>>15;return h;}
+float NightStarUnit(uint h){return float(h&0xffffffu)/16777215.0;}
+// d: unit view direction. strength: night x graphics.stars (0 = none). pixelAngle: radians per pixel.
+float3 NightStars(float3 d,float starAngle,float strength,float pixelAngle){
+    if(strength<=0||d.y<-.02)return 0;
+    const float c=cos(starAngle),s=sin(starAngle);const float3 r=float3(d.x*c-d.z*s,d.y,d.x*s+d.z*c);
+    const float K=200;const int3 cell=int3(floor(r*K));const uint h=NightStarHash(cell);
+    if(NightStarUnit(h)<=.992)return 0;
+    const float3 offset=float3(NightStarUnit(h*747796405u),NightStarUnit(h*2891336453u),NightStarUnit(h*1181783497u))*.5+.25;
+    const float3 star=normalize((float3(cell)+offset)/K);
+    const float radius=clamp(pixelAngle*1.25,2e-5,.25/K),distance=length(cross(r,star));
+    float k=saturate(1-distance/radius);k*=k;if(k<=0)return 0;
+    // Few bright stars, many faint ones; blue-white to orange by a second hash.
+    const float bright=pow(NightStarUnit(h*2654435761u),9)*9+.3,tint=NightStarUnit(h*40503u);
+    const float3 color=float3(.8+.35*tint,.95,1.2-.4*tint);
+    const float horizon=saturate((d.y+.02)/.12);
+    return color*(bright*k*strength*horizon);
+}
+
 float4 SkyPS(SkyInput input) : SV_TARGET
 {
     float4 position = mul(float4(input.ndc, 1, 1), inverseViewProjection);
     float3 direction = normalize(position.xyz / position.w - skyCameraPosition.xyz);
-    return float4(StoreHDR(environmentMap.SampleLevel(environmentSampler, direction, 0).rgb), 1);
+    float3 sky = environmentMap.SampleLevel(environmentSampler, direction, 0).rgb;
+    // skyCameraPosition.w >= 2 carries the night stars: 2 + round(strength x 1000) + star angle / 2 pi (D3D12Pipeline::SetNightSky).
+    [branch] if (skyCameraPosition.w >= 2)
+    {
+        const float packed = skyCameraPosition.w - 2, strength = floor(packed) / 1000, angle = frac(packed) * 6.2831853;
+        const float pixelAngle = max(length(ddx(direction)), length(ddy(direction)));
+        sky += NightStars(direction, angle, strength, pixelAngle);
+    }
+    return float4(StoreHDR(sky), 1);
 }
 
 // Dynamic reflection filtering reads a completed six-face capture, never the

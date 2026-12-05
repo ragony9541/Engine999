@@ -73,6 +73,7 @@ cbuffer Frame : register(b0) {
     float4 cinemaBokeh; // aperture blades (0 round), blade rotation, cat-eye strength, squeeze
     float4 cloudOptions; // coverage (0 off), density scale, shadow strength, wind offset x (RtCinema.hlsli)
     float4 cloudLayer; // wind offset z, time, base altitude, thickness
+    float4 nightOptions; // night 0..1, star strength (night x graphics.stars), star field angle, unused
 };
 // Projected decals (C-7). rows: world -> unit box; color.a opacity; material: roughness,
 // metallic, normal strength, fade; textures: albedo / normal table slots; axisU/V for normals.
@@ -117,6 +118,7 @@ float Random(inout uint state) {
     state ^= state << 13; state ^= state >> 17; state ^= state << 5;
     return (state & 0xffffff)/16777216.0;
 }
+#include "../common/NightStars.hlsli"
 #include "RtNtcMaterial.hlsli"
 #include "RtTextureFilter.hlsli"
 // Physical sky radiance (B-6): lat-long LUT with sqrt latitude spacing in the last material
@@ -606,6 +608,8 @@ float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal
         q.TraceRayInline(scene,RAY_FLAG_NONE,1,ray); while(q.Proceed()){if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE&&AcceptAlpha(q.CandidateInstanceID(),(q.CandidatePrimitiveIndex()+q.CandidateGeometryIndex()),q.CandidateTriangleBarycentrics()))q.CommitNonOpaqueTriangleHit();}
         if(q.CommittedStatus()==COMMITTED_NOTHING) {
             float3 sky=Sky(ray.Direction)*(previousDelta?1:PowerHeuristic(previousPdf,SkyPdf(ray.Direction)))+SunMiss(ray.Direction,previousPdf,previousDelta);
+            // Stars per pixel for camera rays and mirror reflections (the sky texture is too coarse for points); clouds then cover them.
+            [branch]if(nightOptions.y>0&&(bounce==0||previousDelta)){const float4 a=mul(float4(0,0,1,1),inverseVp),b=mul(float4(2/parameters.y,0,1,1),inverseVp);const float pixelAngle=acos(saturate(dot(normalize(a.xyz/a.w-eye.xyz),normalize(b.xyz/b.w-eye.xyz))));sky+=NightStars(ray.Direction,nightOptions.z,nightOptions.y,pixelAngle);}
             // Volumetric clouds in front of the sky for camera rays and mirror-like reflections.
             [branch]if(CloudsOn()&&(bounce==0||previousDelta)){const float4 cloud=CloudMarch(ray.Origin,ray.Direction,seed);sky=sky*cloud.a+cloud.rgb;}
 #if SHARC_UPDATE
@@ -1067,9 +1071,10 @@ void ExposureMain(uint3 thread:SV_GroupThreadID){
         float total=0;for(uint b=0;b<EXPOSURE_BINS;++b)total+=float(exposureBinWeight[b]);
         const float low=total*EXPOSURE_LOW,high=total*EXPOSURE_HIGH;float below=0,kept=0,logSum=0;
         for(uint b=0;b<EXPOSURE_BINS;++b){const float w=float(exposureBinWeight[b]);if(w>0){const float overlap=clamp(min(below+w,high)-max(below,low),0,w);kept+=overlap;logSum+=float(exposureBinLog[b])/64*(overlap/w);}below+=w;}
+        // At night (nightOptions.x) the eye keeps the scene 1.5 EV darker than the meter asks, so moonlight reads as night.
         // The meter may brighten a dark view by at most EXPOSURE_MAX_EV (before compensation): unbounded, a night sky or an
         // unlit room was pushed to daylight brightness with a pure black sky. Darkening stays free for bright scenes.
-        float average=kept>0?logSum/kept:log2(.18);float target=clamp(min(log2(.18)-average,EXPOSURE_MAX_EV)+exposureOptions.z,-14,14);
+        float average=kept>0?logSum/kept:log2(.18);float target=clamp(min(log2(.18)-average,EXPOSURE_MAX_EV)+exposureOptions.z-1.5*nightOptions.x,-14,14);
         float4 state=exposureState[0];bool valid=state.w>.5&&exposureOptions.w<.5&&isfinite(state.y);
         float ev=valid?state.y+(target-state.y)*saturate(1-exp(-exposureOptions.x*exposureOptions.y)):target;
         exposureState[0]=float4(exp2(ev),ev,exp2(average),1);

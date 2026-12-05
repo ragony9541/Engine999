@@ -62,8 +62,8 @@ MultipleScattering ComputeMultipleScattering(double haze){
 }
 void ValidateAtmosphere(const AtmosphereSettings& s){
  auto in=[](float v,float lo,float hi){return std::isfinite(v)&&v>=lo&&v<=hi;};
- if(!in(s.timeOfDay,0,24)||!in(s.azimuth,0,360)||!in(s.latitude,-89,89)||!in(s.sunIntensity,0,100)||!in(s.haze,0,10)||!in(s.sunSize,.1f,5)||!in(s.clouds,0,1))
-  throw std::invalid_argument("RT sky: time_of_day 0..24, sun_azimuth 0..360, latitude -89..89, sun_intensity 0..100, sky_haze 0..10, sun_size 0.1..5, clouds 0..1.");
+ if(!in(s.timeOfDay,0,24)||!in(s.azimuth,0,360)||!in(s.latitude,-89,89)||!in(s.sunIntensity,0,100)||!in(s.haze,0,10)||!in(s.sunSize,.1f,5)||!in(s.clouds,0,1)||!in(s.dayOfYear,1,366)||!in(s.stars,0,2))
+  throw std::invalid_argument("RT sky: time_of_day 0..24, sun_azimuth 0..360, latitude -89..89, sun_intensity 0..100, sky_haze 0..10, sun_size 0.1..5, clouds 0..1, day_of_year 1..366, stars 0..2.");
 }
 DirectX::XMFLOAT3 SunDirection(float timeOfDay,float azimuth,float latitude){
  // Declination of early May. East/North/Up from the hour angle, then rotate the path about +Y.
@@ -72,16 +72,48 @@ DirectX::XMFLOAT3 SunDirection(float timeOfDay,float azimuth,float latitude){
  const double a=double(azimuth)*Pi/180,x=east*std::cos(a)+north*std::sin(a),z=-east*std::sin(a)+north*std::cos(a),length=std::sqrt(x*x+up*up+z*z);
  return {float(x/length),float(up/length),float(z/length)};
 }
+namespace {
+DirectX::XMFLOAT3 PathDirection(double declination,double timeOfDay,float azimuth,float latitude){
+ const double hour=(timeOfDay-12)*15*Pi/180,phi=double(latitude)*Pi/180;
+ const double east=-std::cos(declination)*std::sin(hour),north=std::sin(declination)*std::cos(phi)-std::cos(declination)*std::cos(hour)*std::sin(phi),up=std::sin(declination)*std::sin(phi)+std::cos(declination)*std::cos(hour)*std::cos(phi);
+ const double a=double(azimuth)*Pi/180,x=east*std::cos(a)+north*std::sin(a),z=-east*std::sin(a)+north*std::cos(a),length=std::sqrt(x*x+up*up+z*z);
+ return {float(x/length),float(up/length),float(z/length)};}
+double SolarDeclination(float dayOfYear){return 23.44*Pi/180*std::sin(2*Pi*(284+double(dayOfYear))/365);}
+double MoonPhase(float dayOfYear){const double cycle=(double(dayOfYear)-6.)/29.530589;return cycle-std::floor(cycle);} // 0 new, .5 full
+unsigned HashCell(int x,int y,int z){unsigned h=unsigned(x)*73856093u^unsigned(y)*19349663u^unsigned(z)*83492791u;h^=h>>13;h*=0x5bd1e995u;h^=h>>15;return h;}
+double Unit(unsigned h){return double(h&0xffffffu)/16777215.0;}
+}
+DirectX::XMFLOAT3 SunDirection(float timeOfDay,float azimuth,float latitude,float dayOfYear){return PathDirection(SolarDeclination(dayOfYear),timeOfDay,azimuth,latitude);}
+DirectX::XMFLOAT3 MoonDirection(float timeOfDay,float azimuth,float latitude,float dayOfYear,float& litFraction){
+ const double phase=MoonPhase(dayOfYear);litFraction=float(.5-.5*std::cos(2*Pi*phase));
+ // The moon trails the sun by phase x 24 h and sits on the opposite side of the sky's declination when full.
+ const double declination=SolarDeclination(dayOfYear)*std::cos(2*Pi*phase),time=std::fmod(double(timeOfDay)-phase*24+48,24.);
+ return PathDirection(declination,time,azimuth,latitude);}
+DirectX::XMFLOAT3 NightSky(const AtmosphereState& a,double x,double y,double z){
+ const double strength=double(a.night)*a.stars;if(strength<=0||y<-.02)return {0,0,0};
+ // Turn the direction with the sky about the celestial pole (tilted towards +Z by the latitude stored in starAngle's frame).
+ const double c=std::cos(a.starAngle),s=std::sin(a.starAngle);const double rx=x*c-z*s,rz=x*s+z*c,ry=y;
+ const double horizon=std::clamp((y+.02)/.12,0.,1.); // extinction near the horizon
+ double r=0,g=0,b=0;
+ // Stars are drawn per pixel by the sky shaders (Shaders/common/NightStars.hlsli); here only a faint unresolved glow.
+ r+=.0004;g+=.00042;b+=.0005;
+ // Milky Way: a soft band around a tilted great circle with dust lanes and a brighter core.
+ {const double gx=.42,gy=.82,gz=-.39,along=rx*gx+ry*gy+rz*gz,band=std::exp(-along*along/(.17*.17));
+  if(band>.002){const double n=.5+.5*std::sin(rx*23+std::sin(rz*17))*std::cos(rz*19+ry*13),dust=.55+.45*std::sin(rx*41+rz*37+ry*29),core=std::exp(-((rx+.6)*(rx+.6)+(rz-.5)*(rz-.5))*2.2);
+   const double glow=band*(.35+.65*n)*dust*(1+2.5*core)*.006;r+=glow*1.05;g+=glow;b+=glow*1.1;}}
+ const double k=strength*horizon;return {float(r*k),float(g*k),float(b*k)};}
 DirectX::XMFLOAT3 AtmosphereLutDirection(unsigned x,unsigned y){
  const double u=(x+.5)/AtmosphereState::LutWidth,v=(y+.5)/AtmosphereState::LutHeight,s=v-.5,latitude=(s<0?-1:1)*(4*s*s)*Pi*.5,azimuth=(u-.5)*2*Pi;
  return {float(std::cos(latitude)*std::cos(azimuth)),float(std::sin(latitude)),float(std::cos(latitude)*std::sin(azimuth))};
 }
 AtmosphereState ComputeAtmosphere(const AtmosphereSettings& s){
- ValidateAtmosphere(s);AtmosphereState state;state.sunDirection=SunDirection(s.timeOfDay,s.azimuth,s.latitude);state.sunCosine=float(std::cos(double(s.sunSize)*.5*Pi/180));
+ ValidateAtmosphere(s);AtmosphereState state;state.sunDirection=SunDirection(s.timeOfDay,s.azimuth,s.latitude,s.dayOfYear);state.sunCosine=float(std::cos(double(s.sunSize)*.5*Pi/180));
  const Vec sun{state.sunDirection.x,state.sunDirection.y,state.sunDirection.z},origin{0,GroundRadius+ViewerAltitude,0};const double haze=s.haze,irradiance=SolarIrradiance*s.sunIntensity;
  {double t[3];SunTransmittance(origin,sun,haze,t);state.sunIrradiance={float(irradiance*SolarColor[0]*t[0]),float(irradiance*SolarColor[1]*t[1]),float(irradiance*SolarColor[2]*t[2])};}
  const auto multiple=ComputeMultipleScattering(haze);
  state.lut.resize(size_t(AtmosphereState::LutWidth)*AtmosphereState::LutHeight);
+ // Single + multiple scattering of one light (the sun, or the moon at night) into the LUT; first = true writes, else adds.
+ auto scatter=[&](const Vec& sun,double irradiance,bool first){
  ParallelChunks(state.lut.size(),256,[&](size_t begin,size_t end,size_t){
   for(size_t texel=begin;texel<end;++texel){
    const auto dir=AtmosphereLutDirection(unsigned(texel%AtmosphereState::LutWidth),unsigned(texel/AtmosphereState::LutWidth));const Vec d{dir.x,dir.y,dir.z};
@@ -98,9 +130,21 @@ AtmosphereState ComputeAtmosphere(const AtmosphereSettings& s){
    }
    if(ground>0){const Vec g{origin.x+d.x*ground,origin.y+d.y*ground,origin.z+d.z*ground};const double up=std::max(0.,Dot(g,sun)/std::sqrt(Dot(g,g)));double sunT[3];SunTransmittance(g,sun,haze,sunT);
     for(int c=0;c<3;++c)radiance[c]+=std::exp(-depth[c])*GroundAlbedo/Pi*irradiance*SolarColor[c]*sunT[c]*up;}
-   const double night=std::clamp(d.y*4+.25,0.,1.);
-   state.lut[texel]={float(radiance[0]+NightRadiance[0]*night),float(radiance[1]+NightRadiance[1]*night),float(radiance[2]+NightRadiance[2]*night),1};
-  }});
+   const double night=first?std::clamp(d.y*4+.25,0.,1.):0.;auto& v=state.lut[texel];
+   if(first)v={0,0,0,1};v.x+=float(radiance[0]+NightRadiance[0]*night);v.y+=float(radiance[1]+NightRadiance[1]*night);v.z+=float(radiance[2]+NightRadiance[2]*night);
+  }});};
+ scatter(sun,irradiance,true);
+ // Night: darkness from the sun's depression (full night 10 degrees below), the moon and its light, the turning star field.
+ state.night=float(std::clamp((.02-double(state.sunDirection.y))/.19,0.,1.));state.stars=s.stars;
+ state.starAngle=float(std::fmod((double(s.timeOfDay)/24+double(s.dayOfYear)/365.25)*2*Pi,2*Pi));
+ {float lit=0;state.moonDirection=MoonDirection(s.timeOfDay,s.azimuth,s.latitude,s.dayOfYear,lit);state.moonPhase=lit;
+  if(s.moon&&state.sunDirection.y<-.02f&&state.moonDirection.y>0){
+   const Vec moon{state.moonDirection.x,state.moonDirection.y,state.moonDirection.z};double t[3];SunTransmittance(origin,moon,haze,t);
+   // Moonlight for games: about 3% of the sun when full (the real moon is far darker), cool white, fading in with the night.
+   constexpr double MoonColor[3]{.72,.82,1.0};const double k=irradiance*.03*(.15+.85*lit)*state.night;
+   state.sunDirection=state.moonDirection;state.sunIrradiance={float(k*MoonColor[0]*t[0]),float(k*MoonColor[1]*t[1]),float(k*MoonColor[2]*t[2])};state.moonLight=true;
+   // Moonlit sky: the moon's light scattered by the same atmosphere (a dim blue sky around a bright moon).
+   scatter(moon,k,false);}}
  // Below the horizon a 2 m viewer sees ground a few metres away, so sky and ground met in a hard line (both
  // renderers sample this LUT). Fade from the horizon colour into the ground over ~15 degrees, like haze.
  const unsigned width=AtmosphereState::LutWidth,height=AtmosphereState::LutHeight,horizon=height/2;

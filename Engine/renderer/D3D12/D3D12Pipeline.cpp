@@ -1944,7 +1944,7 @@ namespace e999
             XMFLOAT4 cameraPosition;
         } skyConstants;
         XMStoreFloat4x4(&skyConstants.inverseViewProjection, XMMatrixInverse(nullptr, XMLoadFloat4x4(&viewProjection)));
-        skyConstants.cameraPosition = { cameraPosition.x, cameraPosition.y, cameraPosition.z, 1 };
+        skyConstants.cameraPosition = { cameraPosition.x, cameraPosition.y, cameraPosition.z, m_NightStars };
         list->SetGraphicsRoot32BitConstants(4, 20, &skyConstants, 0);
         auto aoHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
         aoHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize)*(8+frameObjects.size()*MaterialDescriptors);
