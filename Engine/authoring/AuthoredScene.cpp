@@ -71,9 +71,12 @@ bool AuthoredScene::Update(const D3D12Device& device,D3D12CommandContext& contex
     to materials at once but reported as a rebuild at most once a second, and once more when streaming finishes. */
  m_TexturesWaiting|=arrived;const auto now=std::chrono::steady_clock::now();
  const bool texturesRebuilt=m_TexturesWaiting&&(!m_Streamer||m_Streamer->Pending()==0||now-m_TextureRebuild>=std::chrono::seconds(1));
- if(texturesRebuilt){m_TexturesWaiting=false;m_TextureRebuild=now;}m_LastRebuilt=texturesRebuilt;const bool changed=arrived||texturesRebuilt;
+ if(texturesRebuilt){m_TexturesWaiting=false;m_TextureRebuild=now;}m_LastRebuilt=texturesRebuilt;bool changed=arrived||texturesRebuilt;
  ApplyModelReads(device,context,false);
- {std::string signature;for(auto& pair:document.particles)signature+=pair.first+'\t'+std::to_string(pair.second->settings.capacity)+'\t'+std::to_string(reinterpret_cast<std::uintptr_t>(pair.second.get()))+'\n';if(signature!=m_ParticleSignature){m_ParticleSignature=signature;m_Structure=0;}}
+ {std::string signature;for(auto& pair:document.particles)signature+=pair.first+'\t'+std::to_string(pair.second->settings.capacity)+'\t'+std::to_string(reinterpret_cast<std::uintptr_t>(pair.second.get()))+'\n';{const auto& w=document.water;if(w.enabled&&w.visible){signature+="water";for(float v:w.area)signature+=' '+std::to_string(v);for(float v:w.color)signature+=' '+std::to_string(v);signature+=' '+std::to_string(w.clarity)+' '+std::to_string(w.waves);}}
+  if(signature!=m_ParticleSignature){m_ParticleSignature=signature;m_Structure=0;}}
+ if(m_Scene.GetSurfaceEffects()!=document.effects.get())m_Scene.SetSurfaceEffects(document.effects); // the session may be replaced (Run, scene.load)
+ if(m_WaterObject>=0&&size_t(m_WaterObject)<m_Scene.GetObjects().size()){auto& water=m_Scene.ObjectAt(size_t(m_WaterObject));if(water.transform.worldOverride._42!=document.water.height){water.transform.worldOverride._42=water.transform.position.y=document.water.height;changed=true;}}
  if(m_Revision==document.revision&&m_Structure==document.structure&&m_Root==document.assetRoot)return changed;
  if(m_Assets!=document.assets||m_Root!=document.assetRoot){context.WaitForGpu();m_Models.clear();m_DecalTextures.clear();m_Graphs.clear();
   if(m_Resident){auto& resident=*m_Resident;bool reset=resident.device!=&device||resident.root!=document.assetRoot;
@@ -108,6 +111,18 @@ bool AuthoredScene::Update(const D3D12Device& device,D3D12CommandContext& contex
   if(next.GetObjects().size()>=Scene::MaxObjects)throw std::runtime_error("Scene render mesh limit is "+std::to_string(Scene::MaxObjects)+".");
   SceneObject object;object.mesh=mesh;object.particles=cloud;object.receivesDecals=false;object.material.name="particles:"+pair.first;object.material.baseColor={s.color[0],s.color[1],s.color[2],1};object.material.roughness=s.roughness;object.material.metallic=s.metallic;
   object.material.emissiveColor={s.color[0]*s.emissive,s.color[1]*s.emissive,s.color[2]*s.emissive};object.material.doubleSided=true;next.Add(std::move(object));}
+ // Water surface: glass with the IOR of water, tinted by its colour over `clarity` metres, procedural moving waves (detail 3)
+ // whose UVs are world X / Z metres. Rings and spray come from physics (SurfaceEffects).
+ m_WaterObject=-1;{const auto& w=document.water;if(w.enabled&&w.visible){
+  const std::string key=std::to_string(w.area[0])+' '+std::to_string(w.area[1])+' '+std::to_string(w.area[2])+' '+std::to_string(w.area[3]);
+  if(!m_WaterMesh||m_WaterMeshKey!=key){std::vector<MeshVertex> vertices(4);const float xs[4]{w.area[0],w.area[2],w.area[2],w.area[0]},zs[4]{w.area[1],w.area[1],w.area[3],w.area[3]};
+   for(int v=0;v<4;++v){auto& vertex=vertices[size_t(v)];vertex.position[0]=xs[v];vertex.position[1]=0;vertex.position[2]=zs[v];for(float& c:vertex.color)c=1;vertex.normal[1]=1;vertex.uv[0]=xs[v];vertex.uv[1]=zs[v];vertex.tangent[0]=1;vertex.tangent[3]=1;}
+   m_WaterMesh=std::make_shared<Mesh>(device,context,vertices,std::vector<std::uint32_t>{0,2,1,0,3,2});m_WaterMeshKey=key;}
+  if(next.GetObjects().size()>=Scene::MaxObjects)throw std::runtime_error("Scene render mesh limit is "+std::to_string(Scene::MaxObjects)+".");
+  SceneObject object;object.mesh=m_WaterMesh;object.castsShadow=false;object.receivesDecals=false;object.visibleInReflectionProbe=false;object.transform.hasWorldOverride=true;object.transform.worldOverride._42=object.transform.position.y=w.height;
+  auto& m=object.material;m.name="water";m.glass=true;m.indexOfRefraction=1.33f;m.transmission=.98f;m.thickness=w.clarity;m.baseColor={w.color[0],w.color[1],w.color[2],1};m.roughness=.02f;m.metallic=0;m.doubleSided=true;
+  m.detail=3;m.detailScale=1;m.detailStrength=std::min(1.f,w.waves*.5f);m_WaterObject=int(next.GetObjects().size());next.Add(std::move(object));}}
+ next.SetSurfaceEffects(document.effects);
  Lights(next,document);Decals(next,document,device,context);
  m_Scene=std::move(next);m_Bindings=std::move(bindings);m_Structure=document.structure;m_Revision=document.revision;m_Nodes=document.objects;m_AsyncModels=m_Streaming;m_LastRebuilt=true;return true;
 }

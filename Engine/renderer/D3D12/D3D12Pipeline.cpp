@@ -734,7 +734,7 @@ namespace e999
         lightHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
         D3D12_RESOURCE_DESC lightBuffer{};
         lightBuffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        lightBuffer.Width = 6912;
+        lightBuffer.Width = 9216;
         lightBuffer.Height = lightBuffer.DepthOrArraySize = lightBuffer.MipLevels = 1;
         lightBuffer.SampleDesc.Count = 1;
         lightBuffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -1322,9 +1322,18 @@ namespace e999
             }
         });
         // Cloth (P5): simulated vertices of cloth parts go to one upload buffer each frame, drawn through vertex slot 2.
-        m_ClothViews.assign(frameObjects.size(),D3D12_VERTEX_BUFFER_VIEW{});m_ClothPreviousViews.assign(frameObjects.size(),D3D12_VERTEX_BUFFER_VIEW{});m_ClothIndexViews.assign(frameObjects.size(),D3D12_INDEX_BUFFER_VIEW{});{UINT64 clothBytes=0;const auto clothFits=[](const SceneObject& o){if(!o.cloth||!o.mesh)return false;const auto view=o.mesh->GetVertexView();return view.StrideInBytes&&o.cloth->positions.size()==view.SizeInBytes/view.StrideInBytes&&o.cloth->normals.size()==o.cloth->positions.size();};for(auto& o:frameObjects)if(clothFits(o))clothBytes+=o.cloth->positions.size()*28+o.cloth->indices.size()*4;
+        m_ClothViews.assign(frameObjects.size(),D3D12_VERTEX_BUFFER_VIEW{});m_ClothPreviousViews.assign(frameObjects.size(),D3D12_VERTEX_BUFFER_VIEW{});m_ClothIndexViews.assign(frameObjects.size(),D3D12_INDEX_BUFFER_VIEW{});{UINT64 clothBytes=0;const auto clothFits=[](const SceneObject& o){if(!o.cloth||!o.mesh)return false;const auto view=o.mesh->GetVertexView();return view.StrideInBytes&&o.cloth->positions.size()==view.SizeInBytes/view.StrideInBytes&&o.cloth->normals.size()==o.cloth->positions.size();};
+         // Particle clouds (water, blood, sand) use the same stream: each live particle becomes an octahedron of its radius.
+         const auto particlesFit=[](const SceneObject& o){if(!o.particles||!o.mesh||o.cloth)return false;const auto view=o.mesh->GetVertexView();const auto& c=*o.particles;return view.StrideInBytes&&size_t(view.SizeInBytes/view.StrideInBytes)==size_t(c.settings.capacity)*6&&c.positions.size()==c.settings.capacity&&c.previous.size()==c.settings.capacity;};
+         for(auto& o:frameObjects){if(clothFits(o))clothBytes+=o.cloth->positions.size()*28+o.cloth->indices.size()*4;else if(particlesFit(o))clothBytes+=UINT64(o.particles->settings.capacity)*6*28;}
          if(clothBytes){if(m_ClothCapacity<clothBytes){D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_UPLOAD;heap.CreationNodeMask=heap.VisibleNodeMask=1;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;desc.Width=clothBytes*2;desc.Height=1;desc.DepthOrArraySize=desc.MipLevels=1;desc.SampleDesc.Count=1;desc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;Check(m_Device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(m_ClothVertices.ReleaseAndGetAddressOf())),"Cloth vertex buffer creation failed.");const D3D12_RANGE none{0,0};void* mapped=nullptr;Check(m_ClothVertices->Map(0,&none,&mapped),"Cloth vertex buffer map failed.");m_ClothVertexData=static_cast<unsigned char*>(mapped);m_ClothCapacity=clothBytes*2;}
-          UINT64 offset=0;for(size_t i=0;i<frameObjects.size();++i){const auto& o=frameObjects[i];if(!clothFits(o))continue;const auto& c=*o.cloth;auto* out=reinterpret_cast<std::uint32_t*>(m_ClothVertexData+offset);for(size_t v=0;v<c.positions.size();++v,out+=4){const auto& p=c.positions[v];const auto& n=c.normals[v];std::memcpy(out,&p,12);/* octahedral normal, 16 bits per axis */const float sum=std::abs(n.x)+std::abs(n.y)+std::abs(n.z);float ox=sum>0?n.x/sum:0,oy=sum>0?n.y/sum:0;if(n.z<0){const float tx=(1-std::abs(oy))*(ox>=0?1.f:-1.f),ty=(1-std::abs(ox))*(oy>=0?1.f:-1.f);ox=tx;oy=ty;}const auto q16=[](float f){return std::uint32_t(std::lround((std::clamp(f,-1.f,1.f)*.5f+.5f)*65535.f));};out[3]=q16(ox)|(q16(oy)<<16);}
+          UINT64 offset=0;for(size_t i=0;i<frameObjects.size();++i){const auto& o=frameObjects[i];
+           if(particlesFit(o)){static const float axes[6][3]{{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};static const std::uint32_t octa[6]{0x8000FFFFu,0x80000000u,0xFFFF8000u,0x00008000u,0x80008000u,0xFFFFFFFFu}; // octahedral normals of the six axes
+            const auto& c=*o.particles;const float r=c.settings.radius;const size_t count=size_t(c.settings.capacity)*6;auto* out=reinterpret_cast<float*>(m_ClothVertexData+offset);auto* previous=reinterpret_cast<float*>(m_ClothVertexData+offset+count*16);
+            for(size_t p=0;p<c.settings.capacity;++p){const auto& q=c.positions[p];const auto& b=c.previous[p];const float k=q.w>0?r:0.f; // free slots collapse to a point
+             for(int v=0;v<6;++v){float* x=out+(p*6+v)*4;x[0]=q.x+axes[v][0]*k;x[1]=q.y+axes[v][1]*k;x[2]=q.z+axes[v][2]*k;std::memcpy(x+3,&octa[v],4);float* y=previous+(p*6+v)*3;y[0]=b.x+axes[v][0]*k;y[1]=b.y+axes[v][1]*k;y[2]=b.z+axes[v][2]*k;}}
+            m_ClothViews[i]={m_ClothVertices->GetGPUVirtualAddress()+offset,UINT(count*16),16};m_ClothPreviousViews[i]={m_ClothVertices->GetGPUVirtualAddress()+offset+count*16,UINT(count*12),12};offset+=count*28;continue;}
+           if(!clothFits(o))continue;const auto& c=*o.cloth;auto* out=reinterpret_cast<std::uint32_t*>(m_ClothVertexData+offset);for(size_t v=0;v<c.positions.size();++v,out+=4){const auto& p=c.positions[v];const auto& n=c.normals[v];std::memcpy(out,&p,12);/* octahedral normal, 16 bits per axis */const float sum=std::abs(n.x)+std::abs(n.y)+std::abs(n.z);float ox=sum>0?n.x/sum:0,oy=sum>0?n.y/sum:0;if(n.z<0){const float tx=(1-std::abs(oy))*(ox>=0?1.f:-1.f),ty=(1-std::abs(ox))*(oy>=0?1.f:-1.f);ox=tx;oy=ty;}const auto q16=[](float f){return std::uint32_t(std::lround((std::clamp(f,-1.f,1.f)*.5f+.5f)*65535.f));};out[3]=q16(ox)|(q16(oy)<<16);}
            /* previous positions (motion vectors) follow, bound in the morph slot 1 for cloth draws */{auto* previous=reinterpret_cast<float*>(m_ClothVertexData+offset+c.positions.size()*16);const bool history=c.previous.size()==c.positions.size();for(size_t v=0;v<c.positions.size();++v){const auto& q=history?c.previous[v]:c.positions[v];previous[3*v]=q.x;previous[3*v+1]=q.y;previous[3*v+2]=q.z;}}
            m_ClothViews[i]={m_ClothVertices->GetGPUVirtualAddress()+offset,UINT(c.positions.size()*16),16};m_ClothPreviousViews[i]={m_ClothVertices->GetGPUVirtualAddress()+offset+c.positions.size()*16,UINT(c.positions.size()*12),12};offset+=c.positions.size()*28;
            /* torn cloth: its own index list (torn triangles degenerate, so counts and order match the mesh) */if(!c.indices.empty()){std::memcpy(m_ClothVertexData+offset,c.indices.data(),c.indices.size()*4);m_ClothIndexViews[i]={m_ClothVertices->GetGPUVirtualAddress()+offset,UINT(c.indices.size()*4),DXGI_FORMAT_R32_UINT};offset+=c.indices.size()*4;}}}}
@@ -1344,8 +1353,8 @@ namespace e999
         {
             if (cameraPass && cameraVisible[objectIndex] >= 0) return cameraVisible[objectIndex] != 0;
             bool result = true;
-            if (cameraPass && !object.skeleton && !object.cloth && hidden[objectIndex]) result = false;
-            else if (m_FrustumCulling && !object.skeleton && !object.cloth && !object.mesh->IsVisible(objectToClip,
+            if (cameraPass && !object.skeleton && !object.cloth && !object.particles && hidden[objectIndex]) result = false;
+            else if (m_FrustumCulling && !object.skeleton && !object.cloth && !object.particles && !object.mesh->IsVisible(objectToClip,
                 m_WindEnabled ? object.material.windStrength : 0.0f)) result = false;
             if (cameraPass) cameraVisible[objectIndex] = result ? 1 : 0;
             return result;
@@ -1480,8 +1489,8 @@ namespace e999
                 list->IASetIndexBuffer(&indices);
                 boundMesh = clothDraw ? nullptr : object.mesh.get();
             }
-            // Particle clouds are RT-only: their template mesh has no raster positions.
-            if (object.particles) return;
+            // Particle clouds draw through the per-frame stream above (none = nothing to draw).
+            if (object.particles && !clothDraw) return;
             const auto& clusters = object.mesh->GetClusters();
             if (clusters.empty() || object.skeleton || clothDraw || !m_FrustumCulling)
             {
@@ -1569,8 +1578,8 @@ namespace e999
                     ++drawn[id];
                     DrawCommand command{};
                     command.constants = objectConstants(object, i, objectWorld, objectToClip, ssrPass);
-                    // Particle clouds are RT-only: their template mesh has no raster positions.
-                    if (object.particles) continue;
+                    // Particle clouds draw through the per-frame stream above (none = nothing to draw).
+                    if (object.particles && m_ClothViews[i].SizeInBytes == 0) continue;
                     const UINT64 reflection = reflectionTable(object).ptr;
                     Batch* batch = nullptr;
                     for (auto& candidate : batches)
@@ -1638,8 +1647,8 @@ namespace e999
         };
         struct GpuLight { XMFLOAT4 positionRange, colorIntensity, directionInner, outerType; };
         struct GpuDecal { XMFLOAT4X4 worldToDecal; XMFLOAT4 color,settings; };
-        struct LightConstants { XMFLOAT4 count; GpuLight lights[Scene::MaxRasterLights]; XMFLOAT4X4 matrices[LocalShadowSlices]; XMFLOAT4X4 cascades[4]; XMFLOAT4 splits; XMFLOAT4 options; XMFLOAT4 fogColorDensity; XMFLOAT4 fogHeight; XMFLOAT4 fogDistance; XMFLOAT4X4 frameViewProjection; XMFLOAT4 probePosition, probeMinimum, probeMaximum; XMFLOAT4 aoKernelOptions; XMFLOAT4 aoKernel[64]; XMFLOAT4 decalCount; GpuDecal decals[Scene::MaxDecals]; XMFLOAT4 sunLight, sunTint, bakedMinimum, bakedMaximum, bakedCells; XMFLOAT4X4 rainMatrix; XMFLOAT4 weatherOptions, weatherFall, weatherLight; } lightConstants{};
-        static_assert(sizeof(LightConstants) == 6832); // the light buffer holds 6912 bytes
+        struct LightConstants { XMFLOAT4 count; GpuLight lights[Scene::MaxRasterLights]; XMFLOAT4X4 matrices[LocalShadowSlices]; XMFLOAT4X4 cascades[4]; XMFLOAT4 splits; XMFLOAT4 options; XMFLOAT4 fogColorDensity; XMFLOAT4 fogHeight; XMFLOAT4 fogDistance; XMFLOAT4X4 frameViewProjection; XMFLOAT4 probePosition, probeMinimum, probeMaximum; XMFLOAT4 aoKernelOptions; XMFLOAT4 aoKernel[64]; XMFLOAT4 decalCount; GpuDecal decals[Scene::MaxDecals]; XMFLOAT4 sunLight, sunTint, bakedMinimum, bakedMaximum, bakedCells; XMFLOAT4X4 rainMatrix; XMFLOAT4 weatherOptions, weatherFall, weatherLight; XMFLOAT4 waterOptions, waterArea, waterRipples[16], stainOptions, stains[64], stainColors[64]; } lightConstants{};
+        static_assert(sizeof(LightConstants) == 9184); // the light buffer holds 9216 bytes
         // Rain cover map: 96 m top-down depth around the camera (texel-snapped), shadow array slice 4.
         {constexpr float extent=96,range=300;const float step=extent/float(ShadowSize);const float cx=std::floor(cameraPosition.x/step)*step,cz=std::floor(cameraPosition.z/step)*step,top=std::floor(cameraPosition.y/4)*4+150;
          const auto view=XMMatrixLookAtLH(XMVectorSet(cx,top,cz,1),XMVectorSet(cx,top-1,cz,1),XMVectorSet(0,0,1,0));XMStoreFloat4x4(&m_RainMatrix,view*XMMatrixOrthographicLH(extent,extent,0,range));}
@@ -1676,6 +1685,9 @@ namespace e999
         lightConstants.splits = {splits[0], splits[1], splits[2], splits[3]};
         lightConstants.options = {m_CascadeDebug ? 1.0f : 0.0f, m_EnvironmentIntensity, m_SunIntensity, m_Environment.IsLocalEnabled() ? 1.0f : 0.0f};lightConstants.sunLight={m_SunDirection.x,m_SunDirection.y,m_SunDirection.z,0};lightConstants.sunTint={m_SunColor.x,m_SunColor.y,m_SunColor.z,1};lightConstants.bakedMinimum={m_BakedMinimum.x,m_BakedMinimum.y,m_BakedMinimum.z,0};lightConstants.bakedMaximum={m_BakedMaximum.x,m_BakedMaximum.y,m_BakedMaximum.z,m_BakedEnabled?1.f:0.f};lightConstants.bakedCells={float(m_BakedCells[0]),float(m_BakedCells[1]),float(m_BakedCells[2]),0};
         {const auto& w=m_Weather;lightConstants.rainMatrix=m_RainMatrix;lightConstants.weatherOptions={w.wetness,w.snowCover,w.rain,w.time};lightConstants.weatherFall={w.rain,w.snow,w.puddles,w.Active()?1.f:0.f};lightConstants.weatherLight={w.light.x,w.light.y,w.light.z,0};}
+        // Stains and the visible water (physics SurfaceEffects, shared through the scene).
+        if(const auto* fx=scene.GetSurfaceEffects()){lightConstants.waterOptions={fx->waterHeight,fx->water?1.f:0.f,fx->time,fx->waves};lightConstants.waterArea=fx->waterArea;for(unsigned r=0;r<16;++r)lightConstants.waterRipples[r]=fx->ripples[r];
+         lightConstants.stainOptions={float(fx->stainCount),fx->time,0,0};for(unsigned s=0;s<fx->stainCount;++s){lightConstants.stains[s]=fx->stains[s].centerRadius;lightConstants.stainColors[s]=fx->stains[s].colorTime;}}
         lightConstants.probePosition={m_ProbePosition.x,m_ProbePosition.y,m_ProbePosition.z,0};
         lightConstants.aoKernelOptions = {m_PrecomputedSsaoKernel ? 1.0f : 0.0f,static_cast<float>(m_SsaoSamples),static_cast<float>(m_SsrSteps),m_GtaoEnabled ? 1.f : 0.f};
         if(m_GtaoEnabled)
@@ -1826,6 +1838,7 @@ namespace e999
             hashCaster(wind);
             if (wind>0) { hashCaster(material.windPhase); hashCaster(m_WindTime); }
             if (object.cloth) hashCaster(object.cloth->revision);
+            if (object.particles) hashCaster(object.particles->revision);
             if (object.skeleton)
             {
                 hashBytes(object.skeleton->matrices.data(), object.skeleton->matrices.size()*sizeof(object.skeleton->matrices[0]));

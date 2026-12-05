@@ -3,6 +3,7 @@
 #include "Engine/assets/Skeleton.h"
 #include "Engine/world/Particles.h"
 #include "Engine/world/Fluids.h"
+#include "Engine/world/SurfaceEffects.h"
 #include <vector>
 #include <string>
 #include <cstdint>
@@ -63,7 +64,10 @@ struct JointRequest {
 // Environment (P7): radial explosions (impulse falls off linearly to 0 at radius, plus an upward share), a water plane
 // that floats bodies by their submerged bounding volume and slows them, and wind that pushes cloth.
 struct PhysicsExplosion {std::array<float,3> center{};float radius=5,impulse=50,up=.3f;};
-struct WaterSettings {bool enabled=false;float height=0,density=1000,drag=1;bool operator==(const WaterSettings& o)const{return enabled==o.enabled&&height==o.height&&density==o.density&&drag==o.drag;}};
+// visible: draw the surface (both renderers: refraction / reflection, waves strength 0..2, clarity = metres seen into it) over
+// area x0 z0 x1 z1 (bodies float only inside it); splash: fast entries throw spray into the "water_splash" particle system.
+struct WaterSettings {bool enabled=false;float height=0,density=1000,drag=1;bool visible=false,splash=true;std::array<float,4> area{-1000,-1000,1000,1000};std::array<float,3> color{.1f,.42f,.45f};float clarity=4,waves=.5f;
+ bool operator==(const WaterSettings& o)const{return enabled==o.enabled&&height==o.height&&density==o.density&&drag==o.drag&&visible==o.visible&&splash==o.splash&&area==o.area&&color==o.color&&clarity==o.clarity&&waves==o.waves;}};
 // Vehicles (P8): a raycast vehicle on a dynamic body. Wheels are mount points in the body's local space (forward = +Z,
 // wheels with z > 0 steer); each casts down suspension + radius. drive 0 rear, 1 front, 2 all wheels.
 struct VehicleRequest {
@@ -135,6 +139,8 @@ struct AuthoringSession {
  // Particles: scripts declare systems and emit/clear; physics publishes clouds for rendering.
  std::map<std::string,ParticleSystemSettings> particleSystems;std::vector<ParticleEmit> particleEmits;std::vector<std::string> particleClears;
  std::map<std::string,std::shared_ptr<ParticleCloud>> particles;
+ // Stains and the water surface for the renderers (physics updates it in place); stainClear wipes the stains.
+ std::shared_ptr<SurfaceEffects> effects=std::make_shared<SurfaceEffects>();bool stainClear=false;
  // Fluids (NVIDIA Flow): emitters by name from fluid.emitter; fluid.clear sets fluidReset.
  std::map<std::string,FluidEmitterSettings> fluidEmitters;bool fluidReset=false;
  std::uint64_t structure=1,revision=1,selected=0;

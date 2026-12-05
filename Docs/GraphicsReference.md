@@ -328,8 +328,9 @@ end
 # 재질 이미시브/AO 맵(RT, 스크립트 옵션 없음): GLB의 emissiveFactor×KHR_materials_emissive_strength, emissiveTexture(sRGB),
 # occlusionTexture(R 채널, strength 0..1)를 E999 v5로 가져옵니다. 이미시브 맵은 직접 보이는 면과 광원 샘플링(NEE/ReSTIR DI/PT)에 모두
 # 적용되고, AO는 간접 확산광에만 곱합니다(직접광은 그대로). Raster 프로필도 두 맵을 씁니다(이미시브 색 x 맵, AO는 환경/앰비언트 항에만).
-# 파티클(RT 전용, 그래픽 옵션 없음): physics.particle_system / emit_particles로 만든 PhysX GPU PBD 입자는 RT에서 입자당 팔면체로
-# 그려지고 매 프레임 BLAS를 새로 빌드합니다. emissive 입자는 빛나 보이지만 광원으로 샘플링되지 않습니다. Raster는 그리지 않습니다. Docs/GameSystems.md 참고.
+# 파티클(그래픽 옵션 없음): physics.particle_system / emit_particles로 만든 PhysX GPU PBD 입자는 두 렌더러 모두 입자당 팔면체로 그립니다
+# (RT는 매 프레임 BLAS를 새로 빌드). emissive 입자는 빛나 보이지만 광원으로 샘플링되지 않습니다. stains: true 입자(피·페인트·진흙)는
+# 멈춘 곳에 자국(64개, 마름)을 남기고, physics.water(visible: true)는 파도·물결이 있는 수면을 그립니다. Docs/GameSystems.md 참고.
 # 투영 데칼(RT, 그래픽 옵션 없음): 에디터 Scene 패널의 Decal 노드. 상자 안의 표면에 로컬 -Y 방향으로 Albedo/Normal 맵과 색·거칠기·금속도를 칠합니다(64개까지). Raster는 그리지 않습니다.
 # 클리어코트·시인(RT, 그래픽 옵션 없음): GLB의 KHR_materials_clearcoat(계수, 거칠기)와 KHR_materials_sheen(색, 거칠기)을 E999 v6로 가져옵니다.
 # 장면에 이런 재질이 있을 때만 전용 셰이더(PureRtLobes)를 써서, 없는 장면의 성능은 그대로입니다. SER/NRC/SHaRC/ReSTIR PT/NTC 경로와 Raster는 기본 재질로 그립니다.

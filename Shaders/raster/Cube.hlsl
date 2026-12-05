@@ -105,6 +105,10 @@ cbuffer Lighting : register(b2)
     float4 weatherOptions; // wetness, snow cover, rain (ripples), time
     float4 weatherFall; // falling rain, falling snow, puddles, weather active
     float4 weatherLight; // radiance lighting rain streaks and snow flakes
+    float4 waterOptions, waterArea; // visible water: height, 1 = on, effects clock (s), waves; area x0 z0 x1 z1
+    float4 waterRipples[16]; // rings: x, z, start (s), strength
+    float4 stainOptions; // stain count, effects clock (s)
+    float4 stains[64], stainColors[64]; // xyz radius; rgb time made
 };
 // Non-negative L1 reconstruction (Geomerics): the linear a + b.n rings below zero where normal maps
 // turn away from a strong directional term (black speckles on ceilings and walls); this matches it for
@@ -347,14 +351,55 @@ float WeatherNoise(float2 p){const float2 i=floor(p);float2 f=frac(p);f=f*f*(3-2
 // Rain ripples on standing water: rings from random drops in small cells, as an xz slope.
 float2 RainRipples(float2 p,float time,float rain){
     float2 slope=0;
-    [unroll]for(int layer=0;layer<2;++layer){
+    [loop]for(int layer=0;layer<2;++layer){
         const float2 q=p*(layer?4.1:2.7)+layer*17.3,cell=floor(q),f=frac(q);
-        [unroll]for(int y=-1;y<=1;++y)[unroll]for(int x=-1;x<=1;++x){
+        [loop]for(int k=0;k<9;++k){const int x=k%3-1,y=k/3-1;
             const float2 c=cell+float2(x,y);const float h=WeatherHash(c),cycle=time*(.9+.5*h)+h,t=frac(cycle);
             if(WeatherHash(c+floor(cycle)*1.37)>rain)continue; // this cell has a drop in this cycle
             const float2 d=f-(float2(x,y)+float2(WeatherHash(c+3.1),WeatherHash(c+7.7))*.8+.1);const float r=length(d),ring=r-t*.5;
             const float w=exp(-ring*ring*700)*(1-t)*(1-t);slope+=(r>1e-4?d/r:0)*sin(ring*70)*w;}}
     return slope*.35;
+}
+// ---- Surface effects (Engine/world/SurfaceEffects.h). Each renderer's constants declare: waterOptions (height, 1 = visible
+// water, effects clock s, waves 0..2), waterArea (x0 z0 x1 z1), waterRipples[16] (x, z, start s, strength), stainOptions
+// (count, effects clock s), stains[64] (xyz, radius m), stainColors[64] (rgb, time made s).
+// Water waves (detail kind 3 on the water surface): directional swells plus fine noise, as a height in metres over xz.
+float WaterHeight(float2 p,float time){
+    float h=sin(dot(p,float2(.62,.78))*1.1+time*1.3)*.5+sin(dot(p,float2(-.83,.55))*1.7+time*1.7)*.3
+           +sin(dot(p,float2(.2,-.98))*2.9+time*2.4)*.16+sin(dot(p,float2(-.4,-.92))*4.3+time*3.1)*.09;
+    return h+(WeatherNoise(p*3.1+time*.7)-.5)*.14+(WeatherNoise(p*7.9-time*1.3)-.5)*.06;
+}
+// Rings from bodies crossing the surface: 1.3 m/s, 0.3 m wavelength, gone after ~4 s. Returns an xz slope.
+float2 WaterRipples(float2 p,float time){
+    float2 slope=0;
+    [loop]for(int i=0;i<16;++i){const float4 r=waterRipples[i];const float age=time-r.z;if(age<0||age>4)continue;
+        const float2 d=p-r.xy;const float distance=length(d),front=age*1.3,ring=distance-front;if(abs(ring)>1.2)continue;
+        const float w=exp(-ring*ring*3)*(1-age/4)*r.w/(1+distance);slope+=(distance>1e-4?d/distance:0)*cos(ring*21)*w*.6;}
+    return slope;
+}
+// Normal of the water surface at world xz; strength 0..1 (waves / 2); footprint = metres per pixel (fades fine detail).
+float3 WaterNormal(float2 p,float strength,float footprint){
+    const float time=waterOptions.z,e=.05;const float h=WaterHeight(p,time);
+    float2 slope=float2(WaterHeight(p+float2(e,0),time)-h,WaterHeight(p+float2(0,e),time)-h)/e*(.16*strength)*saturate(1.4-footprint*2);
+    slope+=WaterRipples(p,time);
+    [branch]if(weatherFall.x>0)slope+=RainRipples(p,weatherOptions.w,weatherFall.x)*.7;
+    return normalize(float3(-slope.x,1,-slope.y));
+}
+// Shore: surfaces under the water and a ragged band just above it are wet (inside the water area).
+float WaterWetness(float3 p){
+    if(waterOptions.y<.5||p.x<waterArea.x||p.x>waterArea.z||p.z<waterArea.y||p.z>waterArea.w)return 0;
+    const float above=p.y-waterOptions.x;return above<=0?1:saturate(1-above/(.12+.25*WeatherNoise(p.xz*2.3+p.y)));
+}
+// Stains: irregular edge and a few satellite drops; wet and glossy at first, dark and matte after about a minute.
+void SurfaceStains(float3 p,inout float3 color,inout float roughness,inout float metallic){
+    const uint count=min(uint(stainOptions.x),64u);
+    [loop]for(uint i=0;i<count;++i){const float4 s=stains[i];const float3 d=p-s.xyz;const float distance=length(d);if(distance>s.w*1.6)continue;
+        const float2 q=float2(p.x+p.y*.7,p.z-p.y*.5);const float ragged=WeatherNoise(q*(4/max(s.w,.02))+i*7.3);
+        float cover=smoothstep(s.w*(.9+.25*ragged),s.w*(.7+.25*ragged),distance);
+        cover=max(cover,step(.8,WeatherNoise(q*(19/max(s.w,.02))+i*3.1))*smoothstep(s.w*1.6,s.w*1.1,distance));
+        if(cover<=0)continue;const float4 c=stainColors[i];const float dry=smoothstep(20,90,stainOptions.y-c.w);
+        const float3 stain=lerp(c.rgb*.55,c.rgb*float3(.32,.22,.2),dry);
+        color=lerp(color,stain,cover*.92);roughness=lerp(roughness,lerp(.07,.55,dry),cover);metallic*=1-cover;}
 }
 // weather: x wetness 0..1, y snow cover 0..1, z rain (ripples) 0..1, w time (s). up: geometric normal facing the viewer.
 // exposure: 1 open to the sky, 0 under a roof (rain occlusion map / RT up ray).
@@ -362,7 +407,7 @@ void WeatherSurface(float3 p,float3 up,float exposure,float4 weather,float puddl
     const float facingUp=saturate(up.y);
     const float snowNoise=WeatherNoise(p.xz*1.7)*.3+WeatherNoise(p.xz*7.3)*.15;
     const float snow=saturate(weather.y*exposure*smoothstep(.35,.75,facingUp+snowNoise-.2)*1.35);
-    const float wet=saturate(weather.x*exposure*lerp(.55,1,facingUp))*(1-snow),porous=1-metallic;
+    const float wet=saturate(max(weather.x*exposure*lerp(.55,1,facingUp),WaterWetness(p)))*(1-snow),porous=1-metallic;
     // Wet: porous materials darken (water fills the pores), every surface gets a thin glossy film.
     color*=lerp(1,.55,wet*porous);roughness=lerp(roughness,min(roughness,.14),wet);
     // Puddles: low spots of flat ground (noise), deeper with more water; a mirror with rain ripples.
@@ -1239,11 +1284,12 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     }
     [branch] if (projectedDecals && texturedDecalCount.x > 0)
         ApplyTexturedDecals(input.worldPosition, normalize(input.normal) * (frontFace ? 1 : -1), color.rgb, roughness, metallic, n);
-    [branch] if (weatherOptions.x > 0 || weatherOptions.y > 0)
+    [branch] if (weatherOptions.x > 0 || weatherOptions.y > 0 || waterOptions.y > 0)
     {
         const float3 up = normalize(input.normal) * (frontFace ? 1 : -1);
-        WeatherSurface(input.worldPosition, up, RasterRainOpen(input.worldPosition + up * .02), weatherOptions, weatherFall.z, color.rgb, roughness, metallic, n);
+        WeatherSurface(input.worldPosition, up, weatherOptions.x > 0 || weatherOptions.y > 0 ? RasterRainOpen(input.worldPosition + up * .02) : 0, weatherOptions, weatherFall.z, color.rgb, roughness, metallic, n);
     }
+    [branch] if (stainOptions.x > 0) SurfaceStains(input.worldPosition, color.rgb, roughness, metallic);
     float3 normalDx = ddx(n), normalDy = ddy(n);
     // Filter the GGX slope variance (alpha squared = roughness to the fourth).
     // Filtering perceptual roughness squared underestimates narrow highlights.
@@ -1457,6 +1503,8 @@ float4 GlassPS(PixelInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
 {
     uint flags = (uint)textureSettings.z;
     float3 n = SurfaceNormal(input, flags);
+    // Water surface (detail kind 3): moving waves, rings and rain drops; UVs are world X / Z metres.
+    [branch] if (characterPadding[5].x > 2.5) n = WaterNormal(input.worldPosition.xz, characterPadding[5].z, length(fwidth(input.worldPosition)));
     if (!frontFace) n=-n;
     float3 v = normalize(cameraPosition.xyz - input.worldPosition);
     float ior = glassSettings.x;

@@ -327,6 +327,8 @@ end
 | 축 고정, 공기 저항, 슬로모션 | `physics.lock`, `physics.damping`, `physics.time_scale = 0.2` |
 | 문 경첩, 밧줄, 스프링, 끊어지는 연결 | `physics.hinge`, `physics.rope`, `physics.spring`, `physics.fixed(a, b, break_force: 500)`, `on_joint_break` |
 | 폭발, 물에 뜨기, 바람 | `physics.explode(center, radius:, impulse:)`, `physics.water(height:)`, `physics.wind = [x, y, z]` |
+| 보이는 물, 물결 | `physics.water(height: 0, visible: true, area: [x0, z0, x1, z1], waves: 0.5)` |
+| 피·페인트 튀김과 자국 | `physics.particle_system('blood', preset: :blood)`, `physics.splash('blood', position: p, direction: d)`, `physics.clear_stains` |
 | 자동차 | `physics.vehicle(id, wheels: [...])`, 매 프레임 `physics.drive(id, throttle:, steer:, brake:)` |
 | 세게 맞으면 부서지는 물체 | `physics.breakable(id, prefab: '조각.e999prefab', impulse: 15)`, `on_break` |
 | 커튼, 깃발 같은 천 | `cloth.attach(id, pin: 0.02)`, `cloth.grab` / `drag` / `release` |

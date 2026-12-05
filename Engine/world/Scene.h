@@ -2,6 +2,7 @@
 
 #include "Transform.h"
 #include "Particles.h"
+#include "SurfaceEffects.h"
 #include "Engine/assets/Skeleton.h"
 #include "Engine/renderer/scene/Light.h"
 #include "Engine/renderer/resources/Material.h"
@@ -56,7 +57,7 @@ namespace e999
         bool boxOccluder = false;
         bool receivesDecals = true;
         // Particle cloud (B-3): mesh is a capacity-sized octahedron template; RT expands live
-        // particles every frame and rebuilds the BLAS. Raster skips particle objects.
+        // particles every frame and rebuilds the BLAS, Raster draws them from a per-frame vertex stream.
         std::shared_ptr<const ParticleCloud> particles;
         // Cloth (P5): when set, the part is drawn from these simulated vertices (not skinned).
         std::shared_ptr<const ClothDeformation> cloth;
@@ -84,12 +85,16 @@ namespace e999
         static constexpr std::size_t MaxProjectedDecals = 64; // RT_MAX_DECALS, Raster TexturedDecals[64]
         void SetProjectedDecals(std::vector<ProjectedDecal> decals);
         const std::vector<ProjectedDecal>& GetProjectedDecals() const { return m_ProjectedDecals; }
+        // Stains and the visible water surface (physics updates them in place; null = none).
+        void SetSurfaceEffects(std::shared_ptr<const SurfaceEffects> effects) { m_SurfaceEffects = std::move(effects); }
+        const SurfaceEffects* GetSurfaceEffects() const { return m_SurfaceEffects.get(); }
 
     private:
         std::vector<SceneObject> m_Objects;
         std::vector<Light> m_Lights;
         std::vector<Decal> m_Decals;
         std::vector<ProjectedDecal> m_ProjectedDecals;
+        std::shared_ptr<const SurfaceEffects> m_SurfaceEffects;
     };
 }
 

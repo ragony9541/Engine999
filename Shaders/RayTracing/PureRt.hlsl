@@ -77,6 +77,10 @@ cbuffer Frame : register(b0) {
     float4 weatherOptions; // surface wetness, snow cover, rain (ripples), time (s) - Shaders/common/Weather.hlsli
     float4 weatherFall; // falling rain 0..1, falling snow 0..1, puddles 0..1, unused
     float4 weatherLight; // radiance lighting rain streaks and snow flakes (rgb)
+    float4 waterOptions,waterArea; // visible water: height, 1 = on, effects clock (s), waves; area x0 z0 x1 z1 (Shaders/common/Weather.hlsli)
+    float4 waterRipples[16];        // rings: x, z, start (s), strength
+    float4 stainOptions;            // stain count, effects clock (s)
+    float4 stains[64],stainColors[64]; // xyz radius; rgb time made
 };
 // Projected decals (C-7). rows: world -> unit box; color.a opacity; material: roughness,
 // metallic, normal strength, fade; textures: albedo / normal table slots; axisU/V for normals.
@@ -302,7 +306,7 @@ uint CharacterType(ObjectData o);
 uint LayerSlot(ObjectData o,uint which){if((uint(o.uvMesh.w)&32768)!=0)return RT_NO_TEXTURE;const uint packed=which<2?o.terrainNormals.y:which<4?o.terrainNormals.z:o.terrainNormals.w;const uint slot=(which&1)!=0?packed>>16:packed&65535;return slot==65535?RT_NO_TEXTURE:slot&16383;} // bit 15 of the coat slot: its BA hold the coat normal
 float4 LayerSample(uint slot,float2 uv,float footprint){return materialTextures[NonUniformResourceIndex(slot)].SampleLevel(wrapSampler,uv,TableLod(slot,footprint));}
 // Authored detail normal map (tiled optical.x times, strength properties.z) and wrinkle map (weight properties.w); t: unit tangent.
-// Procedural micro detail (uvMesh.w bits 17-18 kind 1 weave / 2 pores, 19-23 strength; repeats half in terrainNormals.w >> 16),
+// Procedural micro detail (uvMesh.w bits 17-18 kind 1 weave / 2 pores / 3 water waves, 19-23 strength; repeats half in terrainNormals.w >> 16),
 // the Raster DetailHeight pattern bump-mapped by finite differences along the UV tangent frame and faded where it would alias.
 float DetailHash(float2 p){return frac(sin(dot(p,float2(127.1,311.7)))*43758.5453);}
 float DetailHeight(float2 uv,uint kind){
@@ -312,6 +316,7 @@ float DetailHeight(float2 uv,uint kind){
 }
 float3 LayerNormals(ObjectData o,float2 uv,float footprint,float3 n,float3 t){
     const uint detailKind=(uint(o.uvMesh.w)>>17)&3;
+    [branch]if(detailKind==3)return WaterNormal(uv,float((uint(o.uvMesh.w)>>19)&31)/31,footprint)*(n.y<0?-1:1); // water surface: UVs are world X / Z metres
     [branch]if(o.emissionGlass.w>.5||CharacterType(o)==4||detailKind==0&&(o.terrainNormals.z>>16)==65535&&(o.terrainNormals.w&65535)==65535)return n;
     const float3 b=cross(n,t);
     [branch]if(detailKind!=0){const float scale=f16tof32(o.terrainNormals.w>>16),fade=saturate(1.5-footprint*scale*2);[branch]if(fade>0){const float2 p=uv*scale;const float e=.04;float3 h;[loop]for(uint k=0;k<3;++k)h[k]=DetailHeight(p+float2(k==1?e:0,k==2?e:0),detailKind);
@@ -673,7 +678,8 @@ uint flags=(uint)o.uvMesh.w;
         if((flags&8)!=0){metallic=saturate(metallic*materialSamples[3].r);}
         [branch]if(skyOptions.w>0&&(flags&16384)==0)ApplyDecals(p,geometricNormal,footprint,color,roughness,metallic,n);
         // Weather on surfaces open to the sky (one up ray on the first two hits; deeper bounces count as open).
-        [branch]if((weatherOptions.x>0||weatherOptions.y>0)&&(flags&16384)==0){const float exposure=bounce<2&&RtRoofAbove(p+geometricNormal*.02)?0:1;WeatherSurface(p,geometricNormal,exposure,weatherOptions,weatherFall.z,color,roughness,metallic,n);if(dot(n,ray.Direction)>0)n=-n;}
+        [branch]if((weatherOptions.x>0||weatherOptions.y>0||waterOptions.y>0)&&(flags&16384)==0&&o.emissionGlass.w<.5){const float exposure=weatherOptions.x>0||weatherOptions.y>0?(bounce<2&&RtRoofAbove(p+geometricNormal*.02)?0:1):0;WeatherSurface(p,geometricNormal,exposure,weatherOptions,weatherFall.z,color,roughness,metallic,n);if(dot(n,ray.Direction)>0)n=-n;}
+        [branch]if(stainOptions.x>0&&(flags&16384)==0&&o.emissionGlass.w<.5)SurfaceStains(p,color,roughness,metallic);
         const float3 hitEmission=EmissionAt(o,uv,footprint);const float occlusion=OcclusionAt(o,uv,footprint);
         uint character=CharacterType(o);float3 characterTangent=CharacterTangent(n,p0,p1,p2,uv0,uv1,uv2);
         n=LayerNormals(o,uv,footprint,n,characterTangent);if(dot(n,ray.Direction)>0)n=-n;{const float3 along=characterTangent-n*dot(characterTangent,n);if(dot(along,along)>1e-8)characterTangent=normalize(along);}SetLobesAt(o,uv,footprint,n,characterTangent);

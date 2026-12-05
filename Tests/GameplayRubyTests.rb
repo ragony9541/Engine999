@@ -37,7 +37,12 @@ bad=false;begin;pad.down?(:turbo);rescue RuntimeError;bad=true;end;need(bad,'Unk
 puts 'Gamepad state / edges / rumble passed.'
 physics.commands.clear;physics.particle_system('water',capacity:8000,radius:0.04,color:[0.2,0.4,0.9],fluid:true,lifetime:20)
 physics.emit_particles('water',position:[0,3,0],count:500,spread:0.2);physics.clear_particles('water')
-need(physics.commands.map(&:first)==%w[PARTICLE_SYSTEM PARTICLE_EMIT PARTICLE_CLEAR]&&physics.commands[0].size==14&&physics.commands[1].size==10,'Particle commands malformed')
+need(physics.commands.map(&:first)==%w[PARTICLE_SYSTEM PARTICLE_EMIT PARTICLE_CLEAR]&&physics.commands[0].size==15&&physics.commands[1].size==10,'Particle commands malformed')
+physics.commands.clear;physics.particle_system('blood',preset: :blood,capacity:2048);physics.splash('blood',position:[0,1,0],direction:[0,2,0],speed:4,count:30);physics.clear_stains
+need(physics.commands.map(&:first)==%w[PARTICLE_SYSTEM PARTICLE_EMIT PARTICLE_STAINS_CLEAR]&&physics.commands[0][2]==2048&&physics.commands[0][14]==1&&physics.commands[1][5..7]==[0.0,4.0,0.0],'Particle preset / splash / stains malformed')
+physics.commands.clear;physics.water(height:1,visible:true,area:[-5,-5,5,5],waves:1.0)
+need(physics.commands[0].size==16&&physics.commands[0][5]==1&&physics.commands[0][7..10]==[-5,-5,5,5],'Visible water command malformed')
+[->{physics.particle_system('x',preset: :lava)},->{physics.particle_system('x',bogus:1)},->{physics.water(area:[1,0,0,1])},->{physics.water(waves:3)},->{physics.splash('x',position:[0,0,0],direction:[0,0,0])}].each { |bad| rejected=false;begin;bad.call;rescue RuntimeError,ArgumentError;rejected=true;end;need(rejected,'Invalid fluid / water request accepted') }
 [->{physics.particle_system('x',capacity:10)},->{physics.particle_system('x',radius:2)},->{physics.particle_system('x',color:[2,0,0])},->{physics.emit_particles('x',position:[0,0,0],count:0)},->{physics.emit_particles("a\tb",position:[0,0,0])}].each { |bad| rejected=false;begin;bad.call;rescue RuntimeError;rejected=true;end;need(rejected,'Invalid particle request accepted') }
 physics.commands.clear;puts 'Particle commands and validation passed.'
 fluid=physics.fluid;fluid.emitter('torch',position:[0,1,0],radius:0.2,velocity:[0,2,0],fuel:1.5,smoke:0.5,rate:4);fluid.emitter('torch',position:[0,1,0],enabled:false);fluid.remove('torch');fluid.clear

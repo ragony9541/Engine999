@@ -416,9 +416,13 @@ class StudioPhysics
     vector(center);raise 'Explosion radius 0..10000, impulse within 1e7, up 0..10' unless [radius,impulse,up].all? { |v| v.is_a?(Numeric)&&v.finite? }&&radius>0&&radius<=10000&&impulse.abs<=1e7&&up.between?(0,10)
     @commands<<['PHYSICS_EXPLODE',*center,radius,impulse,up];self
   end
-  def water(height:0,density:1000,drag:1,enabled:true)
+  # visible: true draws the surface in both renderers (refraction, reflection, waves 0..2, colour seen over clarity metres) over
+  # area [x0, z0, x1, z1]; bodies float only inside it, leave rings when they cross it and throw spray when they fall in fast.
+  def water(height:0,density:1000,drag:1,enabled:true,visible:false,area:[-1000,-1000,1000,1000],color:[0.1,0.42,0.45],clarity:4.0,waves:0.5,splash:true)
     raise 'Water height must be finite, density 0..100000, drag 0..1000' unless [height,density,drag].all? { |v| v.is_a?(Numeric)&&v.finite? }&&density>0&&density<=100_000&&drag.between?(0,1000)&&(enabled==true||enabled==false)
-    @commands<<['PHYSICS_WATER',enabled ? 1 : 0,height,density,drag];self
+    raise 'Water area must be [x0, z0, x1, z1] with x0 < x1 and z0 < z1' unless area.is_a?(Array)&&area.size==4&&area.all? { |v| v.is_a?(Numeric)&&v.finite? }&&area[0]<area[2]&&area[1]<area[3]
+    raise 'Water color must be three values 0..1, clarity 0.1..100, waves 0..2' unless color.is_a?(Array)&&color.size==3&&color.all? { |v| v.is_a?(Numeric)&&v.between?(0,1) }&&clarity.is_a?(Numeric)&&clarity.between?(0.1,100)&&waves.is_a?(Numeric)&&waves.between?(0,2)&&[visible,splash].all? { |v| v==true||v==false }
+    @commands<<['PHYSICS_WATER',enabled ? 1 : 0,height,density,drag,visible ? 1 : 0,splash ? 1 : 0,*area,*color,clarity,waves];self
   end
   def wind=(value);vector(value);raise 'Wind components must be within 1000 m/s' unless value.all? { |v| v.abs<=1000 };@wind=value.dup;@commands<<['PHYSICS_WIND',*value];end
   def wind;@wind||[0,0,0];end
@@ -507,10 +511,34 @@ class StudioPhysics
   #   physics.particle_system('water', capacity: 8000, radius: 0.04, color: [0.2,0.4,0.9], fluid: true, lifetime: 20)
   #   physics.emit_particles('water', position: [0,3,0], velocity: [0,0,0], count: 500, spread: 0.2)
   #   physics.clear_particles('water')
-  def particle_system(name,capacity:4096,radius:0.05,color:[1,1,1],emissive:0,roughness:0.4,metallic:0,fluid:false,lifetime:5,viscosity:0.01,cohesion:0.01)
-    name=particle_name(name);raise 'Particle color must be three values 0..1' unless color.is_a?(Array)&&color.size==3&&color.all? { |v| v.is_a?(Numeric)&&v.between?(0,1) }
+  # Presets fill the settings (any keyword given still wins): :blood / :paint / :mud are viscous fluids that leave stains where
+  # they land, :water a thin fluid, :sparks / :dust small short-lived grains.
+  #   physics.particle_system('blood', preset: :blood)      physics.splash('blood', position: p, direction: [0,1,0], speed: 3)
+  #   physics.clear_stains
+  PARTICLE_PRESETS={
+    blood:{capacity:4096,radius:0.012,color:[0.36,0.015,0.02],roughness:0.12,fluid:true,lifetime:30,viscosity:3.0,cohesion:0.6,stains:true},
+    paint:{capacity:4096,radius:0.012,color:[0.85,0.85,0.8],roughness:0.2,fluid:true,lifetime:30,viscosity:2.0,cohesion:0.5,stains:true},
+    mud:{capacity:4096,radius:0.02,color:[0.2,0.14,0.08],roughness:0.6,fluid:true,lifetime:30,viscosity:6.0,cohesion:1.5,stains:true},
+    water:{capacity:8192,radius:0.03,color:[0.7,0.8,0.85],roughness:0.04,fluid:true,lifetime:20,viscosity:0.01,cohesion:0.02},
+    sparks:{capacity:1024,radius:0.008,color:[1.0,0.55,0.2],emissive:40,lifetime:1.2},
+    dust:{capacity:2048,radius:0.02,color:[0.55,0.5,0.45],roughness:0.9,lifetime:4}
+  }.freeze
+  def particle_system(name,preset:nil,**options)
+    raise "Particle preset must be #{PARTICLE_PRESETS.keys.map(&:inspect).join(' / ')}" unless preset.nil?||PARTICLE_PRESETS.key?(preset)
+    unknown=options.keys-%i[capacity radius color emissive roughness metallic fluid lifetime viscosity cohesion stains];raise "Unknown particle setting: #{unknown.first}" unless unknown.empty?
+    settings={capacity:4096,radius:0.05,color:[1,1,1],emissive:0,roughness:0.4,metallic:0,fluid:false,lifetime:5,viscosity:0.01,cohesion:0.01,stains:false}.merge(preset ? PARTICLE_PRESETS.fetch(preset) : {}).merge(options)
+    particle_system_settings(name,**settings)
+  end
+  def splash(name,position:,direction:[0,1,0],speed:3,count:60,spread:0.3)
+    vector(direction);raise 'Splash speed 0..100' unless speed.is_a?(Numeric)&&speed.finite?&&speed.between?(0,100)
+    length=Math.sqrt(direction.sum { |v| v*v });raise 'Splash direction must not be zero' if length<1e-6
+    emit_particles(name,position:position,velocity:direction.map { |v| v/length*speed },count:count,spread:spread)
+  end
+  def clear_stains;@commands << ['PARTICLE_STAINS_CLEAR','*'];end
+  def particle_system_settings(name,capacity:,radius:,color:,emissive:,roughness:,metallic:,fluid:,lifetime:,viscosity:,cohesion:,stains:)
+    name=particle_name(name);raise 'Particle stains must be true or false' unless stains==true||stains==false;raise 'Particle color must be three values 0..1' unless color.is_a?(Array)&&color.size==3&&color.all? { |v| v.is_a?(Numeric)&&v.between?(0,1) }
     raise 'Invalid particle system settings (capacity 16..65536, radius 0.005..1, emissive 0..1000, roughness/metallic 0..1, lifetime 0.05..600, viscosity/cohesion 0..10)' unless capacity.is_a?(Integer)&&capacity.between?(16,65536)&&[[radius,0.005,1],[emissive,0,1000],[roughness,0,1],[metallic,0,1],[lifetime,0.05,600],[viscosity,0,10],[cohesion,0,10]].all? { |v,lo,hi| v.is_a?(Numeric)&&v.finite?&&v.between?(lo,hi) }
-    @commands << ['PARTICLE_SYSTEM',name,capacity,radius,*color,emissive,roughness,metallic,fluid ? 1 : 0,lifetime,viscosity,cohesion]
+    @commands << ['PARTICLE_SYSTEM',name,capacity,radius,*color,emissive,roughness,metallic,fluid ? 1 : 0,lifetime,viscosity,cohesion,stains ? 1 : 0]
   end
   def emit_particles(name,position:,velocity:[0,0,0],count:1,spread:0.2)
     raise 'Particle count must be 1..65536 and spread 0..100' unless count.is_a?(Integer)&&count.between?(1,65536)&&spread.is_a?(Numeric)&&spread.finite?&&spread.between?(0,100)

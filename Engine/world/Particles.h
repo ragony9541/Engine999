@@ -10,7 +10,7 @@ namespace e999
 {
     // Particle systems (B-3). Simulation: PhysX GPU PBD particles (fluid or granular, colliding
     // with the scene's rigid bodies); without CUDA a CPU ballistic integrator with ray-cast
-    // collisions. Rendering: RT only, each live particle is an octahedron whose BLAS is rebuilt
+    // collisions. Rendering: each live particle is an octahedron (RT rebuilds its BLAS, Raster draws a vertex stream)
     // every frame. Limits: 8 systems, 65536 particles in total.
     struct ParticleSystemSettings
     {
@@ -24,10 +24,11 @@ namespace e999
         bool fluid = false;                // PBD fluid density constraints (water) vs granular
         float lifetime = 5;                // 0.05..600 s
         float viscosity = 0.01f, cohesion = 0.01f; // PBD material, 0..10
+        bool stains = false;               // particles that come to rest become stains (SurfaceEffects)
         bool operator==(const ParticleSystemSettings& o) const
         {
             return name == o.name && capacity == o.capacity && radius == o.radius && color == o.color && emissive == o.emissive && roughness == o.roughness
-                && metallic == o.metallic && fluid == o.fluid && lifetime == o.lifetime && viscosity == o.viscosity && cohesion == o.cohesion;
+                && metallic == o.metallic && fluid == o.fluid && lifetime == o.lifetime && viscosity == o.viscosity && cohesion == o.cohesion && stains == o.stains;
         }
         bool operator!=(const ParticleSystemSettings& o) const { return !(*this == o); }
     };

@@ -17,49 +17,50 @@
 # path-tracing variants +3% with [loop] cloud code ([unroll] was +18%), Tone +56 KB; grown entries set to current + 2%.
 # 2026-12-04: ReSTIR DI BRDF-ray candidates (one VNDF ray, emitter binary search) +0.3..0.5%; variants over budget raised to
 # current + 2%. Zero Day 1600x900 FPS unchanged within noise.
-PureRt.cso 1056911
-PureRtBloom.cso 9937
+# 2026-12-05: water surface (waves, rings), stains and shore wetness (+7% PureRt variants; RainRipples looped instead of unrolled) raised.
+PureRt.cso 1146094
+PureRtBloom.cso 10167
 PureRtDenoise.cso 6422
 # 2026-10-25: emissive triangle world-vertex cache pass (8288 B + 5%).
-PureRtEmissiveCache.cso 8702
-PureRtGiSpatial.cso 97900
-PureRtHistorySurface.cso 50900
+PureRtEmissiveCache.cso 8921
+PureRtGiSpatial.cso 105992
+PureRtHistorySurface.cso 58017
 PureRtMotionBlur.cso 13322
 PureRtNrcComposite.cso 9472
-PureRtNrcQuery.cso 1061867
-PureRtNrcSer.cso 1130099
-PureRtNrcUpdate.cso 708244
-PureRtNrdComposite.cso 7700
+PureRtNrcQuery.cso 1151570
+PureRtNrcSer.cso 1221132
+PureRtNrcUpdate.cso 760657
+PureRtNrdComposite.cso 7904
 PureRtNtc.cso 1481007
-PureRtPtFinal.cso 368404
-PureRtPtInitial.cso 139578
-PureRtPtSpatial.cso 1119013
-PureRtPtTemporal.cso 1124019
+PureRtPtFinal.cso 401241
+PureRtPtInitial.cso 148668
+PureRtPtSpatial.cso 1221051
+PureRtPtTemporal.cso 1226876
 PureRtReGir.cso 10488
-PureRtSer.cso 1122650
+PureRtSer.cso 1213659
 PureRtSharcClear.cso 6482
-PureRtSharcQuery.cso 1059882
+PureRtSharcQuery.cso 1149005
 PureRtSharcResolve.cso 8156
-PureRtSharcSer.cso 1126698
-PureRtSharcUpdate.cso 692638
+PureRtSharcSer.cso 1217747
+PureRtSharcUpdate.cso 744790
 # 2026-11-13: local exposure (pyramid log-luminance blend in ToneMain) +12% on Tone; current + 5%.
-PureRtTone.cso 73759
-PureRtExposure.cso 10300
+PureRtTone.cso 74141
+PureRtExposure.cso 10505
 RtClusterPack.cso 4329
 RtHairResolve.cso 4587
 RtHistoryProbe.cso 4154
 RtSkin.cso 9463
 RtParticles.cso 5331
-PureRtLobes.cso 1109308
+PureRtLobes.cso 1198801
 # 2026-10-18: experimental RTX Neural Shading variant (preview DXC, SM 6.10), current + 5%.
-PureRtNeural.cso 1116884
+PureRtNeural.cso 1233505
 # 2026-10-19: post-process firefly removal (8-neighbour clamp in BasePostHdr) grew the small Bloom /
 # MotionBlur / Tone / Exposure shaders by a few KB (PSO cost negligible); re-based to current + 5%.
 # Same day: second-rank bright/dark speck clamp in BasePostHdr; re-based again to current + 5%.
 # Same day: NRD composite clamps undenoised residual specks (3x3 second rank); NrdComposite re-based to current + 5%.
 PureRtLightGrid.cso 9320
 # 2026-11-22: RT toon outline pass (render resolution, before DLSS), current + 5%.
-PureRtToonOutline.cso 8181
+PureRtToonOutline.cso 8406
 # 2026-11-22: GPU cloth solver (built with the DXR shaders, not ray tracing), current + 5%.
 ClothCompute.cso 20186
 # 2026-11-22: RT face shadow map, procedural weave / pore detail ([loop] cells) and clear coat normal map:
