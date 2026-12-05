@@ -92,3 +92,8 @@ QSlider::handle:horizontal { background: #f2f2f5; width: 14px; height: 14px; mar
 QToolButton[section="true"] { text-align: left; padding: 6px 8px; font-weight: 600; color: #ececf1; background: #26262a; border: 1px solid #2e2e33; border-radius: 6px; margin-top: 4px; }
 QToolButton[section="true"]:hover { background: #2e2e33; }
 QToolButton[section="true"]:checked { background: #2c2c31; border-color: #3a3a40; }
+/* 1.4 Assets window */
+QLabel#assetDropZone { border: 2px dashed #3a3a40; border-radius: 12px; color: #a8a8b0; background: #1c1c1f; padding: 24px; }
+QLabel#assetDropZone[hover="true"] { border-color: #0A84FF; color: #ececf1; background: #1d2633; }
+QLabel#assetRefineTitle, QLabel#assetFolderPath { color: #ececf1; font-weight: 600; padding: 2px 2px 4px 2px; }
+QListWidget#assetGrid, QListWidget#materialTextures { background: #18181b; }

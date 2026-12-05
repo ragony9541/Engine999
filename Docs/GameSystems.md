@@ -180,7 +180,7 @@ end
 
 높이맵 지형이다. 텍스트 디스크립터 `.e999terrain` 하나가 높이맵, 스플랫 맵, 레이어 텍스처를 가리킨다. 엔진은 이를 청크 모델로 불러오므로 배치·선택·경계·배포는 일반 모델과 같다.
 
-- **만들기**: 에디터 Assets 패널의 `New terrain...`
+- **만들기**: 에디터 Assets 창 오른쪽 클릭 > New > `New terrain...`
   - 높이맵, 스플랫 맵, 레이어 알베도 최대 4개를 고르고 크기·높이·타일 크기를 정한다.
   - 파일을 `Assets/Terrain/<이름>/`에 복사하고 디스크립터를 써서 씬에 배치한다.
   - 디스크립터는 텍스트라 직접 고쳐도 된다.
@@ -282,7 +282,7 @@ end
 
 ### 에디터 Sequencer 창
 
-- **열기**: Assets 목록 오른쪽 클릭 > New > New cutscene... 가 `Assets/Cutscenes/<이름>.e999seq`를 만들고 창을 연다. 있는 파일은 더블클릭한다.
+- **열기**: Assets 창 오른쪽 클릭 > New > New cutscene... 가 `Assets/Cutscenes/<이름>.e999seq`를 만들고 창을 연다. 있는 파일은 더블클릭한다.
 - **타임라인**:
   - 줄은 Camera(샷), 키를 단 물체마다 한 줄, Clips, Skeletal, Sounds, Subtitles, Fades, Signals, Effects, Shakes 순이다.
   - 위 눈금을 클릭하거나 끌면 시각이 움직인다. viewport 카메라와 키를 단 물체가 그 시각 모습으로 따라간다.
@@ -319,7 +319,7 @@ scene.flash([0, 2, 0], color: [1, 0.6, 0.3], intensity: 300, range: 10, duration
 
 ### 에디터 Effect 창
 
-- **열기**: Assets 목록 오른쪽 클릭 > New > New effect... 가 `Assets/FX/<이름>.e999fx`(explosion 값으로 시작)를 만들고 창을 연다. 있는 파일은 더블클릭한다.
+- **열기**: Assets 창 오른쪽 클릭 > New > New effect... 가 `Assets/FX/<이름>.e999fx`(explosion 값으로 시작)를 만들고 창을 연다. 있는 파일은 더블클릭한다.
 - **왼쪽 목록**: General, Particles 1..8, Flash light, Camera shake, Fire burst, Sound. Add로 넣고 Remove로 뺀다.
 - **Preset**: 고른 프리셋 값으로 효과 전체를 바꾼다(저장 전까지 파일은 그대로).
 - **Particles**: 프리셋(blood, paint, mud, water, sparks, dust) 또는 custom(색, 크기, 발광, 수명, 유체, 자국)을 고른다.

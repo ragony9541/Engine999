@@ -16,6 +16,7 @@
 #include "Editor/qt/character/CharacterCreator.h"
 #include "Editor/qt/tools/SequenceEditor.h"
 #include "Editor/qt/tools/VfxEditor.h"
+#include "Editor/qt/assets/AssetsWindow.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <map>
@@ -27,6 +28,7 @@
 #include <QComboBox>
 #include <QGraphicsView>
 #include <QPushButton>
+#include <QToolButton>
 #include "Engine/renderer/scene/Camera.h"
 #include <QApplication>
 #include <QDoubleSpinBox>
@@ -226,5 +228,28 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
   auto* countField=fx->findChild<QSpinBox*>("vfxField_count");Require(countField,"Count field missing");countField->setValue(300);emit countField->editingFinished();Require(fx->Data().value("particles").toArray()[2].toObject().value("count").toInt()==300,"Count not stored");
   fx->findChild<QPushButton*>("vfxPreview")->click();Require(played=="Assets/FX/Boom.e999fx"&&!fx->Dirty(),"Preview must save and pass the Assets reference");
   fx->Data()["sound"]=QJsonObject{{"path","C:/x.wav"}};Require(!fx->Save(),"Sound outside Assets must not save");fx->Data().remove("sound");Require(fx->Save(),"Effect must save");fx->close();
+ }
+ {// 1.4 Assets window: folder tree, thumbnail grid, shared selection, drag URLs, search, Materials and Import tabs.
+  QImage red(8,8,QImage::Format_RGB32);red.fill(Qt::red);std::filesystem::create_directories(project.root/"Assets"/"Textures");red.save(QString::fromStdWString((project.root/"Assets"/"Textures"/"Red.png").wstring()));
+  std::filesystem::create_directories(project.root/"Assets"/"FX"/"Deep");{std::ofstream boom(project.root/"Assets"/"FX"/"Deep"/"Boom.e999fx");boom<<"{\"version\":1}";}
+  std::filesystem::create_directories(project.root/"Assets"/"Materials");MaterialGraph::Starter().Save(project.root/"Assets"/"Materials"/"Window.e999matgraph");
+  QWidget windowOwner;auto* hostH=new QWidget(&windowOwner);auto* hostI=new QWidget(&windowOwner);auto* hostA=new QWidget(&windowOwner);SceneTools windowTools(project,hostH,hostI,hostA);windowTools.Sync(false,true);windowTools.RefreshAssets();
+  auto* assetsWindow=new AssetsWindow(windowTools,project,hostA,&windowOwner);
+  auto* folders=assetsWindow->findChild<QTreeWidget*>("assetFolders");Require(folders&&folders->topLevelItemCount()==1&&folders->topLevelItem(0)->data(0,Qt::UserRole).toString()=="Assets","Folder tree root must be Assets");
+  Require(folders->topLevelItem(0)->isExpanded()&&folders->topLevelItem(0)->childCount()>0&&!folders->topLevelItem(0)->child(0)->isExpanded(),"Top-level folders must start collapsed");
+  auto* grid=assetsWindow->findChild<QListWidget*>("assetGrid");Require(grid,"Asset grid missing");
+  auto listed=[&]{QStringList out;for(int i=0;i<grid->count();++i)out<<grid->item(i)->data(Qt::UserRole).toString();return out;};
+  Require(listed().contains("Assets/Textures")&&listed().contains("Assets/Primitives"),"Root grid must list the folders");
+  assetsWindow->ShowFolder("Assets/Primitives");Require(listed().contains("Assets/Primitives/BasicFloor.E999")&&!listed().contains("Assets/Textures/Red.png"),"Folder grid must list only its files");
+  for(int i=0;i<grid->count();++i)if(grid->item(i)->data(Qt::UserRole).toString()=="Assets/Primitives/BasicFloor.E999")grid->setCurrentRow(i);
+  auto* source=hostA->findChild<QTreeWidget*>("assetBrowser");Require(source&&source->isHidden()&&source->currentItem()&&source->currentItem()->data(0,Qt::UserRole).toString()=="Assets/Primitives/BasicFloor.E999","Grid selection must select the asset");
+  Require(assetsWindow->Select("Assets/FX/Deep/Boom.e999fx")&&assetsWindow->Folder()=="Assets/FX/Deep"&&grid->currentItem()&&grid->currentItem()->data(Qt::UserRole).toString()=="Assets/FX/Deep/Boom.e999fx","Selecting an asset must open its folder");
+  std::unique_ptr<QMimeData> dragged(grid->model()->mimeData({grid->model()->index(grid->currentRow(),0)}));Require(dragged&&dragged->urls().size()==1&&dragged->urls()[0].toLocalFile().endsWith("Boom.e999fx"),"Grid drag must carry the file");
+  auto* filter=assetsWindow->findChild<QLineEdit*>("assetFilter");Require(filter,"Filter missing");filter->setText("Red.png");Require(grid->count()==1&&grid->item(0)->data(Qt::UserRole).toString()=="Assets/Textures/Red.png","Filter must show search results");
+  filter->clear();Require(folders->topLevelItemCount()==1&&grid->count()>0,"Clearing the filter must restore the folder view");
+  assetsWindow->Tabs()->setCurrentIndex(2);auto* textures=assetsWindow->findChild<QListWidget*>("materialTextures");auto* graphs=assetsWindow->findChild<QListWidget*>("materialGraphList");
+  Require(textures&&graphs&&textures->count()>=1&&graphs->count()>=1,"Materials tab must list textures and graphs");
+  textures->setCurrentRow(0);Require(source->currentItem()&&source->currentItem()->data(0,Qt::UserRole).toString().endsWith(".png"),"Texture pick must select it");
+  Require(assetsWindow->findChild<QWidget*>("assetDropZone")&&assetsWindow->findChild<QToolButton*>("importAssetsButton"),"Import tab controls missing");
  }
  }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

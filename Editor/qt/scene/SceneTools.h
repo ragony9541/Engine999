@@ -9,7 +9,7 @@
 #include <utility>
 #include <functional>
 #include <optional>
-class QWidget;class QTreeWidget;class QLineEdit;class QDoubleSpinBox;class QComboBox;class QCheckBox;class QSpinBox;class QLabel;class QPushButton;class QAction;
+class QWidget;class QPoint;class QTreeWidget;class QLineEdit;class QDoubleSpinBox;class QComboBox;class QCheckBox;class QSpinBox;class QLabel;class QPushButton;class QAction;
 namespace e999 {
 // `param :speed, 5.0, 0..20` lines of an object script (Worker.rb StudioBehaviour#param): the Inspector shows one row each.
 struct ScriptParam{enum Kind{Integer,Float,Bool,Text} kind=Float;QString name,defaultValue;bool ranged=false;double min=0,max=0;};
@@ -25,6 +25,8 @@ public:
  std::function<void()> newScript;std::function<void(const QString&)> openScript;
  // Cutscene timeline (.e999seq) and effect (.e999fx) editors, opened by the app with its viewport hooks.
  std::function<void(const QString&)> openSequence,openEffect;
+ // Called after the asset list is rebuilt (the Assets window mirrors it). ShowAssetMenu: the asset right-click menu at a screen point.
+ std::function<void()> assetsChanged;void ShowAssetMenu(const QPoint& global);
  // Attaches Scripts/<file> to the selection (every selected object), one undo step.
  void AttachScript(const QString& file);
  // World point a little in front of the editor view (new lights / primitives appear there); empty before the first frame.

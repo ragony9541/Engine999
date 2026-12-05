@@ -2,7 +2,7 @@
 
 ## 모델 가져오기부터 실행까지
 
-1. 프로젝트를 저장한 뒤 Assets 패널의 Import로 정적 `.glb` 또는 `.E999` 모델을 가져온다. PNG/JPG/JPEG/BMP 텍스처도 가져올 수 있다. 원본을 덮어쓰지 않고 프로젝트의 `Assets`에 복사하며 모델의 텍스처 의존성도 함께 보관한다.
+1. 프로젝트를 저장한 뒤 Assets 창 Import 탭으로 정적 `.glb` 또는 `.E999` 모델을 가져온다. PNG/JPG/JPEG/BMP 텍스처도 가져올 수 있다. 원본을 덮어쓰지 않고 프로젝트의 `Assets`에 복사하며 모델의 텍스처 의존성도 함께 보관한다.
 2. 모델을 선택하고 3D Preview로 확인한다. Scene 메뉴의 Return to scene으로 프로젝트 장면으로 돌아간다. 에셋 미리보기는 프로젝트를 변경하지 않는다.
 3. Scene objects의 Editable scene으로 편집 장면을 만든다. 기존 갤러리는 Undo로 복원할 수 있다. Assets의 Place로 모델을 배치한다.
 4. 목록 또는 뷰포트에서 물체를 선택하고 Inspector에서 이름, 위치, 회전, 크기를 수정한다. 회전 입력은 도 단위다. Focus는 선택한 모델에 카메라를 맞춘다. 현재 선택 검사는 모델 경계 상자 기준이며, 기즈모·스냅·그룹 편집은 [SceneTransforms.md](SceneTransforms.md)를 참고한다.

@@ -79,7 +79,7 @@ File 메뉴에서 아래 항목을 고르고 이름과 위치를 정하면 새 �
 | Viewport | 장면 보기·선택·배치·실행 화면 |
 | Scene objects | 물체·그룹·조명·카메라 계층 목록 |
 | Inspector | 선택한 물체의 속성 수정 |
-| Assets | 모델·이미지·음원·애니메이션·프리팹 관리 |
+| Assets (별도 창) | 모델·이미지·음원·애니메이션·프리팹 가져오기·다듬기·배치. **View → Assets window** (Ctrl+Shift+A) |
 | Project | 프로젝트 파일 목록, 파일 검색·열기 |
 | VS Code (별도 창) | Ruby 스크립트 편집, 자동 완성, F5 실행, F9 중단점 (12장) |
 | Console | 스크립트 출력과 상세 실행 메시지 |
@@ -287,6 +287,20 @@ Hierarchy 위의 **Search objects** 칸(Ctrl+F)은 이름·종류·스크립트 
 | .e999anim | 노드 키프레임 애니메이션 |
 | .e999prefab | 프로젝트 안의 프리팹 배치 |
 
+### Assets 창
+
+Assets는 viewport 창 옆에 따로 뜨는 두 번째 창입니다. 닫아도 **View → Assets window**(Ctrl+Shift+A)로 다시 열고, 위치와 크기는 다음 실행에 복원됩니다. 왼쪽 dock에는 Scene objects만 남습니다.
+
+| 탭 | 구성 |
+|---|---|
+| Browse | 왼쪽 폴더 트리(처음에는 Assets 아래 폴더가 접혀 있음) · 가운데 썸네일 그리드(현재 폴더의 하위 폴더와 파일, 슬라이더로 크기 조절) · 오른쪽 Refine(미리보기, 모델 정보, 애니메이션 클립, 3D preview, Place in scene, 카메라 도구) |
+| Import | 파일을 끌어다 놓는 영역, Import assets, Reimport from source, Link Blender source, Refresh asset list |
+| Materials | 재질 그래프 목록(New / Edit)과 텍스처 그리드. 텍스처를 고르고 Albedo / Normal / Roughness / Metallic / Height로 선택 물체에 지정 |
+
+- 그리드의 파일을 viewport로 끌어다 놓으면 배치됩니다. 더블클릭과 오른쪽 클릭 메뉴는 아래 표와 같습니다.
+- 필터 칸에 글자를 넣으면 폴더와 상관없이 맞는 파일을 모두 보여 줍니다.
+- 폴더를 오른쪽 클릭하면 Show in Explorer로 탐색기를 엽니다.
+
 **Import…**는 원본을 프로젝트 Assets에 복사하고 필요한 모델 텍스처도 함께 보관합니다(파일 하나 최대 2 GiB, E999 형식의 한도). 한 번 읽은 모델과 텍스처는 에디터를 닫거나 다른 프로젝트를 열 때까지 GPU 메모리에 남아, Run·Stop·장면 전환 때 다시 읽지 않습니다(파일이 바뀐 모델은 다시 읽음). GLB는 엔진용 E999 모델로 변환합니다. Blender 원본 `.blend`와 FBX는 직접 가져오지 않으므로 Blender에서 GLB로 내보내세요.
 
 | Assets 기능 | 동작 |
@@ -299,7 +313,7 @@ Hierarchy 위의 **Search objects** 칸(Ctrl+F)은 이름·종류·스크립트 
 | Place | 모델/프리팹을 장면에 배치 |
 | 모델/프리팹 더블클릭 | 배치 |
 | 이미지 더블클릭 | 선택 메시의 Albedo에 지정 |
-| Albedo / Normal / Roughness / Metallic 버튼 | 선택 이미지를 해당 텍스처 슬롯에 지정 |
+| Materials 탭 Albedo / Normal / Roughness / Metallic / Height | 선택 이미지를 해당 텍스처 슬롯에 지정 |
 | Rename | 이름 변경과 지원되는 참조 갱신 |
 | Delete | 사용 여부 검사 후 삭제 가능한 파일을 휴지통으로 이동 |
 
