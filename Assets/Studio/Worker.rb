@@ -936,7 +936,7 @@ module StudioScriptLoader
 end
 # on_collision(other) or on_collision(other, contact): the contact details go only to scripts that take them.
 contact_call=->(behaviour,other,contact){next unless behaviour;arity=behaviour.method(:on_collision).arity;(arity>=2||arity<=-3||(arity==-2&&contact)) ? behaviour.on_collision(other,contact) : behaviour.on_collision(other)}
-entities={}; behaviours={}; logs=[]; graphics=StudioGraphics.new; config=nil; physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;fx=StudioFx.new(physics,camera,scene,audio);sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input,fx,scene);sequencer.cue_handler=->(name) { config&.on_cue(name);behaviours.each_value { |b| b.on_cue(name) } }
+entities={}; behaviours={}; logs=[]; graphics=StudioGraphics.new; config=nil; physics=StudioPhysics.new(entities);input=StudioInput.new;camera=StudioCamera.new(entities);scene=StudioScene.new;debug=StudioDebug.new;state=nil;gameplay=nil;audio=StudioAudio.new;ui=StudioUi.new;animation=StudioAnimation.new(entities);skeletal=StudioSkeletal.new(entities,audio);net=StudioNet.new;fx=StudioFx.new(physics,camera,scene,audio);sequencer=StudioSequencer.new(entities,camera,animation,skeletal,audio,ui,input,fx,scene);sequencer.cue_handler=->(name) { config&.on_cue(name);behaviours.each_value { |b| b.on_cue(name) } };autoplay=ENV.delete('E999_AUTOPLAY')&.split('|');autoplay_fx=nil
 $stdout=StudioOutput.new(logs)
 escape=->(value){value.to_s.gsub(/[\\\t\n\r]/) { |c| {"\\"=>"\\\\", "\t"=>"\\t", "\n"=>"\\n", "\r"=>""}[c] }}
 # Editor breakpoints (F9): when a script reaches a marked line the worker reports its local and
@@ -1072,6 +1072,9 @@ while (line=STDIN.gets)
       config&.on_joint_break(h); behaviours[a]&.on_joint_break(h); behaviours[b]&.on_joint_break(h) if b!=0&&b!=a
     when 'TICK'
       dt=Float(fields[0]);break_hits.clear;ui.input_tick(input,dt);gameplay&.update(dt); config&.update(dt); behaviours.each_value { |b| b.update(dt) };physics.nav.update(dt)
+      # Editor "Run in game" (Sequencer) / "Preview in game" (effect editor): E999_AUTOPLAY = sequence|<name> or fx|<path>|x|y|z.
+      if autoplay&&state;kind,*args=autoplay;autoplay=nil;begin;case kind;when 'sequence' then sequencer.play(args[0]);when 'fx' then autoplay_fx={path:args[0],at:args[1,3].map { |v| Float(v) },next:0.0,time:0.0};end;rescue StandardError=>e;logs<<"Autoplay failed: #{e.message}\n";end;end
+      if autoplay_fx;autoplay_fx[:time]+=dt;if autoplay_fx[:time]>=autoplay_fx[:next];begin;fx.play(autoplay_fx[:path],position:autoplay_fx[:at]);autoplay_fx[:next]=autoplay_fx[:time]+[fx.load(autoplay_fx[:path]).fetch('duration',1),0.5].max+1;rescue StandardError=>e;logs<<"Effect preview failed: #{e.message}\n";autoplay_fx=nil;end;end;end
       sequencer.update(dt);fx.update(dt);animation.update(dt);skeletal.update(dt);camera.update(dt);camera.commands.each { |command| protocol.puts(command.join("\t")) };camera.commands.clear
       entities.each_value { |e| next unless e.changed?; protocol.puts(['ENTITY',e.id,*e.validate].join("\t")); e.mark_sent }
       unless logs.empty?; protocol.puts("LOG\t#{escape.call(logs.join)}"); end; logs.clear

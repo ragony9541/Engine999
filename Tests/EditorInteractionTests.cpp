@@ -14,6 +14,11 @@
 #include "Engine/assets/MaterialGraph.h"
 #include "Editor/qt/material/MaterialGraphEditor.h"
 #include "Editor/qt/character/CharacterCreator.h"
+#include "Editor/qt/tools/SequenceEditor.h"
+#include "Editor/qt/tools/VfxEditor.h"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <map>
 #include <QSlider>
 #include <QTabWidget>
 #include <QListWidget>
@@ -186,4 +191,40 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
   Require(std::abs(scene.session.objects[1].position[1]-1)<1e-4f,"Sphere must rest on the floor");Require(std::abs(picker.Bounds(5)->lo[1])<1e-4f,"Object above empty space drops to y = 0");
   Require(picker.DropToGround({2}).empty(),"Resting object moved again");
   scene.session.objects[3].rotation={0,0,0};scene.session.objects[2].scale={2,2,2};scene.session.objects[2].position={2,4,0};moved=picker.DropToGround({4});Require(moved.size()==1&&std::abs(picker.Bounds(4)->lo[1]-.5f)<1e-4f&&scene.session.objects[2].position[1]==4,"Child must drop alone in world space under a scaled parent");} std::cout<<"Command palette / Scene picking / Audio source node + format 11 / Multi-selection edit / Asset icons / Material extras inspector + format 10 / Material graph editor / inspector graph / Immediate inspector / grouped undo redo / real plane asset / native URL drag / positioned placement / OLE target / point spot camera shapes / deselected helper visibility / ground ray passed\n";return 0;
+ {// Sequencer (.e999seq): shots, blends, rails, object keys, preview hooks, save checks.
+  QTemporaryDir seqDir;Require(seqDir.isValid(),"Temporary folder for the sequencer test");const auto seqRoot=std::filesystem::path(seqDir.path().toStdWString());
+  std::filesystem::create_directories(seqRoot/"Assets"/"Cutscenes");std::filesystem::create_directories(seqRoot/"Assets"/"FX");const auto seqFile=seqRoot/"Assets"/"Cutscenes"/"Intro.e999seq";
+  {std::ofstream out(seqFile,std::ios::binary);out<<QJsonDocument(SequenceEditor::Starter(12)).toJson().toStdString();}
+  auto* seq=new SequenceEditor(seqFile,nullptr);std::array<float,9> door{1,0,0,0,0,0,1,1,1};int cameraCalls=0;std::map<std::uint64_t,std::array<float,9>> previewed;bool restored=false;
+  seq->viewPose=[]{return std::optional<std::array<float,6>>(std::array<float,6>{0,2,-10,0,2,-5});};
+  seq->previewCamera=[&](const std::array<float,3>&,const std::array<float,3>&){++cameraCalls;};
+  seq->object=[&](std::uint64_t id)->std::optional<std::array<float,9>>{if(id!=7)return std::nullopt;return door;};
+  seq->selectedObject=[]{return std::uint64_t(7);};seq->objectName=[](std::uint64_t){return QString("Door");};
+  seq->previewObjects=[&](const std::map<std::uint64_t,std::array<float,9>>& poses){if(poses.empty())restored=true;else previewed=poses;};
+  seq->SetTime(0);seq->Add("shot");auto shot=seq->Item({"shots",0,-1});Require(shot.value("end").toDouble()==3&&cameraCalls>0,"New shot must span 3 s and preview the camera");
+  shot["eye"]=QJsonArray{QJsonArray{0,2,-10},QJsonArray{10,2,-10}};shot["ease"]="linear";seq->SetItem({"shots",0,-1},shot);
+  auto pose=seq->CameraAt(1.5);Require(pose&&std::abs(pose->first[0]-5)<1e-4f&&std::abs(pose->second[2]+5)<1e-4f,"Straight shot midpoint wrong");
+  seq->SetTime(3,false);seq->Add("shot");auto second=seq->Item({"shots",1,-1});second["eye"]=QJsonArray{QJsonArray{0,5,0},QJsonArray{0,5,0}};second["blend"]=1.0;second["ease"]="linear";seq->SetItem({"shots",1,-1},second);
+  pose=seq->CameraAt(3.5);Require(pose&&std::abs(pose->first[0]-5)<1e-3f&&std::abs(pose->first[1]-3.5f)<1e-3f,"Blend must start from the previous shot");
+  pose=seq->CameraAt(5);Require(pose&&std::abs(pose->first[1]-5)<1e-4f&&std::abs(pose->first[0])<1e-4f,"Blend must end at the shot's own pose");Require(!seq->CameraAt(6.5),"Gap between shots must have no camera");
+  seq->SetTime(7,false);seq->Add("rail");pose=seq->CameraAt(9);Require(pose&&pose->second[2]>pose->first[2]&&pose->first[2]>-10&&pose->first[2]<-6,"Rail must move forward and look along the path");
+  seq->SetTime(0,false);seq->Add("key");door={1,4,0,0,0,0,1,1,1};seq->SetTime(2,false);seq->Add("key");
+  Require(seq->Data().value("keys").toArray().size()==1&&seq->Data().value("keys").toArray()[0].toObject().value("keys").toArray().size()==2,"Two keys on one object expected");
+  door={1,0,0,0,0,0,1,1,1};seq->SetTime(1);Require(previewed.count(7)&&std::abs(previewed[7][1]-2)<1e-4f,"Eased key midpoint wrong");
+  seq->Add("signal");seq->Add("fx");seq->Add("shake");Require(seq->Save()&&!seq->Dirty(),"Valid sequence must save");
+  {std::ifstream in(seqFile,std::ios::binary);std::string text((std::istreambuf_iterator<char>(in)),{});const auto saved=QJsonDocument::fromJson(QByteArray::fromStdString(text)).object();
+   Require(saved.value("version").toInt()==1&&saved.value("shots").toArray().size()==3&&saved.value("signals").toArray().size()==1&&saved.value("fx").toArray()[0].toObject().value("effect").toString()=="explosion","Saved sequence content wrong");}
+  auto signal=seq->Item({"signals",0,-1});signal["t"]=50.0;seq->SetItem({"signals",0,-1},signal);seq->Changed();Require(!seq->Save(),"Signal past the end must not save");
+  signal["t"]=1.0;seq->SetItem({"signals",0,-1},signal);Require(seq->Save(),"Fixed sequence must save");seq->close();Require(restored,"Closing the sequencer must restore previewed objects");
+  // Effect editor (.e999fx): presets, particle sources, fields, preview reference, save checks.
+  Require(VfxEditor::Presets().size()==5&&VfxEditor::Preset("explosion").value("particles").toArray().size()==2,"Effect presets missing");
+  const auto fxFile=seqRoot/"Assets"/"FX"/"Boom.e999fx";{std::ofstream out(fxFile,std::ios::binary);out<<QJsonDocument(VfxEditor::Preset("sparks")).toJson().toStdString();}
+  auto* fx=new VfxEditor(fxFile,nullptr);QString played;fx->preview=[&](const QString& path){played=path;};
+  fx->ApplyPreset("magic");Require(fx->Dirty()&&fx->Data().value("particles").toArray()[0].toObject().contains("system")&&fx->Data().contains("flash"),"Magic preset not applied");
+  fx->AddParticles();Require(fx->Data().value("particles").toArray().size()==3,"Particle entry not added");fx->Show("particles:2");
+  fx->findChild<QComboBox*>("vfxParticleSource")->setCurrentText("blood");Require(fx->Data().value("particles").toArray()[2].toObject().value("preset").toString()=="blood","Particle source not changed");
+  auto* countField=fx->findChild<QSpinBox*>("vfxField_count");Require(countField,"Count field missing");countField->setValue(300);emit countField->editingFinished();Require(fx->Data().value("particles").toArray()[2].toObject().value("count").toInt()==300,"Count not stored");
+  fx->findChild<QPushButton*>("vfxPreview")->click();Require(played=="Assets/FX/Boom.e999fx"&&!fx->Dirty(),"Preview must save and pass the Assets reference");
+  fx->Data()["sound"]=QJsonObject{{"path","C:/x.wav"}};Require(!fx->Save(),"Sound outside Assets must not save");fx->Data().remove("sound");Require(fx->Save(),"Effect must save");fx->close();
+ }
  }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

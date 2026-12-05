@@ -280,6 +280,22 @@ end
   - 형식(version 1): `duration`, `skippable`, `letterbox`, `shots`(start, end, eye 또는 path, target, look, ease, blend, fov, focus), `keys`(id, keys), `clips`, `skeletal`, `sounds`(t, path, volume), `subtitles`(start, end, text), `fades`, `signals`(t, name), `fx`(t, effect, position, direction, scale), `shakes`(t, amplitude, frequency, duration).
 - **카메라 직접**: `camera.focus = 3.5`(0 = 그래픽 값), `camera.shake(0.2, frequency: 18, duration: 0.5)`(스크립트 카메라에만, 끝날수록 약해짐).
 
+### 에디터 Sequencer 창
+
+- **열기**: Assets 목록 오른쪽 클릭 > New > New cutscene... 가 `Assets/Cutscenes/<이름>.e999seq`를 만들고 창을 연다. 있는 파일은 더블클릭한다.
+- **타임라인**:
+  - 줄은 Camera(샷), 키를 단 물체마다 한 줄, Clips, Skeletal, Sounds, Subtitles, Fades, Signals, Effects, Shakes 순이다.
+  - 위 눈금을 클릭하거나 끌면 시각이 움직인다. viewport 카메라와 키를 단 물체가 그 시각 모습으로 따라간다.
+  - 막대(구간)와 마름모(시점)를 끌면 0.05초 단위로 옮겨진다. Play는 창 안에서 재생한다.
+- **Add 메뉴**(현재 시각에 놓는다):
+  - Camera shot from view / Camera rail from view: 지금 viewport 시점으로 샷이나 레일을 만든다.
+  - Key selected object here: 선택한 물체의 위치·회전·크기를 키로 넣는다.
+  - Signal, Effect, Camera shake, Sound, Subtitle, Fade, Node clip, Skeletal clip.
+- **오른쪽 패널**: 고른 항목의 값을 고친다. 샷에는 Start/End eye = current view, 레일에는 Add rail point = current view, Look at selected object 버튼이 있다.
+- **Run in game**: 저장한 뒤 게임을 Run 하고 이 시퀀스를 바로 재생한다.
+- 창을 닫거나 Run / 저장하면 미리보기로 옮긴 물체는 원래 자리로 돌아간다.
+
+
 ## 시각 효과 (fx)
 
 한 번 부르면 파티클, 사라지는 섬광 조명, 카메라 흔들림, 소리가 함께 나온다.
@@ -298,6 +314,17 @@ scene.flash([0, 2, 0], color: [1, 0.6, 0.3], intensity: 300, range: 10, duration
 - **scale**: 개수·범위·섬광·흔들림을 함께 키운다(0.05..20). `direction`은 파티클이 튀는 방향이다.
 - 파티클 시스템은 프리셋/설정마다 한 번만 만든다(`fx_<preset>`). 스크립트의 시스템과 합쳐 8개 제한을 지킨다.
 - 섬광 조명은 64개까지, 그림자는 없다. 두 렌더러 모두 비춘다.
+- `fire`: NVIDIA Flow 불꽃 한 번(radius, duration, temperature, fuel, smoke, rate, velocity). 그래픽 fluid가 켜져 있어야 한다.
+- **데칼**: blood, paint, mud 파티클은 떨어진 곳에 자국을 남긴다.
+
+### 에디터 Effect 창
+
+- **열기**: Assets 목록 오른쪽 클릭 > New > New effect... 가 `Assets/FX/<이름>.e999fx`(explosion 값으로 시작)를 만들고 창을 연다. 있는 파일은 더블클릭한다.
+- **왼쪽 목록**: General, Particles 1..8, Flash light, Camera shake, Fire burst, Sound. Add로 넣고 Remove로 뺀다.
+- **Preset**: 고른 프리셋 값으로 효과 전체를 바꾼다(저장 전까지 파일은 그대로).
+- **Particles**: 프리셋(blood, paint, mud, water, sparks, dust) 또는 custom(색, 크기, 발광, 수명, 유체, 자국)을 고른다.
+- **Preview in game**: 저장한 뒤 게임을 Run 하고, 카메라 5 m 앞에서 효과를 (길이 + 1초)마다 되풀이한다.
+
 
 ## 네트워킹
 

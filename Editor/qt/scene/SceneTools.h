@@ -23,6 +23,8 @@ public:
  std::function<void(std::uint64_t)> cameraView;std::function<AuthoringObject()> captureView;
  // Inspector script row: New... (template dialog in the app) and Open (VS Code).
  std::function<void()> newScript;std::function<void(const QString&)> openScript;
+ // Cutscene timeline (.e999seq) and effect (.e999fx) editors, opened by the app with its viewport hooks.
+ std::function<void(const QString&)> openSequence,openEffect;
  // Attaches Scripts/<file> to the selection (every selected object), one undo step.
  void AttachScript(const QString& file);
  // World point a little in front of the editor view (new lights / primitives appear there); empty before the first frame.
@@ -49,6 +51,7 @@ private:
  void FilterObjects();QLineEdit* m_Search=nullptr;
  void ScriptParams(bool force);QWidget* m_ParamsBox=nullptr;QWidget* m_ParamsPanel=nullptr;QString m_ParamsKey="\x01";QString ParamsKey(const AuthoringObject&)const;
  void Guard(const std::function<void()>&);void Selected();void Commit();void AssetSelected();void Assign(int);void Rename();void Delete();void CreateTerrain();void CreateGraph();void OpenGraph(const QString&);void CreateBody();void OpenBody(const QString&);
+ void CreateDocument(const QString& title,const QString& base,const QString& folder,const QString& extension,const QByteArray& content,const std::function<void(const QString&)>& open);
  ProjectDocument& m_Project;QWidget* m_HierarchyHost;QWidget* m_InspectorHost;QWidget* m_AssetsHost;
  QTreeWidget* m_Objects=nullptr;QTreeWidget* m_Assets=nullptr;QLineEdit* m_Filter=nullptr;QLineEdit* m_Name=nullptr;QLabel* m_Id=nullptr;QLabel* m_AssetInfo=nullptr;QLabel* m_Thumbnail=nullptr;QLabel* m_Mode=nullptr;
  QDoubleSpinBox* m_Position[3]{};QDoubleSpinBox* m_Rotation[3]{};QDoubleSpinBox* m_Scale[3]{};QDoubleSpinBox* m_Color[3]{};QDoubleSpinBox* m_Roughness=nullptr;QDoubleSpinBox* m_Metallic=nullptr;QDoubleSpinBox* m_Mass=nullptr;QDoubleSpinBox* m_Friction=nullptr;QDoubleSpinBox* m_Restitution=nullptr;QSpinBox* m_Layer=nullptr;QCheckBox* m_Trigger=nullptr;

@@ -80,6 +80,7 @@ private:
  std::unique_ptr<ViewportGizmo> m_Gizmo;std::unique_ptr<ViewportDropTarget> m_ViewportDrop;void DropAssets(const QStringList&,QPointF);
  std::unique_ptr<SceneTools> m_SceneTools;AuthoringSession m_AssetPreview;bool m_ViewAsset=false,m_FocusRequested=false;QString m_LastAssetError;
  EngineStatus m_LastStatus;std::uint64_t m_ViewedCamera=0;
+ void OpenTimedAsset(const QString& reference,bool sequence);void PreviewSequenceObjects(const std::map<std::uint64_t,std::array<float,9>>& poses);std::map<std::uint64_t,std::array<float,9>> m_SequenceOriginals;
  bool m_SceneTest=false;
  QByteArray m_PreviewSource,m_DefaultLayout;std::array<float,3> m_TestCamera{};
  // Scripts saved in VS Code: hot reload into Run, re-read Engine.rb graphics for the preview.
