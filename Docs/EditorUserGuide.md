@@ -79,7 +79,7 @@ File 메뉴에서 아래 항목을 고르고 이름과 위치를 정하면 새 �
 | Viewport | 장면 보기·선택·배치·실행 화면 |
 | Scene objects | 물체·그룹·조명·카메라 계층 목록 |
 | Inspector | 선택한 물체의 속성 수정 |
-| Assets (별도 창) | 모델·이미지·음원·애니메이션·프리팹 가져오기·다듬기·배치. **View → Assets window** (Ctrl+Shift+A) |
+| Assets (Viewport 옆 탭) | 모델·이미지·음원·애니메이션·프리팹 가져오기·다듬기·배치. **View → Assets** (Ctrl+Shift+A) |
 | Project | 프로젝트 파일 목록, 파일 검색·열기 |
 | VS Code (별도 창) | Ruby 스크립트 편집, 자동 완성, F5 실행, F9 중단점 (12장) |
 | Console | 스크립트 출력과 상세 실행 메시지 |
@@ -287,9 +287,9 @@ Hierarchy 위의 **Search objects** 칸(Ctrl+F)은 이름·종류·스크립트 
 | .e999anim | 노드 키프레임 애니메이션 |
 | .e999prefab | 프로젝트 안의 프리팹 배치 |
 
-### Assets 창
+### Assets 탭
 
-Assets는 viewport 창 옆에 따로 뜨는 두 번째 창입니다. 닫아도 **View → Assets window**(Ctrl+Shift+A)로 다시 열고, 위치와 크기는 다음 실행에 복원됩니다. 왼쪽 dock에는 Scene objects만 남습니다.
+Assets는 가운데 문서 영역에서 Viewport 탭 옆에 있습니다. **View → Assets**(Ctrl+Shift+A)는 Viewport와 Assets 탭을 오갑니다. 왼쪽 dock에는 Scene objects만 남습니다.
 
 | 탭 | 구성 |
 |---|---|
@@ -297,7 +297,7 @@ Assets는 viewport 창 옆에 따로 뜨는 두 번째 창입니다. 닫아도 *
 | Import | 파일을 끌어다 놓는 영역, Import assets, Reimport from source, Link Blender source, Refresh asset list |
 | Materials | 재질 그래프 목록(New / Edit)과 텍스처 그리드. 텍스처를 고르고 Albedo / Normal / Roughness / Metallic / Height로 선택 물체에 지정 |
 
-- 그리드의 파일을 viewport로 끌어다 놓으면 배치됩니다. 더블클릭과 오른쪽 클릭 메뉴는 아래 표와 같습니다.
+- 그리드의 파일을 Viewport 탭 위로 끌면 탭이 바뀌고, 놓은 자리에 배치됩니다. 더블클릭과 오른쪽 클릭 메뉴는 아래 표와 같습니다.
 - 필터 칸에 글자를 넣으면 폴더와 상관없이 맞는 파일을 모두 보여 줍니다.
 - 폴더를 오른쪽 클릭하면 Show in Explorer로 탐색기를 엽니다.
 

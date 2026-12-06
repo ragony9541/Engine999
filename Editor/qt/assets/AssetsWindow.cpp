@@ -59,8 +59,8 @@ private:
  std::function<void(const QStringList&)> m_Drop;
 };
 }
-AssetsWindow::AssetsWindow(SceneTools& tools,ProjectDocument& project,QWidget* panel,QWidget* parent):QWidget(parent,Qt::Window),m_Tools(tools),m_Project(project){
- setObjectName("assetsWindow");setWindowTitle("Assets");setWindowIcon(LineIcon("assets"));resize(1100,660);
+AssetsWindow::AssetsWindow(SceneTools& tools,ProjectDocument& project,QWidget* panel,QWidget* parent):QWidget(parent),m_Tools(tools),m_Project(project){
+ setObjectName("assetsWindow");
  m_Source=panel->findChild<QTreeWidget*>("assetBrowser");m_Filter=panel->findChild<QLineEdit*>("assetFilter");if(!m_Source||!m_Filter)throw std::runtime_error("Asset panel is missing its list.");
  auto action=[this](const char* name)->QAction*{for(auto* a:m_Tools.assetActions)if(a->objectName()==name)return a;return nullptr;};
  auto tool=[action](QWidget* parent,const char* name,const QString& text={})->QToolButton*{auto* b=new QToolButton(parent);if(auto* a=action(name))b->setDefaultAction(a);if(!text.isEmpty())b->setText(text);
@@ -163,8 +163,4 @@ void AssetsWindow::Synced(){
  if(m_Syncing)return;const auto current=m_Source->currentItem()?m_Source->currentItem()->data(0,Qt::UserRole).toString():QString{};if(current.isEmpty())return;
  if(m_Filter->text().isEmpty()&&ParentFolder(current)!=m_Folder)ShowFolder(ParentFolder(current));
  m_Syncing=true;for(auto* list:{m_Grid,m_Textures,m_Graphs})for(int i=0;i<list->count();++i)if(list->item(i)->data(Qt::UserRole).toString()==current&&list->currentItem()!=list->item(i))list->setCurrentItem(list->item(i));m_Syncing=false;}
-void AssetsWindow::Restore(const QRect& main){
- QSettings settings;if(!restoreGeometry(settings.value("assetsWindow/geometry").toByteArray())){const int w=std::min(1000,main.width()*3/5),h=std::min(640,main.height()*3/4);setGeometry(main.right()-w-24,main.top()+90,w,h);}}
-void AssetsWindow::Save()const{QSettings settings;settings.setValue("assetsWindow/geometry",saveGeometry());settings.setValue("assetsWindow/visible",isVisible());}
-void AssetsWindow::closeEvent(QCloseEvent* event){QSettings settings;settings.setValue("assetsWindow/geometry",saveGeometry());settings.setValue("assetsWindow/visible",false);QWidget::closeEvent(event);}
 }

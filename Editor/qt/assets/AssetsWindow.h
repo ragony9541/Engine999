@@ -8,7 +8,7 @@
 class QTreeWidget;class QTreeWidgetItem;class QListWidget;class QListWidgetItem;class QTabWidget;class QLineEdit;class QSlider;class QLabel;
 namespace e999 {
 class SceneTools;
-/* 1.4: the separate Assets window (a second top-level window beside the viewport window).
+/* 1.4: the Assets tab beside the Viewport tab in the central document area.
    Browse: folder tree | thumbnail grid | refine pane. The refine pane is the SceneTools asset panel (large preview,
    info, animation clips, camera tools) with its flat list hidden: that list stays the selection model, so the
    right-click menu, double-click and every asset action behave as before. Drag grid items onto the viewport to place them.
@@ -24,11 +24,6 @@ public:
  // Selects an asset (relative path) in the shared selection; false when it is not listed.
  bool Select(const QString& reference);
  QTabWidget* Tabs()const{return m_Tabs;}
- // Restores the saved place, or puts the window over the right part of the main window the first time.
- void Restore(const QRect& mainWindow);
- void Save()const;
-protected:
- void closeEvent(QCloseEvent*)override;
 private:
  void Folders();void Grid();void Materials();void Synced();
  QIcon Icon(const QString& reference);
