@@ -87,7 +87,7 @@ class StudioGraphics
    bloom_strength:0.09,exposure:0.0,auto_exposure:true,auto_exposure_speed:1.5,color_grading:true,saturation:1.1,contrast:1.1,temperature:0.05,local_exposure:true,local_exposure_strength:0.4,
    wind:true,sky:true,time_of_day:10.0,sun_azimuth:0.0,latitude:40.0,sun_intensity:1.0,sky_haze:1.0,sun_size:0.53,clouds:0.0,day_of_year:125.0,moon:true,stars:1.0,day_length:0.0,rain:0.0,snow:0.0,wetness:-1.0,snow_cover:-1.0,puddles:0.6,lightning:0.0,volumetric_clouds:true,cloud_density:1.0,cloud_wind:8.0,cloud_shadow:0.8,look: :natural,film: :none,film_strength:1.0,film_grain:0.0,
    camera:false,aperture:2.8,shutter_speed:0.0166667,iso:100.0,focal_length:35.0,aperture_blades:0,lens: :none,lens_flare:1.0,hdri_map:'',hdri_intensity:1.0,hdri_rotation:0.0,hdr:false,
-   hdr_paper_white:200.0,hdr_peak:1000.0,dlss:true,dlss_quality: :quality,transformer_model:true,frame_generation:false,frame_multiplier:2}.freeze
+   hdr_paper_white:200.0,hdr_peak:1000.0,dlss:true,dlss_quality: :quality,transformer_model:true,dlss_model: :auto,frame_generation:false,frame_multiplier:2}.freeze
   # graphics.preset = :auto: the preset for this PC's hardware tier (Engine/core/AutoQuality.h, published by the
   # engine as E999_HARDWARE_TIER): RTX 40 / 50 -> :ultra (RT), RTX 20 / 30 and other discrete GPUs -> :high,
   # under 6 GiB -> :medium, integrated graphics -> :low. It also turns graphics.auto_quality on.
@@ -153,7 +153,8 @@ class StudioGraphics
         result[:dlss_quality]=values[:dlss] ? (values[:dlss_quality]==:off ? :quality : values.fetch(:dlss_quality,:quality)) : :off if values.key?(:dlss)
         result[:frame_multiplier]=values[:frame_generation] ? [values.fetch(:frame_multiplier,2),2].max : 1 if values.key?(:frame_generation)
         result[:rt_texture_filter]=values[:texture_filtering] ? [values.fetch(:texture_filter,1),1].max : 0 if values.key?(:texture_filtering)
-        result[:dlss_model]=values[:transformer_model] ? :transformer : :legacy if values.key?(:transformer_model)
+        # rt.dlss_model (:auto / :dlss45 / :dlss4 / :dlss3) wins over the older rt.transformer_model switch (true = :auto).
+        result[:dlss_model]=values[:transformer_model] ? :auto : :legacy if values.key?(:transformer_model) && !values.key?(:dlss_model)
       end
     end
     result

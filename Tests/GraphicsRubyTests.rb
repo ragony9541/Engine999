@@ -74,6 +74,8 @@ need(!g.drain[:bloom],'RT contaminated raster')
 g.use_rt=true;out=g.drain
 need(out[:bloom] && out[:bloom_strength]==0.7 && out[:dlss_quality]==:balanced && out[:dlss_model]==:legacy && out[:frame_multiplier]==4 && out[:rt_texture_filter]==3 && out[:rt_ctf],'RT profile/enable switches failed')
 g.use_rt=false;need(!g.drain[:bloom],'Raster profile was lost')
+m=StudioGraphics.new;m.renderer=:rt;m.rt.transformer_model=true;need(m.drain[:dlss_model]==:auto,'transformer_model true must pick the DLSS model by GPU (:auto)')
+m=StudioGraphics.new;m.renderer=:rt;m.rt.transformer_model=true;m.rt.dlss_model=:dlss4;need(m.drain[:dlss_model]==:dlss4,'rt.dlss_model must win over transformer_model')
 g.preview_scope=:rt;out=g.drain;need(out[:bloom] && !out.key?(:renderer),'Preview override changed Run renderer or ignored RT profile')
 g.preview_scope=:raster;need(!g.drain[:bloom],'Raster preview override ignored profile')
 [-> { g.rt.dlss=1 },-> { g.rt.omm=1 },-> { g.rt.ctf=1 },-> { g.raster.ssr=1 },-> { g.use_rt=:rt },-> { g.rt.unknown=true }].each do |fn|

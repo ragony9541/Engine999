@@ -306,7 +306,8 @@ def configure_graphics
   graphics.rt.dlss = true # true=DLAA/SR 사용, false=네이티브 해상도. 지원하지 않는 GPU는 네이티브로 동작합니다.
   # 기본 조합(4K 출력, RTX 5090 갤러리): DLSS Quality+RR, ReSTIR DI/GI, RTXTF, 고급 유리 약 79fps. 이전 기본값보다 노이즈가 크게 적습니다.
   graphics.rt.dlss_quality = :quality # :dlaa / :quality / :balanced / :performance / :ultra_performance.
-  graphics.rt.transformer_model = true # true=신규 Transformer, false=레거시 CNN (지원 제약 있음).
+  graphics.rt.transformer_model = true # true=:auto, false=DLSS 3 CNN. rt.dlss_model이 있으면 그 값이 우선.
+  graphics.rt.dlss_model = :auto # SR 모델 세대: :auto(RTX 40/50은 4.5, RTX 20/30은 4), :dlss45(Transformer M, Ultra Performance L), :dlss4(Transformer K, RTX 20/30에서 더 가벼움), :dlss3(CNN E, DLAA/Ultra Performance F, deprecated). RR은 항상 Transformer F.
   graphics.rt.frame_generation = false # 프레임 생성. Run에서만 동작, 지원 GPU 필요.
   graphics.rt.frame_multiplier = 2 # 켰을 때 2 / 3 / 4. 꺼두면 실제 배수는 1.
 end

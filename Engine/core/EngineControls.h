@@ -16,7 +16,8 @@ struct EngineControls {
  RendererMode renderer=RendererMode::Raster;
  PreviewScene scene=PreviewScene::Gallery;
  bool running=true, paused=false, step=false, resetCamera=false, rtAccumulation=true;
- unsigned dlssQuality=0,dlssModel=0,frameMultiplier=1;
+ // dlssModel: 0 DLSS 4.5 transformer, 1 DLSS 3 CNN, 2 DLSS 4 transformer, 3 auto (4.5 on RTX 40 / 50, else 4).
+ unsigned dlssQuality=0,dlssModel=3,frameMultiplier=1;
  bool rtAdvancedGlass=false,rtAdvancedVolume=false;float rtGlassDispersion=0,rtVolumeHeightFalloff=.1f,rtVolumeNoise=.4f,rtVolumeAnisotropy=.3f;unsigned rtVolumeBounces=3;
  bool rtDof=false,rtMotionBlur=false;float rtFocusDistance=6,rtLensRadius=.03f,rtShutterFraction=.5f;
  bool rtNtc=false;bool rtHairReconstruction=false;bool rtNativeHair=false;bool rtSkinRandomWalk=false;float rtSkinMeanFreePath=.003f,rtSkinAnisotropy=0;unsigned rtSkinSteps=128;
