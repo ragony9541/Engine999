@@ -18,6 +18,8 @@ public:
  Microsoft::WRL::ComPtr<IUnknown> NativeInterface(IUnknown* object);
  void DisableGeneration();void FreeSuperResolution();
  void SetRayReconstruction(bool enabled);bool RayReconstructionSupported()const;bool RayReconstructionActive()const;
+ // Reconstructing: Configure left DLSS on (RR or SR). EvaluateFailed: the last evaluation failed and RR / SR is now off.
+ bool Reconstructing()const;bool EvaluateFailed()const;
  bool Available()const;bool SuperResolutionSupported()const;bool GenerationSupported()const;
  unsigned MaxMultiplier()const;unsigned ActiveMultiplier()const;UINT64 PresentedFrames()const;const std::string& Message()const;
 private:

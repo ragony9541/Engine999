@@ -786,7 +786,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             profile.Mark(6);
             if(rtMode)
             {
-                /* Moved nodes, material values and lights are refit/uploaded by Record every frame. A full Prepare waits for the GPU and drops RT history (ReSTIR reuse, accumulation, NRC training), so it runs only for new meshes or textures. */if(rtRenderer->Source()!=&activeScene || authoredRebuilt || rtRenderer->NeedsPrepare(activeScene)) rtRenderer->Prepare(device,commandContext,activeScene);
+                /* Moved nodes, material values and lights are refit/uploaded by Record every frame. A full Prepare waits for the GPU and drops RT history (ReSTIR reuse, accumulation, NRC training), so it runs only for new meshes or textures. */if(rtRenderer->Source()!=&activeScene || authoredRebuilt || rtRenderer->NeedsPrepare(activeScene)) rtRenderer->Prepare(device,commandContext,activeScene);rtRenderer->RecoverDlss(commandContext);
                 commandContext.RenderRt(display.Source(),*rtRenderer,activeScene,camera.GetViewProjection(float(renderWidth)/float(renderHeight),RT_FAR_PLANE),camera.GetPosition(),true,&display,swapChain.GetCurrentBackBuffer());
             }
             else commandContext.RenderScene(

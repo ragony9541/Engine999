@@ -170,6 +170,8 @@ bool HdriActive()const{return m_Hdri&&!m_AtmosphereSettings.enabled;}
     UINT64 GiMotionSpatialDispatchCount()const{return m_GiSpatialDispatches;}
     void SetPathOptions(bool diffuseGi,unsigned bounces,bool denoise=true);
     void SetDlssOptions(const D3D12Device&,D3D12CommandContext&,unsigned quality,unsigned model,unsigned multiplier,bool reconstruction=false);
+    // Call once per frame before rendering: re-sizes after a failed DLSS evaluation (RR / SR fell back).
+    void RecoverDlss(D3D12CommandContext&);
     // hudless / ui: pre-UI copy and UI layer from a frame overlay (game UI), when present.
     void TagGeneration(ID3D12GraphicsCommandList*,ID3D12Resource*,bool preserveAspect,ID3D12Resource* hudless=nullptr,ID3D12Resource* ui=nullptr);
     bool FrameGenerationRequested()const{return m_Dlss&&m_Multiplier>1;}
