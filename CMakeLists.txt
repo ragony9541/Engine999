@@ -709,6 +709,7 @@ if(E999_FXC)
     "Cube:FastDecalsPS:ps_5_1"
     "Cube:OutlineVS:vs_5_1"
     "Cube:OutlinePS:ps_5_1"
+    "Cube:PrecipitationPS:ps_5_1"
     "PostProcess:PostVS:vs_5_1"
     "PostProcess:PostPS:ps_5_1"
     "PostProcess:BloomExtractPS:ps_5_1"
@@ -1178,6 +1179,7 @@ if(BUILD_TESTING)
  if(E999_RUBY)
   add_test(NAME GameplayRubyTests COMMAND "${E999_RUBY}" "${CMAKE_CURRENT_SOURCE_DIR}/Tests/GameplayRubyTests.rb")
   add_test(NAME ScriptGuideTests COMMAND "${E999_RUBY}" "${CMAKE_CURRENT_SOURCE_DIR}/Tests/ScriptGuideTests.rb")
+  add_test(NAME RasterShaderListTests COMMAND "${E999_RUBY}" "${CMAKE_CURRENT_SOURCE_DIR}/Tests/RasterShaderListTests.rb")
   add_test(NAME ScriptUsabilityRubyTests COMMAND "${E999_RUBY}" "${CMAKE_CURRENT_SOURCE_DIR}/Tests/ScriptUsabilityRubyTests.rb")
   add_test(NAME GameUiRubyTests COMMAND "${E999_RUBY}" "${CMAKE_CURRENT_SOURCE_DIR}/Tests/GameUiRubyTests.rb")
  endif()
