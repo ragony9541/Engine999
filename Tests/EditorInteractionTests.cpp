@@ -162,7 +162,12 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
   source=e999::WritePreset(source,"low");Require(source.count("graphics.preset")==1&&source.contains(":low"),"Preset line not replaced");
   source=e999::WriteGraphicsLines(source,"raster",{{"ssr","true"},{"hdri_map","\"Assets/Sky.hdr\""}});source=e999::WriteGraphicsLines(source,"raster",{{"ssr","false"}});
   Require(source.contains("  graphics.raster.ssr = false\n")&&source.contains("# graphics.raster.ssr = false # note")&&source.contains("graphics.raster.hdri_map = \"Assets/Sky.hdr\"")&&source.endsWith("end\n"),"Graphics lines not written inside configure_graphics");
-  bool rejected=false;try{e999::WritePreset("def start\nend\n","high");}catch(const std::exception&){rejected=true;}Require(rejected,"Preset written without configure_graphics");
+  /* No configure_graphics: the panel adds one at the top; `def configure_graphics()` and a trailing comment count; other forms are refused. */
+  {const auto added=e999::WritePreset("def start\nend\n","high");Require(added.startsWith("def configure_graphics\n  graphics.preset = :high\nend\n")&&added.endsWith("def start\nend\n"),"configure_graphics not added");
+   const auto parens=e999::WritePreset("def configure_graphics() # look\r\n  graphics.preset = :auto\r\nend\r\n","low");Require(parens.contains("graphics.preset = :low\r\n")&&parens.count("configure_graphics")==1,"def configure_graphics() not edited");
+   bool rejected=false;try{e999::WritePreset("def configure_graphics(scale)\nend\n","high");}catch(const std::exception&){rejected=true;}Require(rejected,"configure_graphics with arguments was rewritten");}
+  /* The shipped template is CRLF with Korean comments. */
+  {QFile shipped(QCoreApplication::applicationDirPath()+"/Assets/Studio/Engine.rb");Require(shipped.open(QIODevice::ReadOnly),"Assets/Studio/Engine.rb missing");const auto text=e999::WritePreset(QString::fromUtf8(shipped.readAll()),"low");Require(text.contains("graphics.preset = :low")&&text.count("def configure_graphics")==1,"Shipped Engine.rb preset not written");}
   // Per-line template: the preset rewrites each option line and the renderer switch, adds no preset line.
   QString lines="def configure_graphics\n  # graphics.preset = :ultra # note\n  graphics.use_rt = true # renderer\n  graphics.raster.ssr = true # reflections\n  graphics.rt.bounces = 3 # depth\n  graphics.rt.dlss_quality = :quality\nend\n";lines=e999::WritePreset(lines,"low");
   {// Graphics panel: a click / Enter writes the line at once (both profiles for the sky), an unchanged Enter writes nothing.

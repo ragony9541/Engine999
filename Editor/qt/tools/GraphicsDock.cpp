@@ -22,11 +22,18 @@
 namespace e999 {
 namespace {
 // configure_graphics body range: [start, end) between the def line and its matching end.
-bool ConfigureBody(const QString& source,int& start,int& end,QString& indent){
- QRegularExpression method("(?m)^([ \\t]*)def[ \\t]+configure_graphics[ \\t]*\\r?$");auto match=method.match(source);if(!match.hasMatch())return false;
+bool FindBody(const QString& source,int& start,int& end,QString& indent){
+ /* `def configure_graphics`, `def configure_graphics()` and a trailing comment all count. */
+ QRegularExpression method("(?m)^([ \\t]*)def[ \\t]+configure_graphics(?:[ \\t]*\\(\\))?[ \\t]*(?:#[^\\r\\n]*)?\\r?$");auto match=method.match(source);if(!match.hasMatch())return false;
  start=match.capturedEnd();indent=match.captured(1);QRegularExpression close("(?m)^"+QRegularExpression::escape(indent)+"end[ \\t]*(?:#[^\\r\\n]*)?\\r?$");auto closing=close.match(source,start);if(!closing.hasMatch())return false;end=closing.capturedStart();return true;
 }
 QString Newline(const QString& source){return source.contains("\r\n")?"\r\n":"\n";}
+/* Engine.rb without a configure_graphics method (deleted or rewritten by hand): the Graphics panel adds an empty one
+   at the top instead of refusing to save. Only called from a user's Graphics panel change; the rest of the file stays. */
+bool ConfigureBody(QString& source,int& start,int& end,QString& indent){
+ if(FindBody(source,start,end,indent))return true;
+ if(QRegularExpression("(?m)^[ \\t]*def[ \\t]+configure_graphics\\b").match(source).hasMatch())return false;
+ const auto newline=Newline(source);source.insert(source.startsWith(QChar(0xFEFF))?1:0,"def configure_graphics"+newline+"end"+newline+newline);return FindBody(source,start,end,indent);}
 }
 // Preset values per scope, mirrored from Worker.rb StudioGraphics::PRESETS (GraphicsRubyTests compares them).
 // "use_rt=" marks the renderer the preset selects.
@@ -41,7 +48,7 @@ low rt gi=true bounces=1 accumulation=true denoise=true nrd=true ray_reconstruct
 const char* GraphicsPresets(){return GraphicsPresetTable;}
 QString WritePreset(QString source,const QString& preset){
  if(!QStringList{"auto","ultra","high","medium","low"}.contains(preset))throw std::runtime_error("Unknown graphics preset.");
- int start=0,end=0;QString indent;if(!ConfigureBody(source,start,end,indent))throw std::runtime_error("Add a plain def configure_graphics method in Engine.rb first.");
+ int start=0,end=0;QString indent;if(!ConfigureBody(source,start,end,indent))throw std::runtime_error("Engine.rb: write configure_graphics as a plain `def configure_graphics` line (no arguments) so the Graphics panel can edit it.");
  QString body=source.mid(start,end-start);QRegularExpression line("(?m)^([ \\t]*graphics\\.preset[ \\t]*=[ \\t]*):[a-z]+");auto found=line.match(body);
  // Scripts that use an active preset line keep it (lines after it still override single options): the default template.
  if(found.hasMatch()){body.replace(found.capturedStart(),found.capturedLength(),found.captured(1)+":"+preset);return source.replace(start,end-start,body);}
@@ -59,7 +66,7 @@ QString WritePreset(QString source,const QString& preset){
  return source;
 }
 QString WriteGraphicsLines(QString source,const QString& scope,const QList<QPair<QString,QString>>& values){
- int start=0,end=0;QString indent;if(!ConfigureBody(source,start,end,indent))throw std::runtime_error("Add a plain def configure_graphics method in Engine.rb first.");
+ int start=0,end=0;QString indent;if(!ConfigureBody(source,start,end,indent))throw std::runtime_error("Engine.rb: write configure_graphics as a plain `def configure_graphics` line (no arguments) so the Graphics panel can edit it.");
  QString body=source.mid(start,end-start);const auto newline=Newline(source);
  // Empty scope: a scope-less line (graphics.time_of_day, the shared scene look).
  const QString prefix=scope.isEmpty()?QString("graphics."):"graphics."+scope+".";
