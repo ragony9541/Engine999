@@ -16,5 +16,8 @@ void UpdateGraphicsDock(QDockWidget*,const EngineStatus&,const EngineControls&);
 QString WritePreset(QString source,const QString& preset);
 // Preset table mirrored from Worker.rb (one "name scope key=value..." row per preset and scope).
 const char* GraphicsPresets();
+// Finds configure_graphics in Engine.rb source ([start, end) = its body); adds an empty one when there is none;
+// throws a message with the line number when it is there but not editable.
+void ConfigureGraphicsBody(QString& source,int& start,int& end,QString& indent);
 QString WriteGraphicsLines(QString source,const QString& scope,const QList<QPair<QString,QString>>& values);
 }

@@ -165,7 +165,11 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
   /* No configure_graphics: the panel adds one at the top; `def configure_graphics()` and a trailing comment count; other forms are refused. */
   {const auto added=e999::WritePreset("def start\nend\n","high");Require(added.startsWith("def configure_graphics\n  graphics.preset = :high\nend\n")&&added.endsWith("def start\nend\n"),"configure_graphics not added");
    const auto parens=e999::WritePreset("def configure_graphics() # look\r\n  graphics.preset = :auto\r\nend\r\n","low");Require(parens.contains("graphics.preset = :low\r\n")&&parens.count("configure_graphics")==1,"def configure_graphics() not edited");
-   bool rejected=false;try{e999::WritePreset("def configure_graphics(scale)\nend\n","high");}catch(const std::exception&){rejected=true;}Require(rejected,"configure_graphics with arguments was rewritten");}
+   QString why;try{e999::WritePreset("# note\ndef configure_graphics(scale)\nend\n","high");}catch(const std::exception& e){why=e.what();}Require(why.contains("line 2")&&why.contains("configure_graphics(scale)"),"configure_graphics with arguments was rewritten or not named");
+   /* Files from other editors: doubled CR, a no-break space after the name, `end` at another indentation. */
+   const auto doubled=e999::WritePreset(QString("def configure_graphics\r\r\n  graphics.preset = :auto\r\r\n  end\r\r\n"),"low");Require(doubled.contains(":low")&&doubled.count("configure_graphics")==1,"Doubled-CR Engine.rb not edited");
+   const auto nbsp=e999::WritePreset(QString("def configure_graphics")+QChar(0xA0)+"\nend\n","medium");Require(nbsp.contains(":medium")&&nbsp.count("configure_graphics")==1,"No-break space after configure_graphics not accepted");
+   why.clear();try{e999::WritePreset("def configure_graphics\n  if true\n    graphics.preset = :auto\n  end\n","high");}catch(const std::exception& e){why=e.what();}Require(why.contains("no matching `end`"),"Unclosed configure_graphics not reported");}
   /* The shipped template is CRLF with Korean comments. */
   {QFile shipped(QCoreApplication::applicationDirPath()+"/Assets/Studio/Engine.rb");Require(shipped.open(QIODevice::ReadOnly),"Assets/Studio/Engine.rb missing");const auto text=e999::WritePreset(QString::fromUtf8(shipped.readAll()),"low");Require(text.contains("graphics.preset = :low")&&text.count("def configure_graphics")==1,"Shipped Engine.rb preset not written");}
   // Per-line template: the preset rewrites each option line and the renderer switch, adds no preset line.
