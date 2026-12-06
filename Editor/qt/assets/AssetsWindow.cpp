@@ -67,7 +67,7 @@ AssetsWindow::AssetsWindow(SceneTools& tools,ProjectDocument& project,QWidget* p
   b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);b->setAutoRaise(true);b->setObjectName(QString(name)+"Button");return b;};
  auto* root=new QVBoxLayout(this);root->setContentsMargins(6,6,6,6);m_Tabs=new QTabWidget(this);m_Tabs->setObjectName("assetsWindowTabs");m_Tabs->setDocumentMode(true);root->addWidget(m_Tabs);
  // ---- Browse: folders | grid | refine pane
- auto* browse=new QWidget(m_Tabs);auto* browseLayout=new QHBoxLayout(browse);browseLayout->setContentsMargins(0,4,0,0);auto* split=new QSplitter(browse);split->setObjectName("assetsSplit");browseLayout->addWidget(split);
+ auto* browse=new QWidget(m_Tabs);auto* browseLayout=new QHBoxLayout(browse);browseLayout->setContentsMargins(0,4,0,0);auto* split=new QSplitter(browse);split->setObjectName("assetsSplit");m_Split=split;browseLayout->addWidget(split);
  m_Folders=new QTreeWidget(split);m_Folders->setObjectName("assetFolders");m_Folders->setHeaderHidden(true);m_Folders->setMinimumWidth(170);m_Folders->setContextMenuPolicy(Qt::CustomContextMenu);
  auto* middle=new QWidget(split);auto* middleLayout=new QVBoxLayout(middle);middleLayout->setContentsMargins(0,0,0,0);auto* header=new QHBoxLayout;middleLayout->addLayout(header);
  m_Path=new QLabel(middle);m_Path->setObjectName("assetFolderPath");header->addWidget(m_Path,1);header->addWidget(m_Filter,1);
@@ -163,4 +163,6 @@ void AssetsWindow::Synced(){
  if(m_Syncing)return;const auto current=m_Source->currentItem()?m_Source->currentItem()->data(0,Qt::UserRole).toString():QString{};if(current.isEmpty())return;
  if(m_Filter->text().isEmpty()&&ParentFolder(current)!=m_Folder)ShowFolder(ParentFolder(current));
  m_Syncing=true;for(auto* list:{m_Grid,m_Textures,m_Graphs})for(int i=0;i<list->count();++i)if(list->item(i)->data(Qt::UserRole).toString()==current&&list->currentItem()!=list->item(i))list->setCurrentItem(list->item(i));m_Syncing=false;}
+void AssetsWindow::SaveState()const{QSettings settings;settings.setValue("assets/tab",m_Tabs->currentIndex());settings.setValue("assets/folder",m_Folder);settings.setValue("assets/split",m_Split->saveState());}
+void AssetsWindow::RestoreState(){QSettings settings;m_Split->restoreState(settings.value("assets/split").toByteArray());const auto folder=settings.value("assets/folder").toString();if(!folder.isEmpty())ShowFolder(folder);Folders();Grid();const int tab=settings.value("assets/tab",0).toInt();if(tab>=0&&tab<m_Tabs->count())m_Tabs->setCurrentIndex(tab);}
 }

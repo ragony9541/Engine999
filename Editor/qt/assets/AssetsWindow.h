@@ -5,7 +5,7 @@
 #include <QSet>
 #include <QWidget>
 #include <utility>
-class QTreeWidget;class QTreeWidgetItem;class QListWidget;class QListWidgetItem;class QTabWidget;class QLineEdit;class QSlider;class QLabel;
+class QSplitter;class QTreeWidget;class QTreeWidgetItem;class QListWidget;class QListWidgetItem;class QTabWidget;class QLineEdit;class QSlider;class QLabel;
 namespace e999 {
 class SceneTools;
 /* 1.4: the Assets tab beside the Viewport tab in the central document area.
@@ -24,11 +24,13 @@ public:
  // Selects an asset (relative path) in the shared selection; false when it is not listed.
  bool Select(const QString& reference);
  QTabWidget* Tabs()const{return m_Tabs;}
+ // Inner tab, folder and pane sizes of the last session (QSettings assets/...); the app calls these, tests do not.
+ void SaveState()const;void RestoreState();
 private:
  void Folders();void Grid();void Materials();void Synced();
  QIcon Icon(const QString& reference);
  SceneTools& m_Tools;ProjectDocument& m_Project;QTreeWidget* m_Source=nullptr;QTabWidget* m_Tabs=nullptr;
- QTreeWidget* m_Folders=nullptr;QListWidget* m_Grid=nullptr;QListWidget* m_Graphs=nullptr;QListWidget* m_Textures=nullptr;QSlider* m_Size=nullptr;QLineEdit* m_Filter=nullptr;QLabel* m_Path=nullptr;
+ QTreeWidget* m_Folders=nullptr;QListWidget* m_Grid=nullptr;QListWidget* m_Graphs=nullptr;QListWidget* m_Textures=nullptr;QSlider* m_Size=nullptr;QLineEdit* m_Filter=nullptr;QLabel* m_Path=nullptr;QSplitter* m_Split=nullptr;
  QString m_Folder="Assets";QSet<QString> m_Expanded;QHash<QString,std::pair<qint64,QIcon>> m_Thumbnails;bool m_Syncing=false;
 };
 }
