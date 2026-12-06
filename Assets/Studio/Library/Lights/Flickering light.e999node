@@ -1,0 +1,7 @@
+{
+    "version":  1,
+    "title":  "Flickering light",
+    "kind":  "point_light",
+    "behaviour":  "Flicker.rb",
+    "description":  "An unsteady point light (fire, a failing lamp, torches)."
+}

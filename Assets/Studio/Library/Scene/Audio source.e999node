@@ -1,0 +1,7 @@
+{
+    "version":  1,
+    "title":  "Audio source",
+    "kind":  "audio_source",
+    "behaviour":  "",
+    "description":  "Plays a sound clip, in 3D at its position or flat."
+}

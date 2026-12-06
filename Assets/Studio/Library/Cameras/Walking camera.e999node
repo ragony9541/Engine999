@@ -1,0 +1,7 @@
+{
+    "version":  1,
+    "title":  "Walking camera",
+    "kind":  "camera",
+    "behaviour":  "WalkingCamera.rb",
+    "description":  "First-person walk: gravity, floors and walls stop you, Space jumps, Shift runs."
+}

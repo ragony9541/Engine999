@@ -1,5 +1,6 @@
 #pragma once
 #include "Engine/authoring/ProjectDocument.h"
+#include "Editor/qt/assets/BuiltInAssets.h"
 #include <QObject>
 #include <QStringList>
 #include <QHash>
@@ -33,6 +34,10 @@ public:
  std::function<std::optional<std::array<float,3>>()> spawnPoint;
  void SavePrefab();void UpdatePrefab();void ApplyPrefab();void UnlinkPrefab();
  void Node(unsigned);void CaptureCamera();
+ // Places a built-in pack item (Assets/Studio/Library): at a viewport drop point, or in front of the view.
+ void AddBuiltIn(const BuiltInAsset&,const std::array<float,3>* position=nullptr);
+ // Copies Assets/Studio/Behaviours/<file> into Scripts/ (never over an existing file) and attaches it to the selection.
+ void AttachBehaviour(const QString& file);
  // Script values: rebuilt when the selection, its stored values or the script file (VS Code save) change.
  void RefreshScriptParams(){ScriptParams(false);}
  // Sets (or with reset, clears) one value on the selection and every selected object using the same script.
@@ -40,8 +45,8 @@ public:
  void Group();void Ungroup();
  /* 1.4: the panels carry no command buttons. Scene commands (add light / camera / decal / audio, group, prefab,
     camera view) are actions the app puts in the Scene menu with shortcuts and the object list's right-click menu;
-    asset commands sit in the asset list's right-click menu. The four camera actions also show as icons in the
-    Assets page header. */
+    asset commands sit in the asset list's right-click menu. Ready-made objects (cameras, lights, shapes) come from
+    the built-in pack: the Assets browser's Built-in folder and the object list's right-click menu. */
  std::vector<QAction*> sceneActions,assetActions,cameraActions;
  // App commands (duplicate, delete, focus, copy / paste) shown in the object list's right-click menu.
  std::vector<QAction*> objectMenuExtras;

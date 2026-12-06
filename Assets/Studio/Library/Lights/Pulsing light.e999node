@@ -1,0 +1,7 @@
+{
+    "version":  1,
+    "title":  "Pulsing light",
+    "kind":  "point_light",
+    "behaviour":  "Pulse.rb",
+    "description":  "A point light that fades in and out (alarms, beacons, magic)."
+}

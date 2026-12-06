@@ -1,0 +1,7 @@
+{
+    "version":  1,
+    "title":  "Free-fly camera",
+    "kind":  "camera",
+    "behaviour":  "FreeFlyCamera.rb",
+    "description":  "WASD flies, Q / E down / up, hold the right mouse button to look, Shift is faster."
+}

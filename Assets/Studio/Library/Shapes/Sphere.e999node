@@ -1,0 +1,7 @@
+{
+    "version":  1,
+    "title":  "Sphere",
+    "kind":  "sphere",
+    "behaviour":  "",
+    "description":  "A 1 m sphere."
+}

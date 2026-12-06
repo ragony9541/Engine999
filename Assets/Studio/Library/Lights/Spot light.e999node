@@ -1,0 +1,7 @@
+{
+    "version":  1,
+    "title":  "Spot light",
+    "kind":  "spot_light",
+    "behaviour":  "",
+    "description":  "A cone of light (torch, street lamp)."
+}

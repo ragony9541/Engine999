@@ -1,0 +1,7 @@
+{
+    "version":  1,
+    "title":  "Point light",
+    "kind":  "point_light",
+    "behaviour":  "",
+    "description":  "A light shining in every direction."
+}

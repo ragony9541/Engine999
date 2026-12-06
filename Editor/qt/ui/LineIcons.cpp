@@ -53,6 +53,9 @@ const QHash<QString,Glyph>& Glyphs(){
   {"settings",{Grey,[](QPainter& p){p.drawEllipse(QPointF(12,12),3,3);for(int i=0;i<6;++i){p.save();p.translate(12,12);p.rotate(i*60);p.drawLine(QPointF(0,-6.5),QPointF(0,-9.5));p.restore();}p.drawEllipse(QPointF(12,12),6.5,6.5);}}},
   {"scene",{Teal,[](QPainter& p){for(float y:{6.f,12.f,18.f}){p.drawEllipse(QPointF(5,y),1.2,1.2);p.drawLine(QPointF(9,y),QPointF(20,y));}}}},
   {"assets",{Yellow,[](QPainter& p){p.drawRoundedRect(QRectF(3,3,8,8),2,2);p.drawRoundedRect(QRectF(13,3,8,8),2,2);p.drawRoundedRect(QRectF(3,13,8,8),2,2);p.drawRoundedRect(QRectF(13,13,8,8),2,2);}}},
+  {"cube",{Teal,[](QPainter& p){p.drawPath(Poly({{12,3},{20,7.5},{20,16.5},{12,21},{4,16.5},{4,7.5}}));p.drawPath(Poly({{4,7.5},{12,12},{20,7.5}},false));p.drawLine(QPointF(12,12),QPointF(12,21));}}},
+  {"sphere",{Teal,[](QPainter& p){p.drawEllipse(QPointF(12,12),8.5,8.5);p.drawEllipse(QRectF(3.5,9,17,6));p.drawEllipse(QRectF(9,3.5,6,17));}}},
+  {"library",{Green,[](QPainter& p){p.drawRoundedRect(QRectF(4,4,4,16),1,1);p.drawRoundedRect(QRectF(10,4,4,16),1,1);p.save();p.translate(17,4);p.rotate(-12);p.drawRoundedRect(QRectF(0,0,4,16),1,1);p.restore();}}},
   {"project",{Yellow,[](QPainter& p){p.drawPath(Poly({{3,19},{3,5},{9,5},{11,7},{21,7},{21,19}}));}}},
  };
  return glyphs;}

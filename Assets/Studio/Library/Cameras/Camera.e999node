@@ -1,0 +1,7 @@
+{
+    "version":  1,
+    "title":  "Camera",
+    "kind":  "camera",
+    "behaviour":  "",
+    "description":  "A plain camera: the view only. Check Start camera in the Inspector to play through it."
+}

@@ -1,0 +1,7 @@
+{
+    "version":  1,
+    "title":  "Spinning cube",
+    "kind":  "cube",
+    "behaviour":  "Spin.rb",
+    "description":  "A cube turning around its up axis (coins, fans, display stands)."
+}

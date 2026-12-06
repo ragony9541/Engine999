@@ -1,0 +1,7 @@
+{
+    "version":  1,
+    "title":  "Physics ball",
+    "kind":  "sphere",
+    "behaviour":  "PhysicsProp.rb",
+    "description":  "A ball that falls, rolls and gets pushed around."
+}

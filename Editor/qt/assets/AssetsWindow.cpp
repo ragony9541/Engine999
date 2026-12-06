@@ -1,4 +1,5 @@
 #include "AssetsWindow.h"
+#include "BuiltInAssets.h"
 #include "Editor/qt/scene/SceneTools.h"
 #include "Editor/qt/ui/LineIcons.h"
 #include <QAction>
@@ -31,6 +32,7 @@
 namespace e999 {
 namespace {
 QString ParentFolder(const QString& reference){const int slash=reference.lastIndexOf('/');return slash>0?reference.left(slash):QString("Assets");}
+bool BuiltInFolder(const QString& folder){return folder=="Built-in"||folder.startsWith("Built-in/");}
 bool IsImage(const QString& reference){const auto s=QFileInfo(reference).suffix().toLower();return s=="png"||s=="jpg"||s=="jpeg"||s=="bmp";}
 // Grid that drags the files as file URLs: the viewport drop target places models and prefabs where they land.
 class AssetGrid:public QListWidget {
@@ -41,7 +43,7 @@ public:
 protected:
  QStringList mimeTypes()const override{return {"text/uri-list"};}
  QMimeData* mimeData(const QList<QListWidgetItem*>& items)const override{auto* mime=new QMimeData;QList<QUrl> urls;
-  for(auto* item:items){const auto reference=item->data(Qt::UserRole).toString();if(!reference.isEmpty()&&!item->data(Qt::UserRole+1).toBool())urls<<QUrl::fromLocalFile(QString::fromStdWString((m_Project.root/std::filesystem::u8path(reference.toStdString())).wstring()));}
+  for(auto* item:items){const auto reference=item->data(Qt::UserRole).toString();if(reference.isEmpty()||item->data(Qt::UserRole+1).toBool())continue;if(item->data(Qt::UserRole+2).toBool()){urls<<QUrl::fromLocalFile(reference);continue;}urls<<QUrl::fromLocalFile(QString::fromStdWString((m_Project.root/std::filesystem::u8path(reference.toStdString())).wstring()));}
   mime->setUrls(urls);return mime;}
 private:
  ProjectDocument& m_Project;
@@ -103,14 +105,14 @@ AssetsWindow::AssetsWindow(SceneTools& tools,ProjectDocument& project,QWidget* p
  connect(m_Folders,&QTreeWidget::itemExpanded,this,[this](QTreeWidgetItem* item){if(!m_Syncing)m_Expanded.insert(item->data(0,Qt::UserRole).toString());});
  connect(m_Folders,&QTreeWidget::itemCollapsed,this,[this](QTreeWidgetItem* item){if(!m_Syncing)m_Expanded.remove(item->data(0,Qt::UserRole).toString());});
  connect(m_Folders,&QWidget::customContextMenuRequested,this,[this](const QPoint& at){auto* item=m_Folders->itemAt(at);if(!item)return;const auto folder=item->data(0,Qt::UserRole).toString();QMenu menu(this);
-  menu.addAction("Show in Explorer",this,[this,folder]{QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdWString((m_Project.root/std::filesystem::u8path(folder.toStdString())).wstring())));});menu.exec(m_Folders->viewport()->mapToGlobal(at));});
- auto pick=[this](QListWidgetItem* item){if(!item||m_Syncing||item->data(Qt::UserRole+1).toBool())return;Select(item->data(Qt::UserRole).toString());};
- auto open=[this](QListWidgetItem* item){if(!item)return;if(item->data(Qt::UserRole+1).toBool()){ShowFolder(item->data(Qt::UserRole).toString());return;}
+  menu.addAction("Show in Explorer",this,[this,folder]{QDesktopServices::openUrl(QUrl::fromLocalFile(BuiltInFolder(folder)?BuiltInLibraryFolder()+folder.mid(8):QString::fromStdWString((m_Project.root/std::filesystem::u8path(folder.toStdString())).wstring())));});menu.exec(m_Folders->viewport()->mapToGlobal(at));});
+ auto pick=[this](QListWidgetItem* item){if(!item||m_Syncing||item->data(Qt::UserRole+1).toBool()||item->data(Qt::UserRole+2).toBool())return;Select(item->data(Qt::UserRole).toString());};
+ auto open=[this](QListWidgetItem* item){if(!item)return;if(item->data(Qt::UserRole+1).toBool()){ShowFolder(item->data(Qt::UserRole).toString());return;}if(item->data(Qt::UserRole+2).toBool()){AddBuiltIn(item->data(Qt::UserRole).toString());return;}
   if(Select(item->data(Qt::UserRole).toString())&&m_Source->currentItem())Q_EMIT m_Source->itemDoubleClicked(m_Source->currentItem(),0);};
  for(auto* list:{m_Grid,m_Textures,m_Graphs}){
   connect(list,&QListWidget::currentItemChanged,this,[pick](QListWidgetItem* item,QListWidgetItem*){pick(item);});connect(list,&QListWidget::itemDoubleClicked,this,open);
   list->setContextMenuPolicy(Qt::CustomContextMenu);
-  connect(list,&QWidget::customContextMenuRequested,this,[this,list](const QPoint& at){auto* item=list->itemAt(at);if(item&&item->data(Qt::UserRole+1).toBool())return;if(item)Select(item->data(Qt::UserRole).toString());m_Tools.ShowAssetMenu(list->viewport()->mapToGlobal(at));});}
+  connect(list,&QWidget::customContextMenuRequested,this,[this,list](const QPoint& at){auto* item=list->itemAt(at);if(item&&item->data(Qt::UserRole+1).toBool())return;if(item&&item->data(Qt::UserRole+2).toBool()){const auto file=item->data(Qt::UserRole).toString();QMenu menu(this);menu.addAction(LineIcon("new"),"Add to scene",this,[this,file]{AddBuiltIn(file);});menu.exec(list->viewport()->mapToGlobal(at));return;}if(item)Select(item->data(Qt::UserRole).toString());m_Tools.ShowAssetMenu(list->viewport()->mapToGlobal(at));});}
  connect(m_Source,&QTreeWidget::currentItemChanged,this,[this]{Synced();});
  connect(m_Size,&QSlider::valueChanged,this,[this](int size){QSettings().setValue("assetsWindow/thumb",size);for(auto* list:{m_Grid,m_Textures}){list->setIconSize(QSize(size,size));list->setGridSize(QSize(size+44,size+40));}});
  connect(m_Tabs,&QTabWidget::currentChanged,this,[this]{Materials();});
@@ -126,7 +128,9 @@ QIcon AssetsWindow::Icon(const QString& reference){
  if(suffix=="e999"||suffix=="glb"||suffix=="e999curves")return LineIcon("scene");if(suffix=="e999prefab")return LineIcon("prefab");if(suffix=="e999matgraph")return LineIcon("graphics");
  if(suffix=="wav"||suffix=="ogg"||suffix=="mp3"||suffix=="m4a"||suffix=="wma")return LineIcon("audio");if(suffix=="e999anim"||suffix=="e999seq")return LineIcon("timeline");if(suffix=="e999fx")return LineIcon("vfx");
  if(suffix=="rb")return LineIcon("script");if(suffix=="e999body")return LineIcon("behaviour");return LineIcon("new");}
-void AssetsWindow::Rebuild(){Folders();Grid();Materials();}
+void AssetsWindow::Rebuild(){m_BuiltIn=BuiltInAssets();Folders();Grid();Materials();}
+// Double-click / Add to scene on a built-in pack item (`file`: its library .e999node).
+void AssetsWindow::AddBuiltIn(const QString& file){BuiltInAsset asset;if(!FindBuiltInAsset(file,asset))return;try{m_Tools.AddBuiltIn(asset);}catch(const std::exception& e){QMessageBox::warning(this,"Add to scene",QString::fromUtf8(e.what()));}}
 // Folder tree from the listed asset paths. Built only without a filter (a filter turns the grid into search results).
 void AssetsWindow::Folders(){
  if(!m_Filter->text().isEmpty())return;QSet<QString> folders{"Assets"};
@@ -135,6 +139,9 @@ void AssetsWindow::Folders(){
  m_Syncing=true;m_Folders->clear();QHash<QString,QTreeWidgetItem*> items;
  for(const auto& folder:sorted){QTreeWidgetItem* item=folder=="Assets"?new QTreeWidgetItem(m_Folders):new QTreeWidgetItem(items.value(ParentFolder(folder)));item->setText(0,folder.mid(folder.lastIndexOf('/')+1));
   item->setData(0,Qt::UserRole,folder);item->setIcon(0,style()->standardIcon(QStyle::SP_DirIcon));item->setToolTip(0,folder);items[folder]=item;}
+ // The built-in pack (read-only, shipped with the editor) as a second root.
+ if(!m_BuiltIn.empty()){auto* pack=new QTreeWidgetItem(m_Folders);pack->setText(0,"Built-in");pack->setData(0,Qt::UserRole,QString("Built-in"));pack->setIcon(0,LineIcon("library"));pack->setToolTip(0,"Ready-made objects shipped with Engine999 (cameras, lights, shapes). Read-only; drag one into the viewport.");items["Built-in"]=pack;
+  for(const auto& asset:m_BuiltIn){const auto folder="Built-in/"+asset.category;if(items.contains(folder))continue;auto* item=new QTreeWidgetItem(pack);item->setText(0,asset.category);item->setData(0,Qt::UserRole,folder);item->setIcon(0,LineIcon(asset.icon));item->setToolTip(0,folder);items[folder]=item;}}
  for(auto it=items.begin();it!=items.end();++it)it.value()->setExpanded(m_Expanded.contains(it.key()));
  if(!items.contains(m_Folder))m_Folder="Assets";for(auto* parent=items.value(m_Folder)->parent();parent;parent=parent->parent())parent->setExpanded(true);
  m_Folders->setCurrentItem(items.value(m_Folder));m_Syncing=false;}
@@ -147,6 +154,9 @@ void AssetsWindow::Grid(){
  m_Syncing=true;m_Grid->clear();
  if(!search){QTreeWidgetItemIterator it(m_Folders);for(;*it;++it)if(auto* item=*it;item->parent()&&item->parent()->data(0,Qt::UserRole).toString()==m_Folder){
    auto* entry=new QListWidgetItem(style()->standardIcon(QStyle::SP_DirIcon),item->text(0),m_Grid);entry->setData(Qt::UserRole,item->data(0,Qt::UserRole));entry->setData(Qt::UserRole+1,true);entry->setToolTip(item->data(0,Qt::UserRole).toString());}}
+ for(const auto& asset:m_BuiltIn){if(search?!asset.title.contains(m_Filter->text(),Qt::CaseInsensitive):"Built-in/"+asset.category!=m_Folder)continue;
+  auto* entry=new QListWidgetItem(LineIcon(asset.icon),asset.title,m_Grid);entry->setData(Qt::UserRole,asset.file);entry->setData(Qt::UserRole+2,true);entry->setToolTip(asset.Path()+"\n"+asset.description+"\nDrag into the viewport or double-click to add it.");}
+ if(BuiltInFolder(m_Folder)&&!search){m_Syncing=false;return;}
  for(int i=0;i<m_Source->topLevelItemCount();++i){const auto reference=m_Source->topLevelItem(i)->data(0,Qt::UserRole).toString();if(!search&&ParentFolder(reference)!=m_Folder)continue;
   auto* entry=new QListWidgetItem(Icon(reference),reference.mid(reference.lastIndexOf('/')+1),m_Grid);entry->setData(Qt::UserRole,reference);entry->setToolTip(reference);if(reference==current)m_Grid->setCurrentItem(entry);}
  m_Syncing=false;}

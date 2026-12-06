@@ -1,5 +1,7 @@
 #pragma once
 #include "Engine/authoring/ProjectDocument.h"
+#include "BuiltInAssets.h"
+#include <vector>
 #include <QHash>
 #include <QIcon>
 #include <QSet>
@@ -27,7 +29,9 @@ public:
  // Inner tab, folder and pane sizes of the last session (QSettings assets/...); the app calls these, tests do not.
  void SaveState()const;void RestoreState();
 private:
- void Folders();void Grid();void Materials();void Synced();
+ void Folders();void Grid();void Materials();void Synced();void AddBuiltIn(const QString& file);
+ // The built-in pack (Built-in folder): read-only items from the editor's Assets/Studio/Library, never project files.
+ std::vector<BuiltInAsset> m_BuiltIn;
  QIcon Icon(const QString& reference);
  SceneTools& m_Tools;ProjectDocument& m_Project;QTreeWidget* m_Source=nullptr;QTabWidget* m_Tabs=nullptr;
  QTreeWidget* m_Folders=nullptr;QListWidget* m_Grid=nullptr;QListWidget* m_Graphs=nullptr;QListWidget* m_Textures=nullptr;QSlider* m_Size=nullptr;QLineEdit* m_Filter=nullptr;QLabel* m_Path=nullptr;QSplitter* m_Split=nullptr;

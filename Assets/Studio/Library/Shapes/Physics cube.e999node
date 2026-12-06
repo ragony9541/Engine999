@@ -1,0 +1,7 @@
+{
+    "version":  1,
+    "title":  "Physics cube",
+    "kind":  "cube",
+    "behaviour":  "PhysicsProp.rb",
+    "description":  "A cube that falls, rolls and gets pushed around."
+}

@@ -17,6 +17,8 @@
 #include "Editor/qt/tools/SequenceEditor.h"
 #include "Editor/qt/tools/VfxEditor.h"
 #include "Editor/qt/assets/AssetsWindow.h"
+#include "Editor/qt/assets/BuiltInAssets.h"
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <map>
@@ -235,7 +237,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
   std::filesystem::create_directories(project.root/"Assets"/"Materials");MaterialGraph::Starter().Save(project.root/"Assets"/"Materials"/"Window.e999matgraph");
   QWidget windowOwner;auto* hostH=new QWidget(&windowOwner);auto* hostI=new QWidget(&windowOwner);auto* hostA=new QWidget(&windowOwner);SceneTools windowTools(project,hostH,hostI,hostA);windowTools.Sync(false,true);windowTools.RefreshAssets();
   auto* assetsWindow=new AssetsWindow(windowTools,project,hostA,&windowOwner);
-  auto* folders=assetsWindow->findChild<QTreeWidget*>("assetFolders");Require(folders&&folders->topLevelItemCount()==1&&folders->topLevelItem(0)->data(0,Qt::UserRole).toString()=="Assets","Folder tree root must be Assets");
+  auto* folders=assetsWindow->findChild<QTreeWidget*>("assetFolders");Require(folders&&folders->topLevelItemCount()==2&&folders->topLevelItem(0)->data(0,Qt::UserRole).toString()=="Assets","Folder tree root must be Assets");
   Require(folders->topLevelItem(0)->isExpanded()&&folders->topLevelItem(0)->childCount()>0&&!folders->topLevelItem(0)->child(0)->isExpanded(),"Top-level folders must start collapsed");
   auto* grid=assetsWindow->findChild<QListWidget*>("assetGrid");Require(grid,"Asset grid missing");
   auto listed=[&]{QStringList out;for(int i=0;i<grid->count();++i)out<<grid->item(i)->data(Qt::UserRole).toString();return out;};
@@ -246,10 +248,24 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
   Require(assetsWindow->Select("Assets/FX/Deep/Boom.e999fx")&&assetsWindow->Folder()=="Assets/FX/Deep"&&grid->currentItem()&&grid->currentItem()->data(Qt::UserRole).toString()=="Assets/FX/Deep/Boom.e999fx","Selecting an asset must open its folder");
   std::unique_ptr<QMimeData> dragged(grid->model()->mimeData({grid->model()->index(grid->currentRow(),0)}));Require(dragged&&dragged->urls().size()==1&&dragged->urls()[0].toLocalFile().endsWith("Boom.e999fx"),"Grid drag must carry the file");
   auto* filter=assetsWindow->findChild<QLineEdit*>("assetFilter");Require(filter,"Filter missing");filter->setText("Red.png");Require(grid->count()==1&&grid->item(0)->data(Qt::UserRole).toString()=="Assets/Textures/Red.png","Filter must show search results");
-  filter->clear();Require(folders->topLevelItemCount()==1&&grid->count()>0,"Clearing the filter must restore the folder view");
+  filter->clear();Require(folders->topLevelItemCount()==2&&grid->count()>0,"Clearing the filter must restore the folder view");
   assetsWindow->Tabs()->setCurrentIndex(2);auto* textures=assetsWindow->findChild<QListWidget*>("materialTextures");auto* graphs=assetsWindow->findChild<QListWidget*>("materialGraphList");
   Require(textures&&graphs&&textures->count()>=1&&graphs->count()>=1,"Materials tab must list textures and graphs");
   textures->setCurrentRow(0);Require(source->currentItem()&&source->currentItem()->data(0,Qt::UserRole).toString().endsWith(".png"),"Texture pick must select it");
   Require(assetsWindow->findChild<QWidget*>("assetDropZone")&&assetsWindow->findChild<QToolButton*>("importAssetsButton"),"Import tab controls missing");
+  // Built-in pack: the editor's read-only library beside the project's assets, no camera icons in the asset header.
+  Require(!hostA->findChild<QToolButton*>("addCameraTool")&&!hostA->findChild<QToolButton*>("viewCameraTool"),"Camera icons must not sit in the asset header");
+  const auto pack=BuiltInAssets();auto packItem=[&](const QString& title){for(const auto& a:pack)if(a.title==title)return a;throw std::runtime_error("Built-in pack lacks "+title.toStdString());};
+  const auto flyer=packItem("Free-fly camera");Require(flyer.primitive==6&&flyer.behaviour=="FreeFlyCamera.rb"&&flyer.category=="Cameras"&&packItem("Cube").primitive==0&&packItem("Spot light").primitive==5,"Built-in pack entries wrong");
+  BuiltInAsset found;Require(FindBuiltInAsset(flyer.file,found)&&found.title==flyer.title&&!FindBuiltInAsset(QString::fromStdWString((project.root/"Assets"/"FX"/"Deep"/"Boom.e999fx").wstring()),found),"Built-in lookup must accept only library files");
+  assetsWindow->Tabs()->setCurrentIndex(0);Require(folders->topLevelItemCount()==2&&folders->topLevelItem(1)->data(0,Qt::UserRole).toString()=="Built-in","Built-in pack must be its own root folder");
+  assetsWindow->ShowFolder("Built-in/Cameras");Require(grid->count()==3&&grid->item(0)->data(Qt::UserRole+2).toBool(),"Built-in camera folder must list the pack cameras");
+  int flyRow=-1;for(int i=0;i<grid->count();++i)if(grid->item(i)->text()=="Free-fly camera")flyRow=i;Require(flyRow>=0,"Free-fly camera missing from the grid");
+  std::unique_ptr<QMimeData> packDrag(grid->model()->mimeData({grid->model()->index(flyRow,0)}));Require(packDrag&&packDrag->urls().size()==1&&QFileInfo(packDrag->urls()[0].toLocalFile())==QFileInfo(flyer.file),"Built-in drag must carry the library file");
+  filter->setText("walking");Require(grid->count()==1&&grid->item(0)->text()=="Walking camera","Search must find built-in items");filter->clear();
+  const auto before=project.session.objects.size();const std::array<float,3> ground{3,0,2};windowTools.AddBuiltIn(flyer,&ground);
+  auto* placed=project.Selected();Require(project.session.objects.size()==before+1&&placed&&placed->primitive==6&&placed->name=="Free-fly camera"&&placed->script=="FreeFlyCamera.rb"&&std::abs(placed->position[1]-1.6f)<1e-4f,"Built-in camera must be placed with its behaviour");
+  Require(std::filesystem::exists(project.root/"Scripts"/"FreeFlyCamera.rb"),"Behaviour script must be copied into the project");
+  windowTools.AddBuiltIn(packItem("Cube"),&ground);Require(project.Selected()->primitive==0&&std::abs(project.Selected()->position[1]-.5f)<1e-4f,"Built-in cube must rest on the drop point");
  }
  }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

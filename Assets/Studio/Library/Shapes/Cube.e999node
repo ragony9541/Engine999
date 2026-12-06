@@ -1,0 +1,7 @@
+{
+    "version":  1,
+    "title":  "Cube",
+    "kind":  "cube",
+    "behaviour":  "",
+    "description":  "A 1 m cube."
+}

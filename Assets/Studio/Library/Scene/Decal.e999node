@@ -1,0 +1,7 @@
+{
+    "version":  1,
+    "title":  "Decal",
+    "kind":  "decal",
+    "behaviour":  "",
+    "description":  "Projects a texture onto the surfaces below it (stains, signs, cracks)."
+}

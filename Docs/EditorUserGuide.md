@@ -90,7 +90,7 @@ File 메뉴에서 아래 항목을 고르고 이름과 위치를 정하면 새 �
 | Animation authoring | 클립·키프레임·블렌드·이벤트 제작 |
 | Performance analysis | 프레임 시간·하위 1%·GPU 시간 비교 |
 
-패널 제목을 드래그하면 다른 위치에 붙이거나 탭으로 합치거나 별도 창으로 분리할 수 있습니다. 숨긴 패널은 **View** 메뉴에서 다시 켭니다. **View → Reset layout**은 기본 배치를 복구합니다. 일반 실행에서는 창 크기와 패널 배치가 다음 실행에 복원됩니다. 닫을 때 전체 화면이었으면 전체 화면으로, 최대화였으면 최대화로, 일반 창이었으면 그 자리와 크기로 다시 열립니다(그 자리가 지금 연결된 화면 밖이면 기본 위치). 마지막에 보던 탭(Viewport / Assets)과 Assets의 내부 탭·폴더·칸 크기도 기억합니다. **View → Full screen**(Alt+Enter)으로 전체 화면을 켜고 끕니다.
+패널 제목을 드래그하면 다른 위치에 붙이거나 탭으로 합치거나 별도 창으로 분리할 수 있습니다. 숨긴 패널은 **View** 메뉴에서 다시 켭니다. **View → Reset layout**은 기본 배치를 복구합니다. 일반 실행에서는 창 크기와 패널 배치가 다음 실행에 복원됩니다. 닫을 때 전체 화면이었으면 전체 화면으로, 최대화였으면 최대화로, 일반 창이었으면 그 자리와 크기로 다시 열립니다(그 자리가 지금 연결된 화면 밖이면 기본 위치). 마지막에 보던 탭(Viewport / Assets)과 Assets의 내부 탭·폴더·칸 크기도 기억합니다. **View → Full screen**(Alt+Enter)으로 전체 화면을 켜고 끕니다. 전체 화면에서도 Print Screen(캡처 도구)과 다른 창이 위에 뜹니다.
 
 **View → Reload theme**는 수정한 `Assets/Editor/Theme.qss`를 다시 읽습니다. 테마 변경은 화면 색·간격 등의 꾸미기이며 게임 그래픽 설정과 별개입니다.
 
@@ -293,13 +293,15 @@ Assets는 가운데 문서 영역에서 Viewport 탭 옆에 있습니다. **View
 
 | 탭 | 구성 |
 |---|---|
-| Browse | 왼쪽 폴더 트리(처음에는 Assets 아래 폴더가 접혀 있음) · 가운데 썸네일 그리드(현재 폴더의 하위 폴더와 파일, 슬라이더로 크기 조절) · 오른쪽 Refine(미리보기, 모델 정보, 애니메이션 클립, 3D preview, Place in scene, 카메라 도구) |
+| Browse | 왼쪽 폴더 트리(처음에는 Assets 아래 폴더가 접혀 있음) · 가운데 썸네일 그리드(현재 폴더의 하위 폴더와 파일, 슬라이더로 크기 조절) · 오른쪽 Refine(미리보기, 모델 정보, 애니메이션 클립, 3D preview, Place in scene) |
 | Import | 파일을 끌어다 놓는 영역, Import assets, Reimport from source, Link Blender source, Refresh asset list |
 | Materials | 재질 그래프 목록(New / Edit)과 텍스처 그리드. 텍스처를 고르고 Albedo / Normal / Roughness / Metallic / Height로 선택 물체에 지정 |
 
 - 그리드의 파일을 Viewport 탭 위로 끌면 탭이 바뀌고, 놓은 자리에 배치됩니다. 더블클릭과 오른쪽 클릭 메뉴는 아래 표와 같습니다.
 - 필터 칸에 글자를 넣으면 폴더와 상관없이 맞는 파일을 모두 보여 줍니다.
 - 폴더를 오른쪽 클릭하면 Show in Explorer로 탐색기를 엽니다.
+- 폴더 트리의 두 번째 루트 **Built-in**은 Engine999에 들어 있는 기본 에셋 팩입니다(Cameras / Lights / Scene / Shapes: Camera, Free-fly camera, Walking camera, Point / Spot light, Flickering / Pulsing light, Cube, Sphere, Physics cube / ball, Spinning cube, Decal, Audio source). 프로젝트의 Assets 폴더가 아니라 에디터 설치 폴더(Assets/Studio/Library)에 따로 저장되고 읽기 전용입니다. Viewport로 끌어 놓으면 놓은 자리에(도형은 바닥 위, 조명·카메라는 그 위 공중), 더블클릭이나 오른쪽 클릭 → Add to scene은 화면 앞에 만듭니다. 동작이 붙은 항목(Free-fly camera 등)은 예제 스크립트를 프로젝트 Scripts/에 복사해 붙입니다(같은 이름 파일이 있으면 덮어쓰지 않고 그 파일을 씁니다).
+- Scene objects 목록을 오른쪽 클릭해도 같은 기본 에셋이 분류별 메뉴(Cameras, Lights, Scene, Shapes)로 바로 나옵니다. 카메라 보기 명령(View camera, Free view, Capture view)은 카메라를 선택했을 때 같은 메뉴와 Scene → Camera view에 있습니다.
 
 **Import…**는 원본을 프로젝트 Assets에 복사하고 필요한 모델 텍스처도 함께 보관합니다(파일 하나 최대 2 GiB, E999 형식의 한도). 한 번 읽은 모델과 텍스처는 에디터를 닫거나 다른 프로젝트를 열 때까지 GPU 메모리에 남아, Run·Stop·장면 전환 때 다시 읽지 않습니다(파일이 바뀐 모델은 다시 읽음). GLB는 엔진용 E999 모델로 변환합니다. Blender 원본 `.blend`와 FBX는 직접 가져오지 않으므로 Blender에서 GLB로 내보내세요.
 
