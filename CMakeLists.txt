@@ -727,6 +727,7 @@ if(E999_FXC)
     "Display:CSMain:cs_5_1"
     "Display:VSOverlay:vs_5_1"
     "Display:PSOverlay:ps_5_1"
+    "Occlusion:ClearCS:cs_5_1"
     "Occlusion:HiZCS:cs_5_1"
     "Occlusion:CullCS:cs_5_1"
  )

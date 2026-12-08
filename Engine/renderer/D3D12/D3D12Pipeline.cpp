@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cfloat>
+#include <functional>
 #include <sstream>
 #include <iomanip>
 #include <array>
@@ -1612,7 +1613,7 @@ namespace e999
             commandLimit = bound * 4;
             // Each command slot: the 96-byte command in the first part, its 32-byte screen bounds (occlusion cull) in the second.
             const UINT64 bytes = std::max<UINT64>(commandLimit, 64) * (sizeof(DrawCommand) + 32);
-            if (m_OcclusionCull) m_OcclusionCull->Reserve(commandLimit);
+            if (m_OcclusionCull) m_OcclusionCull->Reserve(commandLimit, frameObjects.size());
             if (m_DrawCommandCapacity < bytes)
             {
                 D3D12_HEAP_PROPERTIES heap{};
@@ -1655,11 +1656,15 @@ namespace e999
             if (!(nearest >= 0) || !std::isfinite(x0 + x1 + y0 + y1)) return;
             out[0] = {x0, y0, x1, y1}; out[1] = {nearest, 0, 0, 0};
         };
-        // cull: test the commands against the depth prepass on the GPU first (opaque pass after a prepass only).
-        const auto drawIndirect = [&](CXMMATRIX cameraViewProjection, const auto& stateFor, bool cull = false) -> bool
+        // cull (GPU occlusion cull, D3D12OcclusionCull): CullOpaque tests the commands against the finished depth
+        // prepass (tiles built by the caller); CullPrepass draws the prepass in two phases, objects the opaque pass saw
+        // last frame first, then betweenPhases() (depth tiles of what is drawn), then the others that pass the test.
+        enum : unsigned { CullNone, CullOpaque, CullPrepass };
+        const auto drawIndirect = [&](CXMMATRIX cameraViewProjection, const auto& stateFor, unsigned cull = CullNone,
+            const std::function<void()>& betweenPhases = {}) -> bool
         {
             if (!m_DrawSignature) return false;
-            const bool gpuCull = cull && m_OcclusionCull;
+            const bool gpuCull = cull != CullNone && m_OcclusionCull;
             struct Batch { ID3D12PipelineState* state; UINT64 reflection; std::vector<DrawCommand> commands; std::vector<XMFLOAT4> bounds; };
             constexpr size_t chunk = 256;
             const size_t objectCount = frameObjects.size();
@@ -1705,6 +1710,8 @@ namespace e999
                         if (!gpuCull) return;
                         XMFLOAT4 box[2];
                         screenBox(low, high, objectToClip, keep, box);
+                        const UINT objectIndex = static_cast<UINT>(i); // the cull's per-object visibility record
+                        std::memcpy(&box[1].z, &objectIndex, sizeof(objectIndex));
                         batch->bounds.insert(batch->bounds.end(), box, box + 2);
                     };
                     if (clusters.empty() || object.skeleton || clothDraw || !m_FrustumCulling)
@@ -1759,6 +1766,8 @@ namespace e999
             std::vector<UINT64> cursors(merged.size());
             std::vector<bool> culledBatch(merged.size());
             unsigned cullSlot = 0;
+            using CullMode = D3D12OcclusionCull::Mode;
+            if (gpuCull && cull == CullPrepass) m_OcclusionCull->BeginFrame(list);
             for (size_t b = 0; b < merged.size(); ++b)
             {
                 const auto& batch = merged[b];
@@ -1771,26 +1780,42 @@ namespace e999
                 {
                     std::memcpy(m_DrawCommandData + boundsBase + commandCursor*32, batch.bounds.data(), batch.bounds.size()*sizeof(XMFLOAT4));
                     m_OcclusionCull->Cull(list, m_DrawCommands->GetGPUVirtualAddress(), m_DrawCommands->GetGPUVirtualAddress() + boundsBase,
-                        commandCursor, static_cast<UINT>(batch.commands.size()), cullSlot++);
+                        commandCursor, static_cast<UINT>(batch.commands.size()), cullSlot++,
+                        cull == CullPrepass ? CullMode::Previous : CullMode::Test);
                     culledBatch[b] = true;
                 }
                 commandCursor += batch.commands.size();
             }
-            if (cullSlot) m_OcclusionCull->Finish(list);
+            if (gpuCull) m_OcclusionCull->Finish(list);
             list->SetGraphicsRootDescriptorTable(2, materialMaps);
-            cullSlot = 0;
-            for (size_t b = 0; b < merged.size(); ++b)
+            // phase 0: every batch (culled ones through the counts); phase 1 (prepass): the culled batches' rest.
+            for (unsigned phase = 0; phase < (gpuCull && cull == CullPrepass && cullSlot ? 2u : 1u); ++phase)
             {
-                const auto& batch = merged[b];
-                if (batch.commands.empty()) continue;
-                list->SetPipelineState(batch.state);
-                list->SetGraphicsRootDescriptorTable(3, D3D12_GPU_DESCRIPTOR_HANDLE{batch.reflection});
-                if (culledBatch[b])
-                    list->ExecuteIndirect(m_DrawSignature.Get(), static_cast<UINT>(batch.commands.size()),
-                        m_OcclusionCull->Commands(), cursors[b]*sizeof(DrawCommand), m_OcclusionCull->Counts(), UINT64(cullSlot++)*4);
-                else
-                    list->ExecuteIndirect(m_DrawSignature.Get(), static_cast<UINT>(batch.commands.size()),
-                        m_DrawCommands.Get(), cursors[b]*sizeof(DrawCommand), nullptr, 0);
+                if (phase)
+                {
+                    betweenPhases();
+                    cullSlot = 0;
+                    for (size_t b = 0; b < merged.size(); ++b)
+                        if (culledBatch[b])
+                            m_OcclusionCull->Cull(list, m_DrawCommands->GetGPUVirtualAddress(), m_DrawCommands->GetGPUVirtualAddress() + boundsBase,
+                                cursors[b], static_cast<UINT>(merged[b].commands.size()), cullSlot++, CullMode::Rest);
+                    m_OcclusionCull->Finish(list);
+                    list->SetGraphicsRootDescriptorTable(2, materialMaps);
+                }
+                cullSlot = 0;
+                for (size_t b = 0; b < merged.size(); ++b)
+                {
+                    const auto& batch = merged[b];
+                    if (batch.commands.empty() || (phase && !culledBatch[b])) continue;
+                    list->SetPipelineState(batch.state);
+                    list->SetGraphicsRootDescriptorTable(3, D3D12_GPU_DESCRIPTOR_HANDLE{batch.reflection});
+                    if (culledBatch[b])
+                        list->ExecuteIndirect(m_DrawSignature.Get(), static_cast<UINT>(batch.commands.size()),
+                            m_OcclusionCull->Commands(), cursors[b]*sizeof(DrawCommand), m_OcclusionCull->Counts(), UINT64(cullSlot++)*4);
+                    else
+                        list->ExecuteIndirect(m_DrawSignature.Get(), static_cast<UINT>(batch.commands.size()),
+                            m_DrawCommands.Get(), cursors[b]*sizeof(DrawCommand), nullptr, 0);
+                }
             }
             // Indirect commands leave the constants, vertex and index bindings undefined.
             resetBindings();
@@ -2155,14 +2180,32 @@ namespace e999
             auto aoRtv = m_AoRtv->GetCPUDescriptorHandleForHeapStart();
             const float zero[4] = {};
             list->ClearRenderTargetView(aoRtv,zero,0,nullptr);
+            const D3D12_CPU_DESCRIPTOR_HANDLE prepassTargets[] = {aoRtv, motionRtv};
             if (mergedMotion)
             {
                 transition(m_Motion.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 list->ClearRenderTargetView(motionRtv, motionClear, 0, nullptr);
-                const D3D12_CPU_DESCRIPTOR_HANDLE targets[] = {aoRtv, motionRtv};
-                list->OMSetRenderTargets(2, targets, FALSE, &dsv);
             }
-            else list->OMSetRenderTargets(1, &aoRtv, FALSE, &dsv);
+            list->OMSetRenderTargets(mergedMotion ? 2 : 1, prepassTargets, FALSE, &dsv);
+            const bool gpuOcclusion = m_OcclusionCull && m_OcclusionCulling && !m_ProbeCapture;
+            // Copies the depth to sceneDepth and, with the GPU cull, builds its depth tiles.
+            const auto depthTiles = [&]
+            {
+                transition(m_Depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                transition(m_SceneDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+                list->CopyResource(m_SceneDepth.Get(), m_Depth.Get());
+                transition(m_Depth.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+                if (!gpuOcclusion)
+                {
+                    transition(m_SceneDepth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                    return;
+                }
+                transition(m_SceneDepth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                auto sceneDepthSrv = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+                sceneDepthSrv.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 5;
+                m_OcclusionCull->BuildTiles(list, sceneDepthSrv, m_Width, m_Height);
+                transition(m_SceneDepth.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            };
             auto materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
             materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
             resetBindings();
@@ -2171,7 +2214,14 @@ namespace e999
                 if (material.Transparent()) return nullptr;
                 return m_Prepass[material.alphaMasked ? 1 : 0][mergedMotion ? 1 : 0][material.doubleSided ? 1 : 0].Get();
             };
-            if (!drawIndirect(XMLoadFloat4x4(&viewProjection), [&](size_t i) { return prepassState(frameObjects[i].material); }))
+            if (!drawIndirect(XMLoadFloat4x4(&viewProjection), [&](size_t i) { return prepassState(frameObjects[i].material); },
+                gpuOcclusion ? CullPrepass : CullNone, [&]
+                {
+                    // Depth tiles of the phase-1 draws (the bindings come back for phase 2).
+                    list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+                    depthTiles();
+                    list->OMSetRenderTargets(mergedMotion ? 2 : 1, prepassTargets, FALSE, &dsv);
+                }))
             for (const auto& object : frameObjects)
             {
                 if (auto* state = prepassState(object.material))
@@ -2195,21 +2245,9 @@ namespace e999
             }
             list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
             mark(3);
-            transition(m_Depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
-            transition(m_SceneDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-            list->CopyResource(m_SceneDepth.Get(), m_Depth.Get());
-            transition(m_Depth.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-            transition(m_SceneDepth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-            if (m_OcclusionCull && m_OcclusionCulling && !m_ProbeCapture)
-            {
-                // The prepass depth is the opaque pass's final depth: opaque draws behind it are culled on the GPU.
-                transition(m_SceneDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-                auto sceneDepthSrv = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
-                sceneDepthSrv.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 5;
-                m_OcclusionCull->BuildTiles(list, sceneDepthSrv, m_Width, m_Height);
-                transition(m_SceneDepth.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-                opaqueCull = true;
-            }
+            // The prepass depth is the opaque pass's final depth: opaque draws behind it are culled on the GPU.
+            depthTiles();
+            opaqueCull = gpuOcclusion;
             transition(m_AoGeometry.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             const D3D12_VIEWPORT aoViewport{0,0,static_cast<float>((m_Width+1)/2),static_cast<float>((m_Height+1)/2),0,1};
             const D3D12_RECT aoScissor{0,0,static_cast<LONG>((m_Width+1)/2),static_cast<LONG>((m_Height+1)/2)};
@@ -2298,7 +2336,7 @@ namespace e999
                 ? (material.doubleSided ? m_FastDoubleSidedState.Get() : m_FastState.Get())
                 : (material.doubleSided ? m_DoubleSidedState.Get() : m_State.Get());
         };
-        if (!drawIndirect(XMLoadFloat4x4(&viewProjection), opaqueState, opaqueCull))
+        if (!drawIndirect(XMLoadFloat4x4(&viewProjection), opaqueState, opaqueCull ? CullOpaque : CullNone))
             for (std::size_t i = 0; i < objects.size(); ++i)
             {
                 if (auto* state = opaqueState(i)) drawObject(objects[i], XMLoadFloat4x4(&viewProjection), state, albedoHandle);

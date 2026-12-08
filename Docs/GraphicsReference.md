@@ -105,7 +105,7 @@ def configure_graphics
   graphics.raster.transmission = true # 투과 재질.
   graphics.raster.wind = true # 바람 변형.
   graphics.raster.lod = true # 거리별 LOD.
-  graphics.raster.culling = true # 보이지 않는 물체 제거. 박스 occluder(CPU)와, depth prepass(SSAO 또는 SSR 켜짐)가 있으면 opaque draw를 prepass depth로 GPU에서 거릅니다(화면 변화 없음).
+  graphics.raster.culling = true # 보이지 않는 물체 제거. 박스 occluder(CPU)와, depth prepass(SSAO 또는 SSR 켜짐)가 있으면 GPU에서 거릅니다: prepass는 두 단계(지난 프레임에 보인 물체 먼저, 나머지는 그 depth로 검사), opaque는 완성된 prepass depth로 검사합니다(화면 변화 없음).
   # 아래 항목은 내장 갤러리 시연용. 사용자 씬의 개별 조명/재질은 Inspector에서 설정합니다.	
   graphics.raster.normal_maps = true # 갤러리 노멀맵.
   graphics.raster.normal_strength = 0.6 # 갤러리 노멀 강도 0..4.

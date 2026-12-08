@@ -1,13 +1,24 @@
-// Opaque-pass occlusion culling against this frame's depth prepass (D3D12OcclusionCull).
-// The prepass depth is the final opaque depth, so a draw whose screen box lies behind it everywhere draws no
-// pixel in the opaque pass: culling it changes nothing on screen (no popping, no history).
+// Occlusion culling of the raster camera passes against depth (D3D12OcclusionCull).
+//
+// Depth prepass, two phases:
+//   1. the commands whose object was visible in the opaque pass last frame (and deforming meshes) draw first;
+//   2. HiZCS over that depth, then every other command is tested against it and drawn when not hidden.
+// Phase 2 only removes draws lying behind depth already written this frame, so the prepass depth stays exact;
+// last frame's list only decides what goes first.
+// Opaque pass: the prepass depth is the final opaque depth, so a draw whose screen box lies behind it everywhere
+// draws no pixel: culling it changes nothing on screen (no popping). It also records which objects were visible
+// (frame number per object) for the next prepass.
 //
 // HiZCS: max (farthest) depth of every TileSize x TileSize pixel tile into a buffer.
-// CullCS: per indirect command, its screen box (pixels) and nearest depth from the CPU; visible commands are
+// CullCS: per indirect command, its screen box (pixels) and nearest depth from the CPU; drawn commands are
 // copied, in order of arrival, to the output argument buffer and counted for ExecuteIndirect.
 
 static const uint TileSize = 8;
 static const uint MaxTiles = 48; // boxes wider or taller than this many tiles are kept without a test
+
+static const uint ModeTest = 0;      // opaque pass: depth test, records visible objects
+static const uint ModePrevious = 1;  // prepass phase 1: objects visible last frame and deforming meshes
+static const uint ModeRest = 2;      // prepass phase 2: the others, depth test
 
 cbuffer CullConstants : register(b0)
 {
@@ -16,15 +27,25 @@ cbuffer CullConstants : register(b0)
     uint countSlot;       // count buffer slot (CullCS)
     uint tilesX, tilesY;  // HiZ size in tiles
     uint width, height;   // depth size in pixels
-    uint countSlots;      // slots HiZCS clears
+    uint countSlots;      // slots HiZCS / ClearCS clear
+    uint mode;            // Mode* (CullCS)
+    uint frame;           // frame number (CullCS): ModeTest writes it, the prepass phases look for frame - 1
 };
 
 Texture2D<float> sceneDepth : register(t0);
 ByteAddressBuffer commands : register(t1);
-StructuredBuffer<float4> bounds : register(t2); // 2 per command: (x0, y0, x1, y1) pixels; (near z, always visible, 0, 0)
+// 2 per command: asfloat (x0, y0, x1, y1) pixels; (asfloat near z, always visible, object index, 0).
+StructuredBuffer<uint4> bounds : register(t2);
 RWStructuredBuffer<float> tiles : register(u0);
 RWByteAddressBuffer visibleCommands : register(u1);
 RWByteAddressBuffer counts : register(u2);
+RWByteAddressBuffer objectFrames : register(u3); // per object: last frame the opaque pass found it visible
+
+[numthreads(64, 1, 1)]
+void ClearCS(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x < countSlots) counts.Store(id.x * 4, 0);
+}
 
 [numthreads(8, 8, 1)]
 void HiZCS(uint3 id : SV_DispatchThreadID)
@@ -41,30 +62,40 @@ void HiZCS(uint3 id : SV_DispatchThreadID)
     tiles[id.y * tilesX + id.x] = farthest;
 }
 
+bool DepthVisible(float4 box, float nearest)
+{
+    // Every pixel centre the box can cover lies inside its screen rectangle (same jittered matrix as the raster).
+    const int2 low = clamp(int2(floor(box.xy / TileSize)), 0, int2(tilesX, tilesY) - 1);
+    const int2 high = clamp(int2(floor(box.zw / TileSize)), 0, int2(tilesX, tilesY) - 1);
+    if (any(high - low >= int(MaxTiles))) return true;
+    float farthest = 0;
+    for (int y = low.y; y <= high.y; ++y)
+        for (int x = low.x; x <= high.x; ++x)
+            farthest = max(farthest, tiles[y * tilesX + x]);
+    // A face on the box itself (a cube's front) writes the box's own nearest depth, which the CPU and the
+    // rasterizer round differently: compare with a slack of 1e-4 of the distance (1 - z grows ~ 1 / distance).
+    return 1 - nearest >= (1 - farthest) * (1 - 1e-4) - 1e-7;
+}
+
 [numthreads(64, 1, 1)]
 void CullCS(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= commandCount) return;
     const uint command = commandOffset + id.x;
-    const float4 box = bounds[command * 2];
-    const float4 depth = bounds[command * 2 + 1];
-    bool visible = depth.y > 0;
-    if (!visible)
+    const float4 box = asfloat(bounds[command * 2]);
+    const uint4 info = bounds[command * 2 + 1];
+    const bool keep = info.y != 0;
+    bool visible;
+    if (mode == ModePrevious) visible = keep || objectFrames.Load(info.z * 4) == frame - 1;
+    else if (mode == ModeRest)
     {
-        // Every pixel centre the box can cover lies inside its screen rectangle (same jittered matrix as the raster).
-        const int2 low = clamp(int2(floor(box.xy / TileSize)), 0, int2(tilesX, tilesY) - 1);
-        const int2 high = clamp(int2(floor(box.zw / TileSize)), 0, int2(tilesX, tilesY) - 1);
-        if (any(high - low >= int(MaxTiles))) visible = true;
-        else
-        {
-            float farthest = 0;
-            for (int y = low.y; y <= high.y; ++y)
-                for (int x = low.x; x <= high.x; ++x)
-                    farthest = max(farthest, tiles[y * tilesX + x]);
-            // A face on the box itself (a cube's front) writes the box's own nearest depth, which the CPU and the
-            // rasterizer round differently: compare with a slack of 1e-4 of the distance (1 - z grows ~ 1 / distance).
-            visible = 1 - depth.x >= (1 - farthest) * (1 - 1e-4) - 1e-7;
-        }
+        if (keep || objectFrames.Load(info.z * 4) == frame - 1) return; // drawn in phase 1
+        visible = DepthVisible(box, asfloat(info.x));
+    }
+    else
+    {
+        visible = keep || DepthVisible(box, asfloat(info.x));
+        if (visible) objectFrames.Store(info.z * 4, frame);
     }
     if (!visible) return;
     uint slot;
