@@ -18,6 +18,7 @@
 #include <cstring>
 #include <algorithm>
 #include <cmath>
+#include <cfloat>
 #include <sstream>
 #include <iomanip>
 #include <array>
@@ -262,6 +263,9 @@ namespace e999
             if (!indirect || std::string(indirect) != "0")
                 Check(device.GetDevice()->CreateCommandSignature(&signature, m_RootSignature.Get(),
                     IID_PPV_ARGS(m_DrawSignature.GetAddressOf())), "Indirect draw signature creation failed.");
+            const char* gpuCull = std::getenv("E999_RASTER_GPU_CULL");
+            if (m_DrawSignature && (!gpuCull || std::string(gpuCull) != "0"))
+                m_OcclusionCull = std::make_unique<D3D12OcclusionCull>(device.GetDevice(), shaderPath.parent_path());
         }
 
         const D3D12_INPUT_ELEMENT_DESC elements[] = {
@@ -1606,7 +1610,9 @@ namespace e999
             for (const auto& object : frameObjects)
                 bound += std::max<UINT64>(1, object.mesh ? object.mesh->GetClusters().size() : 0);
             commandLimit = bound * 4;
-            const UINT64 bytes = std::max<UINT64>(commandLimit, 64) * sizeof(DrawCommand);
+            // Each command slot: the 96-byte command in the first part, its 32-byte screen bounds (occlusion cull) in the second.
+            const UINT64 bytes = std::max<UINT64>(commandLimit, 64) * (sizeof(DrawCommand) + 32);
+            if (m_OcclusionCull) m_OcclusionCull->Reserve(commandLimit);
             if (m_DrawCommandCapacity < bytes)
             {
                 D3D12_HEAP_PROPERTIES heap{};
@@ -1614,7 +1620,7 @@ namespace e999
                 heap.CreationNodeMask = heap.VisibleNodeMask = 1;
                 D3D12_RESOURCE_DESC desc{};
                 desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-                desc.Width = bytes + bytes / 4;
+                desc.Width = (bytes + bytes / 4) / (sizeof(DrawCommand) + 32) * (sizeof(DrawCommand) + 32);
                 desc.Height = 1;
                 desc.DepthOrArraySize = desc.MipLevels = 1;
                 desc.SampleDesc.Count = 1;
@@ -1631,10 +1637,30 @@ namespace e999
         }
         // stateFor(objectIndex) returns the object's pipeline, or null to leave it out of the pass.
         // Returns false when indirect drawing is off (the caller records per-draw calls).
-        const auto drawIndirect = [&](CXMMATRIX cameraViewProjection, const auto& stateFor) -> bool
+        // Screen box (pixels) and nearest depth of a local box for the GPU occlusion cull; y of the second value = 1
+        // keeps the draw (deforming meshes, boxes crossing the near plane).
+        const auto screenBox = [&](const XMFLOAT3& low, const XMFLOAT3& high, CXMMATRIX toClip, bool keep, XMFLOAT4* out)
+        {
+            out[0] = {}; out[1] = {0, 1, 0, 0};
+            if (keep) return;
+            float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX, nearest = FLT_MAX;
+            for (unsigned corner = 0; corner < 8; ++corner)
+            {
+                XMFLOAT4 p;
+                XMStoreFloat4(&p, XMVector4Transform(XMVectorSet(corner&1 ? high.x : low.x, corner&2 ? high.y : low.y, corner&4 ? high.z : low.z, 1), toClip));
+                if (!(p.w > 1e-4f)) return;
+                const float x = (p.x/p.w*.5f+.5f)*m_Width, y = (-p.y/p.w*.5f+.5f)*m_Height, z = p.z/p.w;
+                x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); nearest = std::min(nearest, z);
+            }
+            if (!(nearest >= 0) || !std::isfinite(x0 + x1 + y0 + y1)) return;
+            out[0] = {x0, y0, x1, y1}; out[1] = {nearest, 0, 0, 0};
+        };
+        // cull: test the commands against the depth prepass on the GPU first (opaque pass after a prepass only).
+        const auto drawIndirect = [&](CXMMATRIX cameraViewProjection, const auto& stateFor, bool cull = false) -> bool
         {
             if (!m_DrawSignature) return false;
-            struct Batch { ID3D12PipelineState* state; UINT64 reflection; std::vector<DrawCommand> commands; };
+            const bool gpuCull = cull && m_OcclusionCull;
+            struct Batch { ID3D12PipelineState* state; UINT64 reflection; std::vector<DrawCommand> commands; std::vector<XMFLOAT4> bounds; };
             constexpr size_t chunk = 256;
             const size_t objectCount = frameObjects.size();
             std::vector<std::vector<Batch>> chunkBatches((objectCount + chunk - 1) / chunk);
@@ -1669,28 +1695,46 @@ namespace e999
                     command.indices = clothDraw && m_ClothIndexViews[i].SizeInBytes ? m_ClothIndexViews[i] : object.mesh->GetIndexView();
                     command.draw.InstanceCount = 1;
                     const auto& clusters = object.mesh->GetClusters();
+                    const float windStrength = m_WindEnabled ? object.material.windStrength : 0.0f;
+                    // Meshes whose drawn shape leaves their bind-pose box are never occlusion culled.
+                    const bool keep = object.skeleton || clothDraw || object.particles || windStrength > 0
+                        || object.mesh->GetMorphView().StrideInBytes != 0;
+                    const auto push = [&](const XMFLOAT3& low, const XMFLOAT3& high)
+                    {
+                        batch->commands.push_back(command);
+                        if (!gpuCull) return;
+                        XMFLOAT4 box[2];
+                        screenBox(low, high, objectToClip, keep, box);
+                        batch->bounds.insert(batch->bounds.end(), box, box + 2);
+                    };
                     if (clusters.empty() || object.skeleton || clothDraw || !m_FrustumCulling)
                     {
                         command.draw.IndexCountPerInstance = object.mesh->GetIndexCount();
-                        batch->commands.push_back(command);
+                        push(object.mesh->GetMinimum(), object.mesh->GetMaximum());
                         continue;
                     }
                     // Large static meshes: only the visible clusters, consecutive ones merged.
-                    const float windStrength = m_WindEnabled ? object.material.windStrength : 0.0f;
                     UINT first = 0, count = 0;
+                    XMFLOAT3 low{}, high{};
                     const auto emit = [&]
                     {
                         if (!count) return;
                         command.draw.StartIndexLocation = first;
                         command.draw.IndexCountPerInstance = count;
-                        batch->commands.push_back(command);
+                        push(low, high);
                     };
                     for (const auto& cluster : clusters)
                     {
                         if (!object.mesh->IsClusterVisible(cluster, objectToClip, windStrength)) continue;
-                        if (count && first + count == cluster.firstIndex) { count += cluster.indexCount; continue; }
+                        if (count && first + count == cluster.firstIndex)
+                        {
+                            count += cluster.indexCount;
+                            low = {std::min(low.x, cluster.minimum.x), std::min(low.y, cluster.minimum.y), std::min(low.z, cluster.minimum.z)};
+                            high = {std::max(high.x, cluster.maximum.x), std::max(high.y, cluster.maximum.y), std::max(high.z, cluster.maximum.z)};
+                            continue;
+                        }
                         emit();
-                        first = cluster.firstIndex; count = cluster.indexCount;
+                        first = cluster.firstIndex; count = cluster.indexCount; low = cluster.minimum; high = cluster.maximum;
                     }
                     emit();
                 }
@@ -1702,21 +1746,51 @@ namespace e999
                     auto found = std::find_if(merged.begin(), merged.end(), [&](const Batch& b)
                         { return b.state == batch.state && b.reflection == batch.reflection; });
                     if (found == merged.end()) merged.push_back(std::move(batch));
-                    else found->commands.insert(found->commands.end(), batch.commands.begin(), batch.commands.end());
+                    else
+                    {
+                        found->commands.insert(found->commands.end(), batch.commands.begin(), batch.commands.end());
+                        found->bounds.insert(found->bounds.end(), batch.bounds.begin(), batch.bounds.end());
+                    }
                 }
             for (size_t id = 0; id < drawn.size(); ++id) { m_DrawCount += drawn[id]; m_CulledCount += culled[id]; }
-            list->SetGraphicsRootDescriptorTable(2, materialMaps);
-            for (const auto& batch : merged)
+            // Upload every batch; with the cull, its compute pass compacts each batch into the same range of the
+            // cull's argument buffer and counts it in slot = batch number.
+            const UINT64 boundsBase = m_DrawCommandCapacity / (sizeof(DrawCommand) + 32) * sizeof(DrawCommand);
+            std::vector<UINT64> cursors(merged.size());
+            std::vector<bool> culledBatch(merged.size());
+            unsigned cullSlot = 0;
+            for (size_t b = 0; b < merged.size(); ++b)
             {
+                const auto& batch = merged[b];
                 if (batch.commands.empty()) continue;
                 if (commandCursor + batch.commands.size() > commandLimit)
                     throw std::logic_error("Indirect draw buffer overflow.");
                 std::memcpy(m_DrawCommandData + commandCursor*sizeof(DrawCommand), batch.commands.data(), batch.commands.size()*sizeof(DrawCommand));
+                cursors[b] = commandCursor;
+                if (gpuCull && cullSlot < D3D12OcclusionCull::MaxBatches)
+                {
+                    std::memcpy(m_DrawCommandData + boundsBase + commandCursor*32, batch.bounds.data(), batch.bounds.size()*sizeof(XMFLOAT4));
+                    m_OcclusionCull->Cull(list, m_DrawCommands->GetGPUVirtualAddress(), m_DrawCommands->GetGPUVirtualAddress() + boundsBase,
+                        commandCursor, static_cast<UINT>(batch.commands.size()), cullSlot++);
+                    culledBatch[b] = true;
+                }
+                commandCursor += batch.commands.size();
+            }
+            if (cullSlot) m_OcclusionCull->Finish(list);
+            list->SetGraphicsRootDescriptorTable(2, materialMaps);
+            cullSlot = 0;
+            for (size_t b = 0; b < merged.size(); ++b)
+            {
+                const auto& batch = merged[b];
+                if (batch.commands.empty()) continue;
                 list->SetPipelineState(batch.state);
                 list->SetGraphicsRootDescriptorTable(3, D3D12_GPU_DESCRIPTOR_HANDLE{batch.reflection});
-                list->ExecuteIndirect(m_DrawSignature.Get(), static_cast<UINT>(batch.commands.size()),
-                    m_DrawCommands.Get(), commandCursor*sizeof(DrawCommand), nullptr, 0);
-                commandCursor += batch.commands.size();
+                if (culledBatch[b])
+                    list->ExecuteIndirect(m_DrawSignature.Get(), static_cast<UINT>(batch.commands.size()),
+                        m_OcclusionCull->Commands(), cursors[b]*sizeof(DrawCommand), m_OcclusionCull->Counts(), UINT64(cullSlot++)*4);
+                else
+                    list->ExecuteIndirect(m_DrawSignature.Get(), static_cast<UINT>(batch.commands.size()),
+                        m_DrawCommands.Get(), cursors[b]*sizeof(DrawCommand), nullptr, 0);
             }
             // Indirect commands leave the constants, vertex and index bindings undefined.
             resetBindings();
@@ -2074,6 +2148,7 @@ namespace e999
         aoDepthHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize)*4;
         list->SetGraphicsRootDescriptorTable(5,aoDepthHandle);
         const bool reuseDepth=m_DepthPrepassReuse && (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled);
+        bool opaqueCull = false;
         if (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled)
         {
             transition(m_AoGeometry.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -2125,6 +2200,16 @@ namespace e999
             list->CopyResource(m_SceneDepth.Get(), m_Depth.Get());
             transition(m_Depth.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
             transition(m_SceneDepth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            if (m_OcclusionCull && m_OcclusionCulling && !m_ProbeCapture)
+            {
+                // The prepass depth is the opaque pass's final depth: opaque draws behind it are culled on the GPU.
+                transition(m_SceneDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                auto sceneDepthSrv = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+                sceneDepthSrv.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 5;
+                m_OcclusionCull->BuildTiles(list, sceneDepthSrv, m_Width, m_Height);
+                transition(m_SceneDepth.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                opaqueCull = true;
+            }
             transition(m_AoGeometry.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             const D3D12_VIEWPORT aoViewport{0,0,static_cast<float>((m_Width+1)/2),static_cast<float>((m_Height+1)/2),0,1};
             const D3D12_RECT aoScissor{0,0,static_cast<LONG>((m_Width+1)/2),static_cast<LONG>((m_Height+1)/2)};
@@ -2213,7 +2298,7 @@ namespace e999
                 ? (material.doubleSided ? m_FastDoubleSidedState.Get() : m_FastState.Get())
                 : (material.doubleSided ? m_DoubleSidedState.Get() : m_State.Get());
         };
-        if (!drawIndirect(XMLoadFloat4x4(&viewProjection), opaqueState))
+        if (!drawIndirect(XMLoadFloat4x4(&viewProjection), opaqueState, opaqueCull))
             for (std::size_t i = 0; i < objects.size(); ++i)
             {
                 if (auto* state = opaqueState(i)) drawObject(objects[i], XMLoadFloat4x4(&viewProjection), state, albedoHandle);

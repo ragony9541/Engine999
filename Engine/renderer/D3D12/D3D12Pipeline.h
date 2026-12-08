@@ -1,6 +1,7 @@
 #pragma once
 
 #include "D3D12Device.h"
+#include "D3D12OcclusionCull.h"
 #include "Engine/assets/E999File.h"
 #include <DirectXMath.h>
 #include <algorithm>
@@ -176,7 +177,8 @@ namespace e999
         Microsoft::WRL::ComPtr<ID3D12CommandSignature> m_DrawSignature;
         Microsoft::WRL::ComPtr<ID3D12Resource> m_DrawCommands;
         unsigned char* m_DrawCommandData = nullptr;
-        UINT64 m_DrawCommandCapacity = 0;
+        UINT64 m_DrawCommandCapacity = 0; // bytes: 96-byte commands, then 32-byte screen bounds per command
+        std::unique_ptr<D3D12OcclusionCull> m_OcclusionCull; // opaque draws culled against the depth prepass (E999_RASTER_GPU_CULL=0: off)
         void SwapFrameResources(FrameResources& frame);
         std::vector<std::shared_ptr<EnvironmentMap>> m_ObjectProbes;
         bool m_ProbeCapture = false;

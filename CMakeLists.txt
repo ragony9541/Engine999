@@ -160,6 +160,8 @@ add_library(EngineRuntime STATIC
     Engine/renderer/D3D12/D3D12RtRenderer.cpp
     Engine/renderer/D3D12/D3D12LightBaker.cpp
     Engine/renderer/D3D12/D3D12RtRenderer.h
+    Engine/renderer/D3D12/D3D12OcclusionCull.cpp
+    Engine/renderer/D3D12/D3D12OcclusionCull.h
     Engine/renderer/D3D12/D3D12DisplayScaler.cpp
     Engine/renderer/D3D12/D3D12DisplayScaler.h
     Engine/renderer/D3D12/D3D12Device.cpp
@@ -353,6 +355,7 @@ add_custom_target(CubeShader ALL
         "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/raster/PostProcess.hlsl"
         "$<TARGET_FILE_DIR:Engine>/Shaders/PostProcess.hlsl"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/raster/Display.hlsl" "$<TARGET_FILE_DIR:Engine>/Shaders/Display.hlsl"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/raster/Occlusion.hlsl" "$<TARGET_FILE_DIR:Engine>/Shaders/Occlusion.hlsl"
     VERBATIM
 )
 add_dependencies(Engine CubeShader)
@@ -724,6 +727,8 @@ if(E999_FXC)
     "Display:CSMain:cs_5_1"
     "Display:VSOverlay:vs_5_1"
     "Display:PSOverlay:ps_5_1"
+    "Occlusion:HiZCS:cs_5_1"
+    "Occlusion:CullCS:cs_5_1"
  )
  set(raster_outputs)
  foreach(item IN LISTS raster_entries)
