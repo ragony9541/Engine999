@@ -676,7 +676,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                     pipeline->SetVolumetricEnabled(false);pipeline->SetLocalVolumetricEnabled(false);pipeline->SetDynamicProbeEnabled(false);pipeline->SetLocalReflectionEnabled(false);
                     pipeline->SetAutoExposureEnabled(false);pipeline->SetWindEnabled(false);pipeline->SetSubsurfaceEnabled(false);
                 }
-                pipeline->SetGpuProfiling(control.gpuProfiling); pipeline->SetAutoTiming(autoActive); pipeline->SetCascadeDebug(control.cascadeDebug);
+                pipeline->SetGpuProfiling(control.gpuProfiling||profile.on); pipeline->SetAutoTiming(autoActive); pipeline->SetCascadeDebug(control.cascadeDebug);
                 }
                 for(const auto id:{greenId,blueId}) scene.ObjectAt(id).material.normalStrength=control.normalMaps?control.normalStrength:0.f;
                 scene.LightAt(pointLightId).enabled=control.pointLight;
@@ -814,7 +814,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             status.frameMilliseconds=Time::DeltaTime()*1000;
             if(rtMode){status.gpuPassMilliseconds={};const auto& sections=rtRenderer->GetPassMilliseconds();std::copy(sections.begin(),sections.end(),status.gpuPassMilliseconds.begin());}else status.gpuPassMilliseconds=pipeline->GetGpuTimes();
             status.gpuMilliseconds=rtMode?rtRenderer->GetGpuMilliseconds():std::accumulate(status.gpuPassMilliseconds.begin(),status.gpuPassMilliseconds.end(),0.0);
-            status.gpuTimingValid=control.gpuProfiling&&status.gpuMilliseconds>0;
+            status.gpuTimingValid=(control.gpuProfiling||profile.on)&&status.gpuMilliseconds>0;
             {auto& report=control.frameReport;report.cameraPosition=status.cameraPosition;report.cameraForward=status.cameraForward;report.frameMilliseconds=status.frameMilliseconds;report.gpuMilliseconds=status.gpuTimingValid?status.gpuMilliseconds:0;report.gpuPasses=status.gpuTimingValid?status.gpuPassMilliseconds:std::array<double,12>{};
              unsigned skinned=0,hiddenCount=0;for(const auto& object:activeScene.GetObjects()){skinned+=object.skeleton?1u:0u;hiddenCount+=object.hidden?1u:0u;}report.renderObjects=unsigned(activeScene.GetObjects().size());report.skinnedObjects=skinned;report.hiddenObjects=hiddenCount;}
             static const bool autoLog=[]{wchar_t v[4]{};return GetEnvironmentVariableW(L"E999_AUTO_QUALITY_LOG",v,4)>0&&v[0]!=L'0';}();
