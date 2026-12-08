@@ -169,6 +169,36 @@ namespace e999
         WaitForGpu();
     }
 
+    void D3D12CommandContext::RenderCustom(ID3D12Resource* target, const std::function<void(ID3D12GraphicsCommandList*, unsigned)>& record,
+        bool asynchronous, D3D12DisplayScaler* display, ID3D12Resource* displayBack)
+    {
+        auto& frame = m_Frames[m_NextFrame];
+        WaitForFence(frame.fence);
+        const auto recordStart = std::chrono::steady_clock::now();
+        if (FAILED(frame.allocator->Reset())) throw std::runtime_error("Command allocator reset failed.");
+        if (FAILED(m_CommandList->Reset(frame.allocator.Get(), nullptr))) throw std::runtime_error("Command list reset failed.");
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Transition.pResource = target;
+        barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
+        barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        m_CommandList->ResourceBarrier(1, &barrier);
+        record(m_CommandList.Get(), m_NextFrame);
+        std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+        m_CommandList->ResourceBarrier(1, &barrier);
+        if (display) display->Record(m_CommandList.Get(), displayBack, display->preserveAspect);
+        if (m_Overlay && m_Overlay->Visible()) m_Overlay->Record(m_CommandList.Get(), display ? displayBack : target, false);
+        if (FAILED(m_CommandList->Close())) throw std::runtime_error("Command list close failed.");
+        ID3D12CommandList* lists[] = {m_CommandList.Get()};
+        m_CommandQueue->ExecuteCommandLists(1, lists);
+        m_LastCpuRecordMilliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - recordStart).count();
+        frame.fence = ++m_FenceValue;
+        if (FAILED(m_CommandQueue->Signal(m_Fence.Get(), frame.fence))) throw std::runtime_error("Frame fence signal failed.");
+        m_NextFrame = (m_NextFrame + 1) % static_cast<UINT>(m_Frames.size());
+        if (!asynchronous) WaitForFence(frame.fence);
+    }
+
     void D3D12CommandContext::RenderScene(
         ID3D12Resource* backBuffer,
         D3D12_CPU_DESCRIPTOR_HANDLE rtv,

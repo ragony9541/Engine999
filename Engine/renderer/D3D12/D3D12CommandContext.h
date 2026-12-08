@@ -79,6 +79,11 @@ namespace e999
             bool asynchronous = false,D3D12DisplayScaler* display=nullptr,ID3D12Resource* displayBack=nullptr
         );
 
+        // A frame drawn by another renderer (2D pipeline): waits for the frame slot, moves target (PRESENT state) to
+        // RENDER_TARGET, calls record(list, slot) and finishes like RenderScene (display scaler, frame overlay, submit).
+        void RenderCustom(ID3D12Resource* target, const std::function<void(ID3D12GraphicsCommandList*, unsigned)>& record,
+            bool asynchronous = true, D3D12DisplayScaler* display = nullptr, ID3D12Resource* displayBack = nullptr);
+
     private:
         double m_LastCpuRecordMilliseconds = 0;
         D3D12FrameOverlay* m_Overlay = nullptr;

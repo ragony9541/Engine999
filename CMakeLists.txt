@@ -194,6 +194,9 @@ add_library(EngineRuntime STATIC
     Engine/renderer/D3D11/D3D11DisplayScaler.cpp
     Engine/renderer/D3D11/D3D11DisplayScaler.h
     Engine/renderer/GraphicsDeviceFactory.cpp
+    Engine/render2d/Sprite2D.cpp
+    Engine/render2d/D3D11Renderer2D.cpp
+    Engine/render2d/D3D12Renderer2D.cpp
     Engine/renderer/GraphicsDeviceFactory.h
     Engine/renderer/GraphicsDevice.h
     Engine/renderer/D3D12/RasterShader.h
@@ -375,6 +378,7 @@ add_custom_target(CubeShader ALL
         "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/raster/PostProcess.hlsl"
         "$<TARGET_FILE_DIR:Engine>/Shaders/PostProcess.hlsl"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/raster/Display.hlsl" "$<TARGET_FILE_DIR:Engine>/Shaders/Display.hlsl"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/raster/Sprite2D.hlsl" "$<TARGET_FILE_DIR:Engine>/Shaders/Sprite2D.hlsl"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/raster/Occlusion.hlsl" "$<TARGET_FILE_DIR:Engine>/Shaders/Occlusion.hlsl"
     VERBATIM
 )
@@ -747,6 +751,8 @@ if(E999_FXC)
     "Display:CSMain:cs_5_1"
     "Display:VSOverlay:vs_5_1"
     "Display:PSOverlay:ps_5_1"
+    "Sprite2D:SpriteVS:vs_5_1"
+    "Sprite2D:SpritePS:ps_5_1"
     "Occlusion:ClearCS:cs_5_1"
     "Occlusion:HiZCS:cs_5_1"
     "Occlusion:HiZArrayCS:cs_5_1"
@@ -1661,6 +1667,14 @@ if(TARGET RasterShaders)
 endif()
 add_test(NAME D3D11RenderTests COMMAND D3D11RenderTests)
 set_tests_properties(D3D11RenderTests PROPERTIES TIMEOUT 300 LABELS gpu RUN_SERIAL TRUE)
+add_executable(Render2DTests Tests/Render2DTests.cpp)
+target_link_libraries(Render2DTests PRIVATE EngineRuntime d3dcompiler)
+if(TARGET RasterShaders)
+ add_dependencies(Render2DTests RasterShaders)
+endif()
+add_dependencies(Render2DTests CubeShader)
+add_test(NAME Render2DTests COMMAND Render2DTests)
+set_tests_properties(Render2DTests PROPERTIES TIMEOUT 300 LABELS gpu RUN_SERIAL TRUE)
 add_executable(RasterMaterialMapsTests Tests/RasterMaterialMapsTests.cpp)
 target_link_libraries(RasterMaterialMapsTests PRIVATE EngineRuntime d3dcompiler)
 add_dependencies(RasterMaterialMapsTests CubeShader DxrShaders)
