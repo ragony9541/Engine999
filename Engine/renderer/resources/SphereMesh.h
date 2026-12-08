@@ -7,7 +7,7 @@ namespace e999
 {
     struct SphereMesh
     {
-        static std::shared_ptr<Mesh> Create(const D3D12Device& device, D3D12CommandContext& context,
+        static std::shared_ptr<Mesh> Create(const GraphicsDevice& device, GraphicsContext& context,
             unsigned rings = 128, unsigned segments = 256);
     };
 }

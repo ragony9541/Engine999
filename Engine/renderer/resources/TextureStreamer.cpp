@@ -1,6 +1,6 @@
 #include "TextureStreamer.h"
 #include "Texture.h"
-#include "Engine/renderer/D3D12/D3D12Device.h"
+#include "Engine/renderer/D3D12/D3D12CommandContext.h"
 #include "Engine/renderer/D3D12/D3D12UploadQueue.h"
 #include <windows.h>
 #include <algorithm>

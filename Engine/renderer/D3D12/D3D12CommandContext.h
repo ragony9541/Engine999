@@ -1,10 +1,12 @@
 #pragma once
 
 #include "D3D12Device.h"
+#include "Engine/renderer/GraphicsContext.h"
 #include <DirectXMath.h>
 #include <vector>
 #include <array>
 #include <functional>
+#include <stdexcept>
 
 namespace e999
 {
@@ -14,11 +16,18 @@ namespace e999
     class D3D12DisplayScaler;
     class D3D12FrameOverlay;
 
-    class D3D12CommandContext
+    class D3D12CommandContext : public GraphicsContext
     {
     public:
         explicit D3D12CommandContext(const D3D12Device& device);
-        ~D3D12CommandContext();
+        ~D3D12CommandContext() override;
+        GraphicsBackend Backend() const override { return GraphicsBackend::D3D12; }
+        // A resource's context, which must be this backend's.
+        static D3D12CommandContext& From(GraphicsContext& context)
+        {
+            if (context.Backend() != GraphicsBackend::D3D12) throw std::invalid_argument("A D3D12 resource was given a context of another graphics API.");
+            return static_cast<D3D12CommandContext&>(context);
+        }
 
         D3D12CommandContext(const D3D12CommandContext&) = delete;
 

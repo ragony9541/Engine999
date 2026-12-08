@@ -8,7 +8,7 @@ namespace e999
 {
     namespace
     {
-        std::shared_ptr<Mesh> Ring(const D3D12Device& device, D3D12CommandContext& context, float radius, float tube)
+        std::shared_ptr<Mesh> Ring(const GraphicsDevice& device, GraphicsContext& context, float radius, float tube)
         {
             std::vector<MeshVertex> vertices;
             std::vector<std::uint32_t> indices;
@@ -31,7 +31,7 @@ namespace e999
             return std::make_shared<Mesh>(device,context,vertices,indices);
         }
 
-        std::shared_ptr<Mesh> Plinth(const D3D12Device& device, D3D12CommandContext& context)
+        std::shared_ptr<Mesh> Plinth(const GraphicsDevice& device, GraphicsContext& context)
         {
             const DirectX::XMFLOAT2 profile[]={{0,0},{1.3f,0},{1.4f,0.08f},{1.4f,0.18f},
                 {1.32f,0.26f},{1.25f,0.3f},{1.25f,0.62f},{1.3f,0.68f},{1.3f,0.76f},{1.23f,0.82f},{0,0.82f}};
@@ -56,7 +56,7 @@ namespace e999
         }
     }
 
-    Scene CreateRasterFeatureScene(const D3D12Device& device,D3D12CommandContext& context,const Scene& gallery)
+    Scene CreateRasterFeatureScene(const GraphicsDevice& device,GraphicsContext& context,const Scene& gallery)
     {
         Scene scene=gallery;
         auto sphere=SphereMesh::Create(device,context,64,128);
@@ -83,7 +83,7 @@ namespace e999
         camera.LookAt({6.6f,3.5f,-10.5f},{0,2.0f,1.2f});
     }
 
-    Scene CreateGalleryScene(const D3D12Device& device, D3D12CommandContext& context)
+    Scene CreateGalleryScene(const GraphicsDevice& device, GraphicsContext& context)
     {
         using namespace DirectX;
         Scene scene;

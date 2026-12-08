@@ -1,6 +1,8 @@
 #pragma once
 
 #include "Engine/renderer/D3D12/D3D12Buffer.h"
+#include "Engine/renderer/GraphicsContext.h"
+#include <d3d11.h>
 #include <cstdint>
 #include <DirectXMath.h>
 #include <vector>
@@ -30,16 +32,25 @@ namespace e999
     class Mesh
     {
     public:
-        Mesh(const D3D12Device& device, D3D12CommandContext& context,
+        // device and context: the same backend (D3D12: default-heap buffers; D3D11: immutable buffers).
+        Mesh(const GraphicsDevice& device, GraphicsContext& context,
             const std::vector<MeshVertex>& vertices, const std::vector<std::uint16_t>& indices);
-        Mesh(const D3D12Device& device, D3D12CommandContext& context,
+        Mesh(const GraphicsDevice& device, GraphicsContext& context,
             const std::vector<MeshVertex>& vertices, const std::vector<std::uint32_t>& indices,
             const std::vector<std::vector<std::uint32_t>>& lodIndices = {});
         // LOD of base: base's vertex and index buffers (shared, not copied), drawing indices, stored in base's index
         // buffer from firstIndex on (lodIndices above); vertices are base's source vertices (cluster bounds).
         // Bounds are base's.
         Mesh(const Mesh& base, const std::vector<MeshVertex>& vertices, const std::vector<std::uint32_t>& indices, UINT firstIndex);
-        void SetMorphs(const D3D12Device&,D3D12CommandContext&,const std::vector<MorphVertex>&);
+        void SetMorphs(const GraphicsDevice&,GraphicsContext&,const std::vector<MorphVertex>&);
+        GraphicsBackend Backend() const { return m_Backend; }
+        // D3D11 meshes: buffers and the index layout (D3D12 meshes use the views below).
+        ID3D11Buffer* GetD3D11VertexBuffer() const { return m_D3D11Vertices.Get(); }
+        ID3D11Buffer* GetD3D11IndexBuffer() const { return m_D3D11Indices.Get(); }
+        ID3D11Buffer* GetD3D11MorphBuffer() const { return m_D3D11Morphs.Get(); }
+        bool HasMorphs() const { return m_HasMorphs; }
+        DXGI_FORMAT GetIndexFormat() const { return m_IndexFormat; }
+        UINT GetIndexOffset() const { return m_IndexOffset; } // bytes (LODs)
         D3D12_VERTEX_BUFFER_VIEW GetMorphView()const;
         void SetBounds(const std::vector<MeshVertex>& vertices){ComputeBounds(vertices);}
         D3D12_VERTEX_BUFFER_VIEW GetVertexView() const;
@@ -68,6 +79,7 @@ namespace e999
 
     private:
         void ComputeBounds(const std::vector<MeshVertex>& vertices);
+        void CreateBuffers(const GraphicsDevice& device, GraphicsContext& context, const void* vertices, UINT vertexBytes, const void* indices, UINT indexBytes);
         template<class Index> void BuildClusters(const std::vector<MeshVertex>& vertices, const std::vector<Index>& indices, UINT clusterTriangles = ClusterTriangles);
         bool IsBoxVisible(DirectX::XMFLOAT3 low, DirectX::XMFLOAT3 high, DirectX::FXMMATRIX localToClip, float windStrength) const;
         DirectX::XMFLOAT3 m_Min{}, m_Max{};
@@ -78,6 +90,9 @@ namespace e999
         std::shared_ptr<const D3D12Buffer> m_VertexBuffer; // shared by the mesh's LODs
         std::shared_ptr<const D3D12Buffer> m_IndexBuffer; // also holds the LODs' indices
         UINT m_IndexOffset = 0; // bytes (LODs)
+        GraphicsBackend m_Backend = GraphicsBackend::D3D12;
+        UINT m_VertexBytes = 0, m_IndexBytes = 0; // whole buffers (shared with LODs)
+        Microsoft::WRL::ComPtr<ID3D11Buffer> m_D3D11Vertices, m_D3D11Indices, m_D3D11Morphs;
         UINT m_IndexCount;
         DXGI_FORMAT m_IndexFormat = DXGI_FORMAT_R16_UINT;
     };

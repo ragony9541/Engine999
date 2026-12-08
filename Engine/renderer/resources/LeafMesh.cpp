@@ -2,7 +2,7 @@
 
 namespace e999
 {
-    std::shared_ptr<Mesh> LeafMesh::Create(const D3D12Device& device, D3D12CommandContext& context)
+    std::shared_ptr<Mesh> LeafMesh::Create(const GraphicsDevice& device, GraphicsContext& context)
     {
         std::vector<MeshVertex> vertices;
         std::vector<std::uint16_t> indices;

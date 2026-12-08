@@ -5,7 +5,7 @@
 
 namespace e999
 {
-    std::shared_ptr<Mesh> SphereMesh::Create(const D3D12Device& device, D3D12CommandContext& context, unsigned rings, unsigned segments)
+    std::shared_ptr<Mesh> SphereMesh::Create(const GraphicsDevice& device, GraphicsContext& context, unsigned rings, unsigned segments)
     {
         if (rings < 4 || segments < 8 || (std::uint64_t(rings)+1)*(std::uint64_t(segments)+1)>65536)
             throw std::invalid_argument("Sphere tessellation exceeds 16-bit vertex range.");

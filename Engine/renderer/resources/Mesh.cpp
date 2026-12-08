@@ -1,4 +1,6 @@
 #include "Mesh.h"
+#include "Engine/renderer/D3D11/D3D11Context.h"
+#include "Engine/renderer/D3D12/D3D12CommandContext.h"
 #include <string>
 #include <limits>
 #include <algorithm>
@@ -40,24 +42,41 @@ namespace e999
         }
     }
 
-    Mesh::Mesh(const D3D12Device& device, D3D12CommandContext& context,
-        const std::vector<MeshVertex>& vertices, const std::vector<std::uint16_t>& indices)
-        : m_VertexBuffer(std::make_shared<const D3D12Buffer>(device, context, vertices.data(), VertexBytes(vertices, indices), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)),
-        m_IndexBuffer(std::make_shared<const D3D12Buffer>(device, context, indices.data(), static_cast<UINT>(indices.size() * sizeof(std::uint16_t)), D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)),
-        m_IndexCount(static_cast<UINT>(indices.size()))
+    void Mesh::CreateBuffers(const GraphicsDevice& device, GraphicsContext& context, const void* vertices, UINT vertexBytes, const void* indices, UINT indexBytes)
     {
+        if (device.Backend() != context.Backend()) throw std::invalid_argument("Mesh device and context use different graphics APIs.");
+        m_Backend = device.Backend();
+        m_VertexBytes = vertexBytes;
+        m_IndexBytes = indexBytes;
+        if (m_Backend == GraphicsBackend::D3D11)
+        {
+            auto& d3d11 = D3D11Context::From(context);
+            m_D3D11Vertices = d3d11.CreateImmutableBuffer(vertices, vertexBytes, D3D11_BIND_VERTEX_BUFFER);
+            m_D3D11Indices = d3d11.CreateImmutableBuffer(indices, indexBytes, D3D11_BIND_INDEX_BUFFER);
+            return;
+        }
+        const auto& d3d12 = D3D12Device::From(device);
+        auto& list = D3D12CommandContext::From(context);
+        m_VertexBuffer = std::make_shared<const D3D12Buffer>(d3d12, list, vertices, vertexBytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        m_IndexBuffer = std::make_shared<const D3D12Buffer>(d3d12, list, indices, indexBytes, D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+
+    Mesh::Mesh(const GraphicsDevice& device, GraphicsContext& context,
+        const std::vector<MeshVertex>& vertices, const std::vector<std::uint16_t>& indices)
+        : m_IndexCount(static_cast<UINT>(indices.size()))
+    {
+        CreateBuffers(device, context, vertices.data(), VertexBytes(vertices, indices), indices.data(), static_cast<UINT>(indices.size() * sizeof(std::uint16_t)));
         ComputeBounds(vertices);BuildClusters(vertices,indices);SetMorphs(device,context,{});
     }
 
-    Mesh::Mesh(const D3D12Device& device, D3D12CommandContext& context,
+    Mesh::Mesh(const GraphicsDevice& device, GraphicsContext& context,
         const std::vector<MeshVertex>& vertices, const std::vector<std::uint32_t>& indices,
         const std::vector<std::vector<std::uint32_t>>& lodIndices)
         : m_IndexCount(static_cast<UINT>(indices.size())), m_IndexFormat(DXGI_FORMAT_R32_UINT)
     {
-        constexpr auto indexState = D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        m_VertexBuffer = std::make_shared<const D3D12Buffer>(device, context, vertices.data(), VertexBytes(vertices, indices), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        const UINT vertexBytes = VertexBytes(vertices, indices);
         if (lodIndices.empty())
-            m_IndexBuffer = std::make_shared<const D3D12Buffer>(device, context, indices.data(), static_cast<UINT>(indices.size() * sizeof(std::uint32_t)), indexState);
+            CreateBuffers(device, context, vertices.data(), vertexBytes, indices.data(), static_cast<UINT>(indices.size() * sizeof(std::uint32_t)));
         else
         {
             // LOD index lists follow the mesh's own indices in one buffer (one resource per mesh, not per level).
@@ -69,18 +88,18 @@ namespace e999
                 joined.insert(joined.end(), lod.begin(), lod.end());
             }
             if (joined.size() > UINT_MAX / sizeof(std::uint32_t)) throw std::invalid_argument("Mesh is too large.");
-            m_IndexBuffer = std::make_shared<const D3D12Buffer>(device, context, joined.data(), static_cast<UINT>(joined.size() * sizeof(std::uint32_t)), indexState);
+            CreateBuffers(device, context, vertices.data(), vertexBytes, joined.data(), static_cast<UINT>(joined.size() * sizeof(std::uint32_t)));
         }
         ComputeBounds(vertices);BuildClusters(vertices,indices);SetMorphs(device,context,{});
-    }
-    Mesh::Mesh(const Mesh& base, const std::vector<MeshVertex>& vertices, const std::vector<std::uint32_t>& indices, UINT firstIndex)
+    }    Mesh::Mesh(const Mesh& base, const std::vector<MeshVertex>& vertices, const std::vector<std::uint32_t>& indices, UINT firstIndex)
         : m_Min(base.m_Min), m_Max(base.m_Max), m_MorphBuffer(base.m_MorphBuffer), m_HasMorphs(base.m_HasMorphs),
         m_VertexBuffer(base.m_VertexBuffer), m_IndexBuffer(base.m_IndexBuffer), m_IndexOffset(firstIndex * UINT(sizeof(std::uint32_t))),
-        m_IndexCount(static_cast<UINT>(indices.size())), m_IndexFormat(DXGI_FORMAT_R32_UINT)
+        m_IndexCount(static_cast<UINT>(indices.size())), m_IndexFormat(DXGI_FORMAT_R32_UINT), m_Backend(base.m_Backend),
+        m_VertexBytes(base.m_VertexBytes), m_IndexBytes(base.m_IndexBytes), m_D3D11Vertices(base.m_D3D11Vertices), m_D3D11Indices(base.m_D3D11Indices), m_D3D11Morphs(base.m_D3D11Morphs)
     {
         if (base.m_IndexFormat != DXGI_FORMAT_R32_UINT || base.m_IndexOffset || indices.empty() || indices.size() % 3
-            || vertices.size() * sizeof(MeshVertex) != base.m_VertexBuffer->GetSizeInBytes()
-            || (UINT64(firstIndex) + indices.size()) * sizeof(std::uint32_t) > base.m_IndexBuffer->GetSizeInBytes())
+            || vertices.size() * sizeof(MeshVertex) != base.m_VertexBytes
+            || (UINT64(firstIndex) + indices.size()) * sizeof(std::uint32_t) > base.m_IndexBytes)
             throw std::invalid_argument("LOD must lie in the base mesh's index buffer.");
         // As many clusters as the base (the simplified triangles keep the base's spatial order).
         const size_t triangles = indices.size() / 3, clusters = base.m_Clusters.size();
@@ -127,7 +146,13 @@ namespace e999
         for (size_t t=0;t<triangles;++t) std::copy_n(indices.begin()+keys[t].second*3,3,ordered.begin()+t*3);
         indices.swap(ordered);
     }
-    void Mesh::SetMorphs(const D3D12Device& device,D3D12CommandContext& context,const std::vector<MorphVertex>& vertices){
+    void Mesh::SetMorphs(const GraphicsDevice& graphicsDevice,GraphicsContext& graphicsContext,const std::vector<MorphVertex>& vertices){
+        if(graphicsDevice.Backend()==GraphicsBackend::D3D11){
+            // D3D11: meshes without morphs bind no morph stream (the renderer binds a shared zero buffer).
+            m_HasMorphs=!vertices.empty();m_D3D11Morphs.Reset();
+            if(m_HasMorphs)m_D3D11Morphs=D3D11Context::From(graphicsContext).CreateImmutableBuffer(vertices.data(),UINT(vertices.size()*sizeof(MorphVertex)),D3D11_BIND_VERTEX_BUFFER);
+            return;}
+        const auto& device=D3D12Device::From(graphicsDevice);auto& context=D3D12CommandContext::From(graphicsContext);
         constexpr auto state=D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;m_HasMorphs=!vertices.empty();
         if(m_HasMorphs){m_MorphBuffer=std::make_shared<D3D12Buffer>(device,context,vertices.data(),UINT(vertices.size()*sizeof(MorphVertex)),state);return;}
         // One zero buffer per device for every mesh without morphs (a level of 9000 meshes made 9000 of them).

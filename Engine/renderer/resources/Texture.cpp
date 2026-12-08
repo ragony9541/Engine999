@@ -1,5 +1,6 @@
 #include "Texture.h"
 #include "Engine/renderer/D3D12/D3D12CommandContext.h"
+#include "Engine/renderer/D3D11/D3D11Device.h"
 #include "Engine/renderer/D3D12/D3D12NtcTexture.h"
 #include "Engine/renderer/D3D12/D3D12UploadQueue.h"
 #include "TextureCooking.h"
@@ -47,14 +48,61 @@ namespace e999
         if(queue){queue->CopyTexture(m_Resource.Get(),std::move(upload),footprints);m_Promotable=true;}
         else context.UploadTexture(m_Resource.Get(),upload.Get(),footprints);
     }
-    Texture::Texture(const D3D12Device& device, D3D12CommandContext& context,
+    Texture::Texture(const GraphicsDevice& device, GraphicsContext& context,
         UINT width, UINT height, const std::vector<std::uint8_t>& rgba, TextureColorSpace colorSpace, float alphaCutoff)
     {
         if (width == 0 || height == 0 || width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION
             || height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION
             || rgba.size() != static_cast<std::size_t>(width) * height * 4)
             throw std::invalid_argument("Invalid RGBA texture dimensions or data.");
-        UploadRgba(device, context, ImageData{ width, height, rgba }.GenerateMipChain(colorSpace, alphaCutoff), colorSpace);
+        if (device.Backend() != context.Backend()) throw std::invalid_argument("Texture device and context use different graphics APIs.");
+        if (device.Backend() == GraphicsBackend::D3D11)
+        {
+            TextureData data;
+            data.colorSpace = colorSpace;
+            data.alphaCutoff = alphaCutoff;
+            data.levels = ImageData{ width, height, rgba }.GenerateMipChain(colorSpace, alphaCutoff);
+            CreateD3D11(device, data);
+            return;
+        }
+        UploadRgba(D3D12Device::From(device), D3D12CommandContext::From(context), ImageData{ width, height, rgba }.GenerateMipChain(colorSpace, alphaCutoff), colorSpace);
+    }
+
+    void Texture::CreateD3D11(const GraphicsDevice& device, const TextureData& data)
+    {
+        auto* gpu = D3D11Device::From(device).GetDevice();
+        m_Backend = GraphicsBackend::D3D11;
+        D3D11_TEXTURE2D_DESC desc{};
+        std::vector<D3D11_SUBRESOURCE_DATA> initial;
+        if (data.cooked.GetImageCount())
+        {
+            const auto& meta = data.cooked.GetMetadata();
+            m_MipCount = UINT(meta.mipLevels); m_ViewFormat = meta.format;
+            desc.Width = UINT(meta.width); desc.Height = UINT(meta.height);
+            for (size_t mip = 0; mip < meta.mipLevels; ++mip)
+            {
+                const auto* image = data.cooked.GetImage(mip, 0, 0);
+                initial.push_back({image->pixels, UINT(image->rowPitch), UINT(image->slicePitch)});
+            }
+        }
+        else
+        {
+            if (data.levels.empty() || data.levels[0].width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || data.levels[0].height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
+                throw std::invalid_argument("Invalid RGBA texture mip chain.");
+            m_MipCount = UINT(data.levels.size());
+            m_ViewFormat = data.colorSpace == TextureColorSpace::SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+            desc.Width = data.levels[0].width; desc.Height = data.levels[0].height;
+            for (const auto& level : data.levels)
+                initial.push_back({level.pixels.data(), level.width * 4, level.width * level.height * 4});
+        }
+        desc.MipLevels = m_MipCount;
+        desc.ArraySize = 1;
+        desc.Format = m_ViewFormat;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_IMMUTABLE;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(gpu->CreateTexture2D(&desc, initial.data(), m_D3D11Texture.GetAddressOf()))) throw std::runtime_error("D3D11 texture creation failed.");
+        if (FAILED(gpu->CreateShaderResourceView(m_D3D11Texture.Get(), nullptr, m_D3D11View.GetAddressOf()))) throw std::runtime_error("D3D11 texture view creation failed.");
     }
 
     void Texture::UploadRgba(const D3D12Device& device, D3D12CommandContext& context, const std::vector<ImageData>& levels, TextureColorSpace colorSpace, D3D12UploadQueue* queue)
@@ -157,9 +205,13 @@ namespace e999
         unsigned drop=0;while(drop<count&&drop+1<data.levels.size()&&std::min(data.levels[drop+1].width,data.levels[drop+1].height)>=minimum)++drop;
         data.levels.erase(data.levels.begin(),data.levels.begin()+drop);return drop;
     }
-    std::shared_ptr<Texture> Texture::Create(const D3D12Device& device,D3D12CommandContext& context,const TextureData& data,D3D12UploadQueue* queue)
+    std::shared_ptr<Texture> Texture::Create(const GraphicsDevice& graphicsDevice,GraphicsContext& graphicsContext,const TextureData& data,D3D12UploadQueue* queue)
     {
         std::shared_ptr<Texture> texture(new Texture());
+        if(graphicsDevice.Backend()!=graphicsContext.Backend())throw std::invalid_argument("Texture device and context use different graphics APIs.");
+        // D3D11: the source image or its BC7 companion (NTC companions are D3D12-only).
+        if(graphicsDevice.Backend()==GraphicsBackend::D3D11){if(queue)throw std::invalid_argument("D3D11 textures have no copy queue.");texture->CreateD3D11(graphicsDevice,data);return texture;}
+        const auto& device=D3D12Device::From(graphicsDevice);auto& context=D3D12CommandContext::From(graphicsContext);
         if(data.cooked.GetImageCount())texture->UploadCooked(device,context,data,queue);else texture->UploadRgba(device,context,data.levels,data.colorSpace,queue);
         const auto size=texture->m_Resource->GetDesc();
         auto companion=data.path;companion+=L".ntc";
@@ -173,14 +225,14 @@ namespace e999
         return texture;
     }
 
-    std::shared_ptr<Texture> Texture::LoadFromFile(const D3D12Device& device,
-        D3D12CommandContext& context, const std::filesystem::path& path, TextureColorSpace colorSpace, float alphaCutoff)
+    std::shared_ptr<Texture> Texture::LoadFromFile(const GraphicsDevice& device,
+        GraphicsContext& context, const std::filesystem::path& path, TextureColorSpace colorSpace, float alphaCutoff)
     {
         return Create(device,context,*Decode(path,colorSpace,alphaCutoff));
     }
 
     std::shared_ptr<Texture> Texture::CreateCheckerboard(
-        const D3D12Device& device, D3D12CommandContext& context)
+        const GraphicsDevice& device, GraphicsContext& context)
     {
         constexpr UINT size = 64;
         std::vector<std::uint8_t> pixels(size * size * 4);

@@ -3,7 +3,7 @@
 
 namespace e999
 {
-    std::shared_ptr<Mesh> CreateParticleMesh(const D3D12Device& device, D3D12CommandContext& context, unsigned capacity)
+    std::shared_ptr<Mesh> CreateParticleMesh(const GraphicsDevice& device, GraphicsContext& context, unsigned capacity)
     {
         if (capacity == 0 || capacity > 65536) throw std::invalid_argument("Particle mesh capacity must be 1..65536.");
         static const float directions[6][3] = { {1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1} };
