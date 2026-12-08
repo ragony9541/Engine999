@@ -11,6 +11,8 @@ namespace e999
     public:
         virtual ~GraphicsContext() = default;
         virtual GraphicsBackend Backend() const = 0;
+        // Submits pending work and waits until the GPU has finished it (before releasing resources in use).
+        virtual void WaitForGpu() = 0;
     protected:
         GraphicsContext() = default;
         GraphicsContext(const GraphicsContext&) = default;

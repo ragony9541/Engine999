@@ -35,7 +35,7 @@ namespace e999
             const D3D12CommandContext&
             ) = delete;
 
-        void WaitForGpu();
+        void WaitForGpu() override;
         ID3D12CommandQueue* Queue() const { return m_CommandQueue.Get(); }
         // Optional end-of-frame layer (game UI) composited onto the presented buffer.
         void SetFrameOverlay(D3D12FrameOverlay* overlay) { m_Overlay = overlay; }

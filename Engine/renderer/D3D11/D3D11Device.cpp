@@ -1,4 +1,4 @@
-﻿#include "D3D11Device.h"
+#include "D3D11Device.h"
 #include "Engine/core/Log.h"
 
 #include <iterator>
@@ -40,11 +40,22 @@ namespace e999
             if (WideCharToMultiByte(CP_UTF8, 0, description.Description, -1, name, sizeof(name), nullptr, nullptr) > 0) m_AdapterInfo.name = name;
             m_AdapterInfo.vendorId = description.VendorId; m_AdapterInfo.deviceId = description.DeviceId;
             m_AdapterInfo.dedicatedBytes = description.DedicatedVideoMemory; m_AdapterInfo.sharedBytes = description.SharedSystemMemory;
+            m_AdapterInfo.luid = (std::uint64_t(std::uint32_t(description.AdapterLuid.HighPart)) << 32) | description.AdapterLuid.LowPart;
+            D3D11_FEATURE_DATA_D3D11_OPTIONS2 options2{};
+            if (SUCCEEDED(m_Device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS2, &options2, sizeof(options2)))) m_AdapterInfo.uma = options2.UnifiedMemoryArchitecture != FALSE;
             Log::Info(("Selected GPU: " + m_AdapterInfo.name).c_str());
             Log::Info(("Dedicated video memory: " + std::to_string(description.DedicatedVideoMemory / (1024ULL * 1024ULL * 1024ULL)) + " GiB").c_str());
             Log::Info(m_FeatureLevel >= D3D_FEATURE_LEVEL_11_1 ? "D3D11 device created (feature level 11_1)." : "D3D11 device created (feature level 11_0).");
             return;
         }
         throw std::runtime_error("No compatible D3D11 GPU found (feature level 11_0 or newer).");
+    }
+
+    GraphicsDevice::VideoMemory D3D11Device::QueryVideoMemory() const
+    {
+        Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter;
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        if (!m_Adapter || FAILED(m_Adapter.As(&adapter)) || FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) return {};
+        return {info.CurrentUsage, info.Budget};
     }
 }

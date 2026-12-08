@@ -34,8 +34,8 @@ namespace e999
         // The immediate context: D3D11 records and submits on one thread (the render thread).
         ID3D11DeviceContext* GetContext() const { return m_Context.Get(); }
         D3D_FEATURE_LEVEL GetFeatureLevel() const { return m_FeatureLevel; }
-        struct AdapterInfo { unsigned vendorId = 0, deviceId = 0; std::uint64_t dedicatedBytes = 0, sharedBytes = 0; std::string name; };
-        const AdapterInfo& Adapter() const { return m_AdapterInfo; }
+        VideoMemory QueryVideoMemory() const override;
+        bool IsRemoved() const override { return m_Device && FAILED(m_Device->GetDeviceRemovedReason()); }
 
     private:
         Microsoft::WRL::ComPtr<IDXGIFactory6> m_Factory;
@@ -43,6 +43,6 @@ namespace e999
         Microsoft::WRL::ComPtr<ID3D11Device> m_Device;
         Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_Context;
         D3D_FEATURE_LEVEL m_FeatureLevel = D3D_FEATURE_LEVEL_11_0;
-        AdapterInfo m_AdapterInfo;
+
     };
 }

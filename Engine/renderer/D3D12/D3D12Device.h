@@ -53,17 +53,11 @@ namespace e999
         {
             return m_Device.Get();
         }
-        // Local (dedicated) video memory this process uses and the OS budget for it, in bytes;
-        // {0, 0} when the adapter cannot report it.
-        struct VideoMemory { std::uint64_t usage = 0, budget = 0; };
-        VideoMemory QueryVideoMemory() const;
-        // Facts about the GPU the device was created on (read after selection; never used to choose it).
-        // uma: integrated graphics sharing system memory.
-        struct AdapterInfo { unsigned vendorId = 0, deviceId = 0; std::uint64_t dedicatedBytes = 0, sharedBytes = 0; bool uma = false; std::string name; };
-        const AdapterInfo& Adapter() const { return m_AdapterInfo; }
+        // Local (dedicated) video memory this process uses and the OS budget for it (GraphicsDevice).
+        VideoMemory QueryVideoMemory() const override;
+        bool IsRemoved() const override { return m_Device && FAILED(m_Device->GetDeviceRemovedReason()); }
 
     private:
-        AdapterInfo m_AdapterInfo;
         std::unique_ptr<D3D12Dlss> m_Dlss;bool m_NeuralPreview=false;std::string m_NeuralMessage;
         bool CreatePreviewDevice(bool debugLayer);void FinishDevice(const DXGI_ADAPTER_DESC1& description);
         D3D12_RAYTRACING_TIER m_RaytracingTier = D3D12_RAYTRACING_TIER_NOT_SUPPORTED;

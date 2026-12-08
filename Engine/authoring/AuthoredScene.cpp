@@ -58,7 +58,7 @@ static void NodeMaterial(Material& material,const Material& imported,const Autho
 void AuthoredScene::Lights(Scene& scene,const AuthoringSession& document){std::vector<Light> lights;if(document.defaultLights){Light key;key.position={-3,6,-4};key.intensity=35;key.range=25;key.color={1,.92f,.8f};lights.push_back(key);key.position={4,4,2};key.intensity=22;key.color={.65f,.8f,1};lights.push_back(key);}hierarchy::WorldTable worlds(document.objects);for(auto& node:document.objects)if(node.primitive==4||node.primitive==5){Light light;auto world=worlds.World(node.id);DirectX::XMFLOAT4X4 matrix;DirectX::XMStoreFloat4x4(&matrix,world);light.position={matrix._41,matrix._42,matrix._43};DirectX::XMStoreFloat3(&light.direction,DirectX::XMVector3Normalize(DirectX::XMVector3TransformNormal(DirectX::XMVectorSet(0,0,1,0),world)));light.type=node.primitive==5?LightType::Spot:LightType::Point;light.color={node.color[0],node.color[1],node.color[2]};light.intensity=node.lightIntensity;light.range=node.lightRange;light.innerAngle=node.innerAngle;light.outerAngle=node.outerAngle;light.enabled=node.enabled;light.castsShadow=node.castsShadow;lights.push_back(light);}
  {const float now=document.effects->time;for(auto& f:document.flashes){const float age=now-f.start;if(age<0||age>f.duration)continue;const float k=1-age/f.duration;Light light;light.position={f.position[0],f.position[1],f.position[2]};light.type=LightType::Point;light.color={f.color[0],f.color[1],f.color[2]};light.intensity=f.intensity*k*k;light.range=f.range;light.castsShadow=false;lights.push_back(light);}}
  if(lights.size()>Scene::MaxLights)throw std::runtime_error("Scene light limit is 16384.");scene.ClearLights();for(auto& light:lights)scene.AddLight(light);}
-void AuthoredScene::Decals(Scene& scene,const AuthoringSession& document,const D3D12Device& device,D3D12CommandContext& context){
+void AuthoredScene::Decals(Scene& scene,const AuthoringSession& document,const GraphicsDevice& device,GraphicsContext& context){
  auto map=[&](const std::string& reference,bool linear)->std::shared_ptr<const Texture>{if(reference.empty())return {};if(!ProjectDocument::AssetPath(reference))throw std::runtime_error("Invalid decal texture reference.");auto path=document.assetRoot/std::filesystem::u8path(reference);auto& slot=m_DecalTextures[{path,linear?1:0}];
   if(!slot){const TextureRequest request{path,linear?TextureColorSpace::Linear:TextureColorSpace::SRGB,0};slot=m_Streaming?Streamer().Load(device,context,request):Texture::LoadFromFile(device,context,path,request.colorSpace);}return slot;};
  std::vector<ProjectedDecal> decals;hierarchy::WorldTable worlds(document.objects);
@@ -66,7 +66,7 @@ void AuthoredScene::Decals(Scene& scene,const AuthoringSession& document,const D
   decal.color={node.color[0],node.color[1],node.color[2],1};decal.roughness=node.roughness;decal.metallic=node.metallic;decal.albedoTexture=map(node.albedo,false);decal.normalTexture=map(node.normal,true);decals.push_back(std::move(decal));}
  scene.SetProjectedDecals(std::move(decals));
 }
-bool AuthoredScene::Update(const D3D12Device& device,D3D12CommandContext& context,const AuthoringSession& document,std::shared_ptr<const Mesh> cube,std::shared_ptr<const Mesh> sphere){
+bool AuthoredScene::Update(const GraphicsDevice& device,GraphicsContext& context,const AuthoringSession& document,std::shared_ptr<const Mesh> cube,std::shared_ptr<const Mesh> sphere){
  const bool arrived=m_Streamer&&m_Streamer->Pump(device,context,m_StreamBudget)&&ApplyStreamed();
  /* Texture arrivals make the RT renderer re-register the whole scene (a full Prepare that waits for the GPU). On a huge level
     textures arrive nearly every frame for many seconds, which held the editor near 2 fps while loading: arrivals are applied
@@ -130,7 +130,7 @@ bool AuthoredScene::Update(const D3D12Device& device,D3D12CommandContext& contex
  Lights(next,document);Decals(next,document,device,context);
  m_Scene=std::move(next);m_Bindings=std::move(bindings);m_Structure=document.structure;m_Revision=document.revision;m_Nodes=document.objects;m_AsyncModels=m_Streaming;m_LastRebuilt=true;return true;
 }
-bool AuthoredScene::ApplyModelReads(const D3D12Device& device,D3D12CommandContext& context,bool wait){
+bool AuthoredScene::ApplyModelReads(const GraphicsDevice& device,GraphicsContext& context,bool wait){
  bool built=false;
  for(auto read=m_ModelReads.begin();read!=m_ModelReads.end();){
   if(!wait&&read->second.wait_for(std::chrono::seconds(0))!=std::future_status::ready){++read;continue;}
@@ -146,7 +146,7 @@ void AuthoredScene::KeepResident(const std::filesystem::path& path,const Scene& 
 std::size_t AuthoredScene::TexturesReduced()const{return m_Streamer?m_Streamer->Reduced():0;}
 float AuthoredScene::MorphWeight(size_t binding,const std::string& name)const{const auto& self=m_Scene.GetObjects()[binding];if(!self.skeleton)return 0;const auto& pose=*self.skeleton;if(auto s=pose.morphs.find(name);s!=pose.morphs.end())return std::clamp(s->second,0.f,1.f);for(const auto& o:m_Scene.GetObjects()){if(o.skeleton!=self.skeleton)continue;for(unsigned m=0;m<MaxMorphTargets;++m)if(o.morphNames[m]==name){auto a=pose.animatedMorphs.find(o.morphNode);return std::clamp(a!=pose.animatedMorphs.end()?a->second[m]:o.morphDefaults[m],0.f,1.f);}}return 0;}
 bool AuthoredScene::ApplyStreamed(){bool changed=false;for(size_t i=0;i<m_Scene.GetObjects().size();++i)changed|=m_Streamer->Apply(m_Scene.ObjectAt(i).material);for(auto& binding:m_Bindings)m_Streamer->Apply(binding.material);for(auto& model:m_Models)for(size_t i=0;i<model.second.GetObjects().size();++i)m_Streamer->Apply(model.second.ObjectAt(i).material);return changed;}
-const AuthoredScene::BakedGraph& AuthoredScene::Graph(const D3D12Device& device,D3D12CommandContext& context,const std::filesystem::path& path){
+const AuthoredScene::BakedGraph& AuthoredScene::Graph(const GraphicsDevice& device,GraphicsContext& context,const std::filesystem::path& path){
  const auto time=std::filesystem::last_write_time(path);auto& entry=m_Graphs[path];if(entry.textures!=decltype(entry.textures){}&&entry.time==time)return entry;
  const auto graph=MaterialGraph::Load(path);const auto bake=BakeMaterialGraph(graph,m_Root.empty()?path.parent_path():m_Root);BakedGraph next;next.time=time;
  for(unsigned slot=0;slot<bake.maps.size();++slot)if(bake.Has(slot))next.textures[slot]=std::make_shared<Texture>(device,context,bake.size,bake.size,bake.maps[slot],slot==0||slot==4?TextureColorSpace::SRGB:TextureColorSpace::Linear);
@@ -155,7 +155,7 @@ const AuthoredScene::BakedGraph& AuthoredScene::Graph(const D3D12Device& device,
 }
 // Graph roughness / metallic maps carry the full value; emission is the map x emissive_strength.
 void AuthoredScene::ApplyGraph(Material& material,const BakedGraph& baked){if(baked.textures[2])material.roughness=1;if(baked.textures[3])material.metallic=1;if(baked.textures[4])material.emissiveColor={baked.emissive,baked.emissive,baked.emissive};}
-bool AuthoredScene::FlushTextures(const D3D12Device& device,D3D12CommandContext& context,const std::function<void(std::size_t,std::size_t)>& progress){const bool models=ApplyModelReads(device,context,true);if(!m_Streamer)return models;m_Streamer->Flush(device,context,progress);return ApplyStreamed()||models;}
+bool AuthoredScene::FlushTextures(const GraphicsDevice& device,GraphicsContext& context,const std::function<void(std::size_t,std::size_t)>& progress){const bool models=ApplyModelReads(device,context,true);if(!m_Streamer)return models;m_Streamer->Flush(device,context,progress);return ApplyStreamed()||models;}
 std::size_t AuthoredScene::PendingTextures()const{return m_Streamer?m_Streamer->Pending():0;}
 std::size_t AuthoredScene::ResidentTextures()const{return m_Streamer?m_Streamer->Resident():0;}
 std::uint64_t AuthoredScene::Pick(DirectX::FXMVECTOR origin,DirectX::FXMVECTOR direction)const{

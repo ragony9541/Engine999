@@ -8,12 +8,12 @@
 #include <map>
 #include <set>
 namespace e999 {
-class PhysicsWorld;class D3D12Device;class D3D12CommandContext;class Texture;class TextureStreamer;
+class PhysicsWorld;class GraphicsDevice;class GraphicsContext;class Texture;class TextureStreamer;
 /* Models and textures kept resident across engine sessions on one device (editor preview <-> Run <-> scene switches):
    the editor owns one and hands it to every Application, so a huge level loads once and stays in memory. Models are
    reused while their file is unchanged; a changed model (reimport) also drops the textures. Another device or asset
    root starts over. */
-struct AuthoredResidentAssets {const D3D12Device* device=nullptr;std::filesystem::path root;std::shared_ptr<TextureStreamer> streamer;
+struct AuthoredResidentAssets {const GraphicsDevice* device=nullptr;std::filesystem::path root;std::shared_ptr<TextureStreamer> streamer;
  std::map<std::filesystem::path,std::pair<std::filesystem::file_time_type,Scene>> models;};
 class AuthoredScene {
 public:
@@ -21,7 +21,7 @@ public:
  void AdvanceAnimations(AuthoringSession&,double dt,PhysicsWorld* physics=nullptr);
  // Also uploads streamed textures that finished decoding (TextureStreamer) within the
  // per-call budget; returns true when the scene changed, including texture arrivals.
- bool Update(const D3D12Device&,D3D12CommandContext&,const AuthoringSession&,std::shared_ptr<const Mesh> cube,std::shared_ptr<const Mesh> sphere);
+ bool Update(const GraphicsDevice&,GraphicsContext&,const AuthoringSession&,std::shared_ptr<const Mesh> cube,std::shared_ptr<const Mesh> sphere);
  // True when the last Update rebuilt the scene or textures arrived (renderers must re-register meshes and
  // textures); false when it only moved nodes or changed material values and lights, which RT refits per frame.
  bool LastUpdateRebuilt()const{return m_LastRebuilt;}
@@ -32,7 +32,7 @@ public:
  // Textures that arrived with fewer mips because video memory was near its budget.
  std::size_t TexturesReduced()const;
  // Waits for every queued texture and applies it (loading screens, tests). True if any arrived.
- bool FlushTextures(const D3D12Device&,D3D12CommandContext&,const std::function<void(std::size_t,std::size_t)>& progress={});
+ bool FlushTextures(const GraphicsDevice&,GraphicsContext&,const std::function<void(std::size_t,std::size_t)>& progress={});
  std::size_t PendingTextures()const;
  std::size_t PendingModels()const{return m_ModelReads.size();}
  std::size_t ResidentTextures()const;
@@ -43,11 +43,11 @@ public:
 private:
  void Lights(Scene&,const AuthoringSession&);
  // Decal nodes (primitive 7) become RT projected decals; their maps load synchronously.
- void Decals(Scene&,const AuthoringSession&,const D3D12Device&,D3D12CommandContext&);
+ void Decals(Scene&,const AuthoringSession&,const GraphicsDevice&,GraphicsContext&);
  std::map<std::pair<std::filesystem::path,int>,std::shared_ptr<const Texture>> m_DecalTextures;
  // Material graphs (B-5) bake once per file version into textures for every slot they output.
  struct BakedGraph {std::filesystem::file_time_type time{};std::array<std::shared_ptr<const Texture>,7> textures;float emissive=1;};
- const BakedGraph& Graph(const D3D12Device&,D3D12CommandContext&,const std::filesystem::path&);
+ const BakedGraph& Graph(const GraphicsDevice&,GraphicsContext&,const std::filesystem::path&);
  static void ApplyGraph(Material&,const BakedGraph&);
  std::map<std::filesystem::path,BakedGraph> m_Graphs;
  TextureStreamer& Streamer();
@@ -61,7 +61,7 @@ private:
  // After the first build, models new to the scene (spawned or placed) are read and decoded on a
  // worker thread; their nodes render once the GPU meshes are built on the render thread.
  std::map<std::filesystem::path,std::shared_future<ModelSource>> m_ModelReads;std::set<std::uint64_t> m_PendingModelNodes;bool m_AsyncModels=false;
- bool ApplyModelReads(const D3D12Device&,D3D12CommandContext&,bool wait);
+ bool ApplyModelReads(const GraphicsDevice&,GraphicsContext&,bool wait);
  std::shared_ptr<TextureStreamer> m_Streamer;std::shared_ptr<AuthoredResidentAssets> m_Resident;bool m_Streaming=true;double m_StreamBudget=4;
  // Particle clouds published by physics become RT objects; a changed set rebuilds the scene.
  std::map<unsigned,std::shared_ptr<const Mesh>> m_ParticleMeshes;std::string m_ParticleSignature;

@@ -75,7 +75,7 @@ namespace e999
         Log::Info(memoryMessage.c_str());
         Log::Info("D3D12 device created.");
         m_AdapterInfo.vendorId=description.VendorId;m_AdapterInfo.deviceId=description.DeviceId;m_AdapterInfo.dedicatedBytes=description.DedicatedVideoMemory;
-        m_AdapterInfo.sharedBytes=description.SharedSystemMemory;if(converted>0)m_AdapterInfo.name=gpuName;
+        m_AdapterInfo.sharedBytes=description.SharedSystemMemory;m_AdapterInfo.luid=(std::uint64_t(std::uint32_t(description.AdapterLuid.HighPart))<<32)|description.AdapterLuid.LowPart;if(converted>0)m_AdapterInfo.name=gpuName;
         D3D12_FEATURE_DATA_ARCHITECTURE architecture{};
         if(SUCCEEDED(m_Device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE,&architecture,sizeof(architecture))))m_AdapterInfo.uma=architecture.UMA!=FALSE;
         D3D12_FEATURE_DATA_D3D12_OPTIONS5 options{};

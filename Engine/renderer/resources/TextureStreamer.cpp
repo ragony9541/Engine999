@@ -2,6 +2,7 @@
 #include "Texture.h"
 #include "Engine/renderer/D3D12/D3D12CommandContext.h"
 #include "Engine/renderer/D3D12/D3D12UploadQueue.h"
+#include "Engine/renderer/GraphicsDevice.h"
 #include <windows.h>
 #include <algorithm>
 #include <chrono>
@@ -22,7 +23,7 @@ namespace e999
     }
     unsigned TextureStreamer::Promote()
     {
-        unsigned arrived=0;std::lock_guard lock(m_Mutex);
+        unsigned arrived=0;std::lock_guard lock(m_Mutex);if(!m_Upload)return 0;
         for(size_t i=0;i<m_Uploading.size();){auto& upload=m_Uploading[i];if(!m_Upload->Completed(upload.fence)){++i;continue;}
             if(upload.generation==m_Generation){auto& slot=m_Resident[upload.request];if(slot&&slot!=upload.texture)m_Retired.push_back({slot,4});slot=upload.texture;++arrived;}m_InFlight.erase(upload.request);m_Uploading.erase(m_Uploading.begin()+i);}
         return arrived;
@@ -36,10 +37,10 @@ namespace e999
         std::lock_guard lock(m_Mutex);
         for(size_t i=0;i<m_Retired.size();)if(--m_Retired[i].pumps==0)m_Retired.erase(m_Retired.begin()+i);else ++i;
         if(++m_Pumps<m_NextAdjust)return;
-        auto area=[](const std::shared_ptr<const Texture>& t){const auto d=t->GetResource()->GetDesc();return std::uint64_t(d.Width)*d.Height;};
+        auto area=[](const std::shared_ptr<const Texture>& t){return t->Width()*t->Height();};
         if(m_Pressure>.95f){
             const TextureRequest* largest=nullptr;std::uint64_t best=0;
-            for(auto& [request,texture]:m_Resident){if(!texture||m_InFlight.count(request)||m_Drop[request]>=2)continue;const auto d=texture->GetResource()->GetDesc();if(std::min<std::uint64_t>(d.Width,d.Height)<1024)continue;if(area(texture)>best){best=area(texture);largest=&request;}}
+            for(auto& [request,texture]:m_Resident){if(!texture||m_InFlight.count(request)||m_Drop[request]>=2)continue;if(std::min(texture->Width(),texture->Height())<1024)continue;if(area(texture)>best){best=area(texture);largest=&request;}}
             if(largest){const auto request=*largest;++m_Drop[request];if(Requeue(request)){++m_Downgrades;m_NextAdjust=m_Pumps+30;}}
         }else if(m_Pressure<.7f){
             for(auto& [request,drop]:m_Drop)if(drop&&!m_InFlight.count(request)&&m_Resident.count(request)){--drop;if(Requeue(request)){++m_Upgrades;m_NextAdjust=m_Pumps+30;}break;}
@@ -79,16 +80,18 @@ namespace e999
     {
         std::lock_guard lock(m_Mutex);return m_Resident.emplace(request,std::move(texture)).first->second;
     }
-    std::shared_ptr<const Texture> TextureStreamer::Load(const D3D12Device& device,D3D12CommandContext& context,const TextureRequest& request)
+    std::shared_ptr<const Texture> TextureStreamer::Load(const GraphicsDevice& device,GraphicsContext& context,const TextureRequest& request)
     {
         if(request.Empty())return {};if(auto resident=Find(request))return resident;
         std::shared_ptr<const Texture> texture=Texture::LoadFromFile(device,context,request.path,request.colorSpace,request.alphaCutoff);
         std::lock_guard lock(m_Mutex);return m_Resident.emplace(request,texture).first->second;
     }
-    unsigned TextureStreamer::Pump(const D3D12Device& device,D3D12CommandContext& context,double budgetMilliseconds)
+    unsigned TextureStreamer::Pump(const GraphicsDevice& device,GraphicsContext& context,double budgetMilliseconds)
     {
         const auto start=std::chrono::steady_clock::now();
-        if(!m_Upload)m_Upload=std::make_unique<D3D12UploadQueue>(device.GetDevice());
+        // D3D11 creates textures with their data: they are resident at once (no copy queue).
+        const bool d3d12=device.Backend()==GraphicsBackend::D3D12;
+        if(d3d12&&!m_Upload)m_Upload=std::make_unique<D3D12UploadQueue>(static_cast<const D3D12Device&>(device).GetDevice());
         unsigned arrived=Promote();std::vector<Uploading> staged;
         if(m_PressureOverride>=0)m_Pressure=m_PressureOverride;else{const auto memory=device.QueryVideoMemory();m_Pressure=memory.budget?float(double(memory.usage)/double(memory.budget)):0.f;}
         const unsigned drop=m_Pressure>.95f?2u:m_Pressure>.85f?1u:0u;Adjust();
@@ -98,12 +101,14 @@ namespace e999
             if(!ready.error.empty()){std::lock_guard lock(m_Mutex);m_InFlight.erase(ready.request);throw std::runtime_error("Texture streaming failed for "+ready.request.path.u8string()+": "+ready.error);}
             {unsigned wanted=drop;{std::lock_guard lock(m_Mutex);auto found=m_Drop.find(ready.request);if(found!=m_Drop.end())wanted=found->second;}
              const unsigned applied=wanted?Texture::DropTopMips(*ready.data,wanted,512):0;std::lock_guard lock(m_Mutex);m_Dropped[ready.request]=applied;if(!m_Drop.count(ready.request))m_Drop[ready.request]=applied;}
-            staged.push_back({ready.request,Texture::Create(device,context,*ready.data,m_Upload.get()),0,ready.generation});
+            auto texture=Texture::Create(device,context,*ready.data,m_Upload.get());
+            if(!d3d12){std::lock_guard lock(m_Mutex);if(ready.generation==m_Generation){auto& slot=m_Resident[ready.request];if(slot&&slot!=texture)m_Retired.push_back({slot,4});slot=texture;++arrived;}m_InFlight.erase(ready.request);continue;}
+            staged.push_back({ready.request,std::move(texture),0,ready.generation});
         }
         if(!staged.empty()){const auto fence=m_Upload->Submit();std::lock_guard lock(m_Mutex);for(auto& upload:staged){upload.fence=fence;m_Uploading.push_back(std::move(upload));}}
         return arrived;
     }
-    void TextureStreamer::Flush(const D3D12Device& device,D3D12CommandContext& context,const std::function<void(std::size_t,std::size_t)>& progress)
+    void TextureStreamer::Flush(const GraphicsDevice& device,GraphicsContext& context,const std::function<void(std::size_t,std::size_t)>& progress)
     {
         // The caller waits anyway: helpers at normal priority decode beside the background workers
         // on every free core (Zero Day: ~480 textures took 21 s on the 4 background workers alone).
@@ -118,7 +123,7 @@ namespace e999
             const bool uploading=m_Ready.empty()&&!m_Uploading.empty();const std::size_t pending=m_InFlight.size();lock.unlock();
             total=std::max(total,pending);
             if(progress&&std::chrono::steady_clock::now()-last>=std::chrono::milliseconds(33)){last=std::chrono::steady_clock::now();progress(total-pending,total);}
-            if(uploading)m_Upload->WaitIdle();else std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if(uploading&&m_Upload)m_Upload->WaitIdle();else std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
     void TextureStreamer::Clear()

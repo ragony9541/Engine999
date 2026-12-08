@@ -14,6 +14,7 @@
 #include <deque>
 #include <future>
 #include <map>
+#include <optional>
 #include <set>
 #include <thread>
 #include <tuple>
@@ -28,7 +29,7 @@ namespace e999
         std::uint8_t Srgb(float v) { v = std::clamp(v, 0.f, 1.f); return std::uint8_t(std::lround((v <= .0031308f ? v * 12.92f : 1.055f * std::pow(v, 1 / 2.4f) - .055f) * 255)); }
         // Terrain layers load synchronously (they are few and always visible). The macro map
         // (splat x layer mean colours, at most 1024 square) is what raster and distant views use.
-        void LoadTerrainMaterial(const D3D12Device& device, D3D12CommandContext& context, const std::filesystem::path& directory, const AssetMaterial& source, Material& material)
+        void LoadTerrainMaterial(const GraphicsDevice& device, GraphicsContext& context, const std::filesystem::path& directory, const AssetMaterial& source, Material& material)
         {
             const auto file = [&](const std::string& path) { return directory / std::filesystem::u8path(path); };
             material.terrain = true; material.textureRequests = {}; material.uvScale = { 1, 1 };
@@ -65,7 +66,7 @@ namespace e999
 
     // E999_FRAME_PROFILE: seconds per model loading stage (huge levels).
     static void LoadTiming(const char* stage,std::chrono::steady_clock::time_point start,size_t count){static const bool on=[]{wchar_t v[4]{};return GetEnvironmentVariableW(L"E999_FRAME_PROFILE",v,4)>0&&v[0]!=L'0';}();if(on)std::cout<<"[model] "<<stage<<' '<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<" s ("<<count<<" meshes)\n"<<std::flush;}
-    Scene ModelLoader::Load(const D3D12Device& device, D3D12CommandContext& context,
+    Scene ModelLoader::Load(const GraphicsDevice& device, GraphicsContext& context,
         const std::filesystem::path& path, TextureStreamer* streamer)
     {
         return Build(device, context, path, Read(path), streamer);
@@ -83,7 +84,7 @@ namespace e999
         return source;
     }
 
-    Scene ModelLoader::Build(const D3D12Device& device, D3D12CommandContext& context,
+    Scene ModelLoader::Build(const GraphicsDevice& device, GraphicsContext& context,
         const std::filesystem::path& path, const ModelSource& model, TextureStreamer* streamer)
     {
         const auto& asset = model.asset;
@@ -114,7 +115,7 @@ namespace e999
                 autoLods[m]=BuildAutoLods(vertices.data(),vertices.size(),sizeof(MeshVertex),offsetof(MeshVertex,position),offsetof(MeshVertex,normal),indices);}
         }});
         LoadTiming("convert+lod",meshStart,meshes.size());
-        {D3D12CommandContext::UploadBatch batch(context);
+        {std::optional<D3D12CommandContext::UploadBatch> batch;if(context.Backend()==GraphicsBackend::D3D12)batch.emplace(D3D12CommandContext::From(context));
         for (size_t m=0;m<asset.meshes.size();++m)
         {
             const auto& source=asset.meshes[m];auto vertices=std::move(converted[m]);const auto& ordered=reordered[m];
@@ -122,12 +123,12 @@ namespace e999
             const auto& indices=ordered.empty()?source.indices:ordered;
             std::vector<std::vector<std::uint32_t>> lodIndices;for(auto& level:autoLods[m])lodIndices.push_back(std::move(level.indices));
             auto mesh=std::make_shared<Mesh>(device,context,vertices,indices,lodIndices);if(skeleton){auto bounds=vertices;for(size_t i=0;i<bounds.size();++i){auto position=SkinPosition(source.vertices[i],*skeleton);std::copy(position.begin(),position.end(),bounds[i].position);}mesh->SetBounds(bounds);}if(!source.morphs.empty()){std::vector<MorphVertex> morphVertices(vertices.size());for(size_t i=0;i<vertices.size();++i)for(size_t j=0;j<source.morphs.size();++j){std::copy(source.morphs[j].positions[i].begin(),source.morphs[j].positions[i].end(),morphVertices[i].position[j]);std::copy(source.morphs[j].normals[i].begin(),source.morphs[j].normals[i].end(),morphVertices[i].normal[j]);}mesh->SetMorphs(device,context,morphVertices);}
-            if(!nativeCurves.endpoints.empty()){
+            if(!nativeCurves.endpoints.empty()&&device.Backend()==GraphicsBackend::D3D12){
                 std::vector<MeshVertex> endpoints(nativeCurves.endpoints.size());
                 for(std::size_t segment=0;segment<endpoints.size()/2;++segment){const auto& a=nativeCurves.endpoints[segment*2];const auto& b=nativeCurves.endpoints[segment*2+1];float length=0;for(unsigned axis=0;axis<3;++axis)length+=(b.position[axis]-a.position[axis])*(b.position[axis]-a.position[axis]);length=std::sqrt(length);
                     for(unsigned end=0;end<2;++end){auto& endpoint=endpoints[segment*2+end];const auto& original=nativeCurves.endpoints[segment*2+end];std::copy(original.position.begin(),original.position.end(),endpoint.position);for(unsigned axis=0;axis<3;++axis)endpoint.normal[axis]=(b.position[axis]-a.position[axis])/length;endpoint.color[0]=endpoint.color[1]=endpoint.color[2]=endpoint.color[3]=1;endpoint.uv[0]=float(end);endpoint.uv[1]=original.radius;}
                 }
-                mesh->SetNativeCurveVertices(device,context,endpoints);
+                mesh->SetNativeCurveVertices(D3D12Device::From(device),D3D12CommandContext::From(context),endpoints);
             }
             for(size_t level=0,first=indices.size();level<lodIndices.size();first+=lodIndices[level++].size())
                 meshLods[m].push_back({std::make_shared<Mesh>(*mesh,vertices,lodIndices[level],static_cast<UINT>(first)),autoLods[m][level].maximumPixelDiameter});

@@ -11,8 +11,8 @@
 
 namespace e999
 {
-    class D3D12Device;
-    class D3D12CommandContext;
+    class GraphicsDevice;
+    class GraphicsContext;
     class Texture;
     struct TextureData;
     class D3D12UploadQueue;
@@ -34,15 +34,15 @@ namespace e999
         // Queues a decode unless the texture is resident or already queued.
         void Request(const TextureRequest& request);
         // Synchronous load into the resident set (alpha-tested textures feed OMM baking).
-        std::shared_ptr<const Texture> Load(const D3D12Device&, D3D12CommandContext&, const TextureRequest& request);
+        std::shared_ptr<const Texture> Load(const GraphicsDevice&, GraphicsContext&, const TextureRequest& request);
     // Load() for a texture the caller already decoded (parallel model loading): resident copy wins.
     std::shared_ptr<const Texture> Adopt(const TextureRequest& request, std::shared_ptr<const Texture> texture);
         // Uploads decoded textures until the budget is spent. Returns how many became resident.
         // Rethrows the first decode failure (missing/corrupt file) with its path.
-        unsigned Pump(const D3D12Device&, D3D12CommandContext&, double budgetMilliseconds = 4.0);
+        unsigned Pump(const GraphicsDevice&, GraphicsContext&, double budgetMilliseconds = 4.0);
         // Pumps until nothing is queued or decoding (loading screens, export, tests). Every free core
         // helps decode meanwhile; progress(done, total) is called about 30 times a second when given.
-        void Flush(const D3D12Device&, D3D12CommandContext&, const std::function<void(std::size_t, std::size_t)>& progress = {});
+        void Flush(const GraphicsDevice&, GraphicsContext&, const std::function<void(std::size_t, std::size_t)>& progress = {});
         // Drops resident textures and abandons queued work (asset root changed).
         void Clear();
         std::size_t Resident() const;

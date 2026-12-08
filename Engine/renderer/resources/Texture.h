@@ -32,6 +32,9 @@ namespace e999
             const GraphicsDevice& device, GraphicsContext& context);
         ID3D12Resource* GetResource() const { return m_Resource.Get(); }
         GraphicsBackend Backend() const { return m_Backend; }
+        // Top-level size in texels on either backend.
+        std::uint64_t Width() const { if (m_Resource) return m_Resource->GetDesc().Width; D3D11_TEXTURE2D_DESC d{}; if (m_D3D11Texture) m_D3D11Texture->GetDesc(&d); return d.Width; }
+        std::uint64_t Height() const { if (m_Resource) return m_Resource->GetDesc().Height; D3D11_TEXTURE2D_DESC d{}; if (m_D3D11Texture) m_D3D11Texture->GetDesc(&d); return d.Height; }
         // D3D11 textures: the shader view (format GetViewFormat()).
         ID3D11ShaderResourceView* GetD3D11View() const { return m_D3D11View.Get(); }
         const D3D12NtcTexture* Ntc()const{return m_Ntc.get();}

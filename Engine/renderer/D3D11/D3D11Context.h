@@ -32,6 +32,18 @@ namespace e999
             if (FAILED(m_Device.GetDevice()->CreateBuffer(&desc, &initial, buffer.GetAddressOf()))) throw std::runtime_error("D3D11 buffer creation failed.");
             return buffer;
         }
+        // Submits the immediate context and waits until the GPU has finished all of it.
+        void WaitForGpu() override
+        {
+            D3D11_QUERY_DESC desc{D3D11_QUERY_EVENT, 0};
+            Microsoft::WRL::ComPtr<ID3D11Query> query;
+            if (FAILED(m_Device.GetDevice()->CreateQuery(&desc, query.GetAddressOf()))) throw std::runtime_error("D3D11 query creation failed.");
+            auto* context = m_Device.GetContext();
+            context->End(query.Get());
+            context->Flush();
+            BOOL done = FALSE;
+            while (context->GetData(query.Get(), &done, sizeof(done), 0) == S_FALSE) SwitchToThread();
+        }
     private:
         const D3D11Device& m_Device;
     };
