@@ -195,6 +195,8 @@ add_library(EngineRuntime STATIC
     Engine/renderer/D3D11/D3D11DisplayScaler.h
     Engine/renderer/GraphicsDeviceFactory.cpp
     Engine/render2d/Sprite2D.cpp
+    Engine/render2d/Tilemap.cpp
+    Engine/render2d/Scene2D.cpp
     Engine/render2d/D3D11Renderer2D.cpp
     Engine/render2d/D3D12Renderer2D.cpp
     Engine/renderer/GraphicsDeviceFactory.h

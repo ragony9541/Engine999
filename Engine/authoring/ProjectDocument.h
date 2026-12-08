@@ -24,7 +24,10 @@ public:
  // Inserts a copied subtree (PrefabData with keepPlacement) at its original world placement and selects it.
  void Paste(const std::string& data);void Instantiate(const std::string&,const std::string&,std::array<float,3> position={0,0,0});void RefreshPrefab(std::uint64_t,const std::string&);
  // position / rotation (stored Euler radians) replace the default placement when given.
+ // kind 4..10: lights, camera, decal, audio source, sprite (9), tilemap (10).
  void AddNode(unsigned kind,const std::array<float,3>* position=nullptr,const std::array<float,3>* rotation=nullptr);void SetPrimaryCamera(std::uint64_t);
+ // 2D scene mode and its background colour (sRGB 0..1), undoable.
+ void SetScene2D(bool enabled,const std::array<float,3>* background=nullptr);
  void AddGroup(const std::vector<std::uint64_t>&);void SetParent(std::uint64_t,std::uint64_t);void Ungroup();
  void Empty();void AddModel(const std::string& relativePath);
  static bool AssetPath(const std::string&);
@@ -34,7 +37,7 @@ public:
  void ValidateAssets()const;
  bool UsesAsset(const std::string&)const;void RemapAsset(const std::string&,const std::string&);
 private:
- struct Snapshot {std::vector<AuthoringObject> objects;bool gallery=false;std::uint64_t selected=0;bool defaultLights=true;};
+ struct Snapshot {std::vector<AuthoringObject> objects;bool gallery=false;std::uint64_t selected=0;bool defaultLights=true;bool scene2D=false;std::array<float,3> background{.16f,.18f,.22f};};
  std::vector<Snapshot> m_Undo,m_Redo;
  Snapshot m_Saved;
 };

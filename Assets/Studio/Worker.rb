@@ -618,6 +618,8 @@ class StudioCamera
   def vector(value);raise 'Camera needs three finite numbers' unless value.is_a?(Array)&&value.size==3&&value.all? { |v| v.is_a?(Numeric)&&v.finite?&&v.abs<=1_000_000 };value;end
   def look_at(eye,target);@follow=nil;@orbit=nil;@commands<<['CAMERA','look',*vector(eye),*vector(target)];end
   def follow(id,offset: [0,3,-6],target_offset: [0,0.5,0],collision:true,radius:0.2);raise "Camera radius must be 0.05..2" unless radius.is_a?(Numeric)&&radius.finite?&&radius.between?(0.05,2);@commands<<["CAMERA","collision",collision ? 1 : 0,radius,id];@entities.fetch(id);@orbit=nil;@eye=nil;@follow=[id,vector(offset).dup,vector(target_offset).dup];end
+  # 2D scenes: half the view height in world units (zoom); 0 goes back to the camera object's Ortho size.
+  def size=(value);raise 'Camera size must be 0 or 0.01..100000' unless value.is_a?(Numeric)&&value.finite?&&(value==0||value.between?(0.01,100000));@commands<<['CAMERA','size',value];end
   def fov=(value);raise 'Camera FOV must be 10..120' unless value.is_a?(Numeric)&&value.finite?&&value>=10&&value<=120;@commands<<['CAMERA','fov',value];end
   # Depth of field focus distance in metres for RT (needs graphics.rt.dof = true); 0 goes back to graphics.rt.focus_distance.
   def focus=(value);raise 'Camera focus must be 0 or 0.05..10000 m' unless value.is_a?(Numeric)&&value.finite?&&(value==0||value.between?(0.05,10000));@commands<<['CAMERA','focus',value];end
@@ -676,10 +678,42 @@ class StudioSpawn
   attr_accessor :id
   def ready?; !@id.nil?;end
 end
+# 2D scenes: sprite nodes at run time (frames, animation, flipping, fading, draw order). Ids are object ids or entities.
+class StudioSprite
+  def initialize(commands);@commands=commands;end
+  def node(id);id=id.id if id.respond_to?(:id);raise 'Sprite needs an object id' unless id.is_a?(Integer)&&id>0;id;end
+  # Shows frame n (0-based, row-major from the top left of the sheet) and stops any animation.
+  def frame(id,n);raise 'Sprite frame must be an Integer 0..1048575' unless n.is_a?(Integer)&&n.between?(0,1048575);@commands<<['SPRITE','frame',node(id),n];self;end
+  # Plays count frames from first at fps from the start; loop: false holds the last frame.
+  def play(id,first: 0,count:,fps: 12,loop: true)
+    raise 'Sprite play: first 0..1048575, count >= 1, fps 0..240' unless first.is_a?(Integer)&&first.between?(0,1048575)&&count.is_a?(Integer)&&count.between?(1,1048575)&&fps.is_a?(Numeric)&&fps.finite?&&fps>0&&fps<=240
+    @commands<<['SPRITE','play',node(id),first,count,fps,loop ? 1 : 0];self
+  end
+  # Stops the animation on the frame it shows.
+  def stop(id);@commands<<['SPRITE','stop',node(id)];self;end
+  # Mirrors the image (nil leaves that axis as it is).
+  def flip(id,x: nil,y: nil);flags=[x,y].map { |v| v.nil? ? -1 : (v ? 1 : 0) };@commands<<['SPRITE','flip',node(id),*flags];self;end
+  def alpha(id,value);raise 'Sprite alpha must be 0..1' unless value.is_a?(Numeric)&&value.finite?&&value.between?(0,1);@commands<<['SPRITE','alpha',node(id),value];self;end
+  # Draw order: a higher layer (-1000..1000), then a higher order, is drawn on top.
+  def layer(id,layer,order=0);raise 'Sprite layer must be -1000..1000 and order -1000000..1000000' unless layer.is_a?(Integer)&&layer.between?(-1000,1000)&&order.is_a?(Integer)&&order.between?(-1_000_000,1_000_000);@commands<<['SPRITE','layer',node(id),layer,order];self;end
+end
+# 2D scenes: tilemap cells at run time (tile -1 = empty). Solid tiles of a tilemap with a Static body collide.
+class StudioTilemap
+  def initialize(commands);@commands=commands;end
+  def set(id,column,row,tile)
+    id=id.id if id.respond_to?(:id)
+    raise 'Tilemap set needs an object id, column and row >= 0 and a tile -1..1048575' unless id.is_a?(Integer)&&id>0&&[column,row].all? { |v| v.is_a?(Integer)&&v>=0 }&&tile.is_a?(Integer)&&tile.between?(-1,1048575)
+    @commands<<['TILE',id,column,row,tile];self
+  end
+  # The cell under a world point for a tilemap at origin (its top-left corner) with tiles of size [w, h].
+  def cell(point,origin: [0,0],size: [1,1]);[((point[0]-origin[0])/size[0].to_f).floor,((origin[1]-point[1])/size[1].to_f).floor];end
+end
 class StudioScene
   attr_accessor :current
   attr_reader :commands
   def initialize;@commands=[];@next=0;@pending={};end
+  def sprite;@sprite||=StudioSprite.new(@commands);end
+  def tilemap;@tilemap||=StudioTilemap.new(@commands);end
   def load(name);@commands<<['SCENE',name];end
   # Light objects at run time: intensity (and colour via the object's entity.color). The editor value comes back on Stop.
   def light(id,intensity:);raise 'Light intensity must be 0..100000' unless intensity.is_a?(Numeric)&&intensity.finite?&&intensity.between?(0,100000);raise 'Light needs an object id' unless id.is_a?(Integer)&&id>0;@commands<<['LIGHT',id,intensity];self;end
@@ -833,6 +867,8 @@ class StudioBehaviour
   attr_reader :entity, :graphics, :physics, :input, :camera, :scene, :debug, :state, :audio, :ui, :animation, :skeletal, :gameplay, :net, :sequencer, :fx
   def initialize(entity,graphics=nil,physics=nil,input=nil,camera=nil,scene=nil,debug=nil,state=nil,audio=nil,ui=nil,animation=nil,skeletal=nil,gameplay=nil,net=nil,sequencer=nil,fx=nil); @net=net;@sequencer=sequencer;@fx=fx;@gameplay=gameplay;@entity=entity; @graphics=graphics; @physics=physics;@input=input;@camera=camera;@scene=scene;@debug=debug;@state=state;@audio=audio;@ui=ui;@animation=animation;@skeletal=skeletal; end
   def nav;physics&.nav;end
+  def sprite;scene&.sprite;end
+  def tilemap;scene&.tilemap;end
   def fluid;physics&.fluid;end
   def cloth;physics&.cloth;end
   def character(speed: 4,jump: 5,radius:0.35,height:1.8,step:0.3,slope:50);physics.body(entity.id,type: :dynamic,mass:80,friction:0,restitution:0) if entity;physics.capsule(entity.id,radius:radius,height:height,step:step,slope:slope) if entity;raise 'Character script needs an entity' unless entity;StudioCharacter.new(entity.id,physics,input,speed: speed,jump: jump,radius: radius,height: height,step: step,slope: slope);end

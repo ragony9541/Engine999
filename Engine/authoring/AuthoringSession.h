@@ -93,7 +93,7 @@ struct NavPathResult {std::uint64_t token=0;int status=0;std::vector<std::array<
 struct AuthoringObject {
  std::uint64_t id=0,parent=0;
  std::string name="Object",script;
- unsigned primitive=0; // cube=0, sphere=1, model=2, group=3, point light=4, spot light=5, camera=6, decal=7, audio source=8
+ unsigned primitive=0; // cube=0, sphere=1, model=2, group=3, point light=4, spot light=5, camera=6, decal=7, audio source=8, sprite=9, tilemap=10
  std::string model,albedo,normal,roughnessMap,metallicMap,prefab;std::uint64_t prefabNode=0;
  // C-9: height map (Raster parallax occlusion mapping) and relief depth in UV units 0..0.2.
  std::string heightMap;float heightScale=.04f;
@@ -114,10 +114,20 @@ struct AuthoringObject {
  // Inspector script values (project format 13): "name=value" lines for the script's param :name, default declarations;
  // only values changed in the Inspector are stored. Run passes them to the script (Worker.rb StudioBehaviour#param).
  std::string scriptParams;
+ // 2D (project format 14): sprite (primitive 9) and tilemap (primitive 10) nodes, drawn by the 2D pipeline in a 2D scene
+ // (AuthoringSession::scene2D). A sprite is a scale.x by scale.y quad around pivot (0..1 of the quad), image `albedo`
+ // cut into spriteColumns x spriteRows frames (row-major from the top left) showing spriteFrame, or with animFps > 0
+ // animCount frames from animFirst (animLoop, else it holds the last one). Tint = color with spriteAlpha; pixelArt =
+ // nearest-texel sampling. Higher sortLayer (-1000..1000), then higher sortOrder, draws on top; the Z rotation turns it.
+ // Tilemap nodes draw the .e999tilemap `tilemap`, each tile scale.x by scale.y. Cameras in a 2D scene are orthographic:
+ // orthoSize = half the view height in world units.
+ std::string tilemap;std::array<float,2> pivot{.5f,.5f};float spriteAlpha=1,animFps=0,orthoSize=5;
+ unsigned spriteColumns=1,spriteRows=1,spriteFrame=0,animFirst=0,animCount=0;int sortLayer=0,sortOrder=0;bool flipX=false,flipY=false,pixelArt=true,animLoop=true;
+ bool Extras2D()const{const AuthoringObject d;return !tilemap.empty()||pivot!=d.pivot||spriteAlpha!=d.spriteAlpha||animFps!=d.animFps||orthoSize!=d.orthoSize||spriteColumns!=d.spriteColumns||spriteRows!=d.spriteRows||spriteFrame!=d.spriteFrame||animFirst!=d.animFirst||animCount!=d.animCount||sortLayer!=d.sortLayer||sortOrder!=d.sortOrder||flipX!=d.flipX||flipY!=d.flipY||pixelArt!=d.pixelArt||animLoop!=d.animLoop;}
  bool MaterialExtras()const{const AuthoringObject d;return emissive!=d.emissive||normalStrength!=d.normalStrength||alphaCutoff!=d.alphaCutoff||alphaMask!=d.alphaMask||alphaBlend!=d.alphaBlend||doubleSided!=d.doubleSided||uvScale!=d.uvScale;}
  bool enabled=true,castsShadow=true,primaryCamera=false;float lightIntensity=35,lightRange=25,innerAngle=18,outerAngle=28,cameraFov=45;
  BodyType body=BodyType::None;float mass=1,friction=.5f,restitution=.1f;
- bool operator==(const AuthoringObject& o)const{return id==o.id&&parent==o.parent&&name==o.name&&script==o.script&&primitive==o.primitive&&model==o.model&&albedo==o.albedo&&normal==o.normal&&roughnessMap==o.roughnessMap&&metallicMap==o.metallicMap&&overrideMaterial==o.overrideMaterial&&position==o.position&&rotation==o.rotation&&scale==o.scale&&color==o.color&&roughness==o.roughness&&metallic==o.metallic&&body==o.body&&mass==o.mass&&friction==o.friction&&restitution==o.restitution&&enabled==o.enabled&&castsShadow==o.castsShadow&&primaryCamera==o.primaryCamera&&lightIntensity==o.lightIntensity&&lightRange==o.lightRange&&innerAngle==o.innerAngle&&outerAngle==o.outerAngle&&cameraFov==o.cameraFov&&prefab==o.prefab&&prefabNode==o.prefabNode&&heightMap==o.heightMap&&heightScale==o.heightScale&&materialGraph==o.materialGraph&&emissive==o.emissive&&normalStrength==o.normalStrength&&alphaCutoff==o.alphaCutoff&&alphaMask==o.alphaMask&&alphaBlend==o.alphaBlend&&doubleSided==o.doubleSided&&uvScale==o.uvScale&&audio==o.audio&&audioVolume==o.audioVolume&&audioLoop==o.audioLoop&&audioSpatial==o.audioSpatial&&audioAutoplay==o.audioAutoplay&&audioBus==o.audioBus&&physicsLayer==o.physicsLayer&&trigger==o.trigger&&scriptParams==o.scriptParams;}
+ bool operator==(const AuthoringObject& o)const{return id==o.id&&parent==o.parent&&name==o.name&&script==o.script&&primitive==o.primitive&&model==o.model&&albedo==o.albedo&&normal==o.normal&&roughnessMap==o.roughnessMap&&metallicMap==o.metallicMap&&overrideMaterial==o.overrideMaterial&&position==o.position&&rotation==o.rotation&&scale==o.scale&&color==o.color&&roughness==o.roughness&&metallic==o.metallic&&body==o.body&&mass==o.mass&&friction==o.friction&&restitution==o.restitution&&enabled==o.enabled&&castsShadow==o.castsShadow&&primaryCamera==o.primaryCamera&&lightIntensity==o.lightIntensity&&lightRange==o.lightRange&&innerAngle==o.innerAngle&&outerAngle==o.outerAngle&&cameraFov==o.cameraFov&&prefab==o.prefab&&prefabNode==o.prefabNode&&heightMap==o.heightMap&&heightScale==o.heightScale&&materialGraph==o.materialGraph&&emissive==o.emissive&&normalStrength==o.normalStrength&&alphaCutoff==o.alphaCutoff&&alphaMask==o.alphaMask&&alphaBlend==o.alphaBlend&&doubleSided==o.doubleSided&&uvScale==o.uvScale&&audio==o.audio&&audioVolume==o.audioVolume&&audioLoop==o.audioLoop&&audioSpatial==o.audioSpatial&&audioAutoplay==o.audioAutoplay&&audioBus==o.audioBus&&physicsLayer==o.physicsLayer&&trigger==o.trigger&&scriptParams==o.scriptParams&&tilemap==o.tilemap&&pivot==o.pivot&&spriteAlpha==o.spriteAlpha&&animFps==o.animFps&&orthoSize==o.orthoSize&&spriteColumns==o.spriteColumns&&spriteRows==o.spriteRows&&spriteFrame==o.spriteFrame&&animFirst==o.animFirst&&animCount==o.animCount&&sortLayer==o.sortLayer&&sortOrder==o.sortOrder&&flipX==o.flipX&&flipY==o.flipY&&pixelArt==o.pixelArt&&animLoop==o.animLoop;}
 };
 struct AuthoringSession {
  std::filesystem::path assetRoot;std::string sceneName;
@@ -149,6 +159,12 @@ struct AuthoringSession {
  std::uint64_t structure=1,revision=1,selected=0;
  std::uint64_t assets=1,nextId=1;
  bool playing=false,gallery=false,defaultLights=true;
+ // 2D scene (project format 14): the 2D pipeline draws sprite and tilemap nodes over the background colour (sRGB) with an
+ // orthographic camera instead of the 3D renderer; physics keeps bodies in the XY plane.
+ bool scene2D=false;std::array<float,3> background{.16f,.18f,.22f};
+ // Runtime 2D state (never saved): animation start times on the effects clock (sprite.play) and tile changes
+ // (tilemap.set: node -> row * columns + column -> tile).
+ std::map<std::uint64_t,float> spriteStarts;std::map<std::uint64_t,std::map<std::uint32_t,int>> tileEdits;std::uint64_t tileRevision=0;
  // Runtime-only optimisation hints from the native game module (never saved): hidden = not rendered (culled),
  // animationInterval = advance this character's skeleton every N frames with the accumulated time (1 = every frame).
  struct RuntimeHint{bool hidden=false;unsigned animationInterval=1;};std::map<std::uint64_t,RuntimeHint> runtimeHints;

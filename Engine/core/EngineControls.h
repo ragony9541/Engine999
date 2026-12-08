@@ -75,6 +75,11 @@ struct EngineControls {
  // XInput pads polled by the application; rumble (low, high 0..1) is set by scripts.
  std::array<GamepadState,GamepadInput::MaxPads> gamepads{};std::array<std::array<float,2>,GamepadInput::MaxPads> rumble{};
  std::uint64_t viewCamera=0;bool cameraScriptOwned=false;float gameFov=0;
+ // 2D scenes: camera.size from scripts (half the view height in world units; 0 = the camera node's orthoSize).
+ float orthoSize=0;
+ // Editor tile painting (2D): a viewport click sets the clicked cell of the selected tilemap to this tile (-1 erases) and
+ // saves the .e999tilemap file; -2 = off (clicks select).
+ int tilePaint=-2;
  // Script camera.focus (m, 0 = graphics.rt.focus_distance) and camera.shake: amplitude (m), frequency (Hz), seconds left.
  float gameFocus=0;std::array<float,3> cameraShake{};
  bool gameCamera=false,cameraRequested=false;std::array<float,3> cameraEye{},cameraTarget{};
@@ -89,6 +94,8 @@ struct EngineControls {
  void Changed() { ++revision; }
 };
 struct EngineStatus {
+ // 2D scenes: sprites and visible tiles drawn last frame, and the 2D renderer's draw calls.
+ unsigned sprites2D=0,tiles2D=0,drawCalls2D=0;
  std::uint64_t rtGiMotionSpatialDispatches=0;
  bool rtSharcActive=false;std::uint64_t rtSharcDispatches=0,rtSharcResets=0;
  std::uint64_t rtNrcFrames=0;

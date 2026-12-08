@@ -39,6 +39,10 @@
 #include "Engine/renderer/D3D11/D3D11Context.h"
 #include "Engine/renderer/D3D11/D3D11DisplayScaler.h"
 #include "Engine/renderer/D3D11/D3D11Pipeline.h"
+#include "Engine/render2d/Scene2D.h"
+#include <fstream>
+#include "Engine/render2d/D3D11Renderer2D.h"
+#include "Engine/render2d/D3D12Renderer2D.h"
 #include "Engine/renderer/D3D11/D3D11SwapChain.h"
 #include "Engine/renderer/GraphicsDeviceFactory.h"
 #include "Engine/renderer/resources/CubeMesh.h"
@@ -371,6 +375,11 @@ namespace e999
         bool featureMode=false;
         GamepadInput gamepads; // stops any rumble when Run ends
         AuthoredScene authoredBuilder;if(host.renderDevice&&host.residentAssets)authoredBuilder.SetResident(host.residentAssets);const Scene& authored=authoredBuilder.Get();std::uint64_t failedAuthoredRevision=0,authoredStructure=0;
+        // 2D pipeline (V4): a 2D scene draws its sprite and tilemap nodes with the 2D renderer and an orthographic camera
+        // (the camera node, the script camera in Run, or the editor's own 2D view in the preview) instead of raster / RT.
+        Scene2DBuilder builder2D;std::vector<Sprite2D> sprites2D;Sprite2DFrame frame2D;Camera2D editorCamera2D,camera2D;
+        std::unique_ptr<D3D12Renderer2D> renderer2D12;std::unique_ptr<D3D11Renderer2D> renderer2D11;std::string error2D;
+        auto is2D=[&]{return host.authoring&&host.authoring->scene2D;};
         if(host.authoring) { camera.LookAt({6,4,-7},{0,1,0}); }
         float probeTimer=0;
         float angle = 0.0f;
@@ -379,11 +388,23 @@ namespace e999
             RECT rect{};GetClientRect(window.GetNativeHandle(),&rect);float vw=float(rect.right),vh=float(rect.bottom),fw=vw,fh=vh;
             if(control.preserveAspect){float factor=std::min(vw/renderWidth,vh/renderHeight);fw=renderWidth*factor;fh=renderHeight*factor;}
             float u=(x-(vw-fw)*.5f)/fw,v=(y-(vh-fh)*.5f)/fh;if(u<0||u>1||v<0||v>1)return;
+            if(is2D()){float wx=0,wy=0;camera2D.ScreenToWorld(float(renderWidth)/renderHeight,u,v,wx,wy);
+                // Tile painting (editor): the clicked cell of the selected tilemap takes the brush tile; the file is saved at once.
+                if(host.previewOnly&&control.tilePaint>=-1){auto* node=hierarchy::WorldTable(host.authoring->objects).Node(host.authoring->selected);
+                    if(node&&node->primitive==10&&!node->tilemap.empty()&&ProjectDocument::AssetPath(node->tilemap))try{
+                        DirectX::XMFLOAT3 local;DirectX::XMStoreFloat3(&local,DirectX::XMVector3TransformCoord(DirectX::XMVectorSet(wx,wy,0,1),DirectX::XMMatrixInverse(nullptr,hierarchy::World(host.authoring->objects,node->id))));
+                        const auto path=host.authoring->assetRoot/std::filesystem::u8path(node->tilemap);auto map=TilemapData::Load(path);const int column=int(std::floor(local.x)),row=int(std::floor(-local.y));
+                        if(column>=0&&row>=0&&unsigned(column)<map.columns&&unsigned(row)<map.rows&&map.tiles[std::size_t(row)*map.columns+column]!=control.tilePaint){map.tiles[std::size_t(row)*map.columns+column]=control.tilePaint;
+                            auto temporary=path;temporary+=L".tmp";{std::ofstream out(temporary,std::ios::binary);out<<map.Serialize();if(!out)throw std::runtime_error("Cannot write the tilemap.");}
+                            if(!MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))throw std::runtime_error("Cannot save the tilemap.");}
+                    }catch(const std::exception& error){status.message=std::string("Tile painting: ")+error.what();}
+                    return;}
+                host.authoring->selected=builder2D.Pick(wx,wy);return;}
             using namespace DirectX;auto matrix=camera.GetViewProjection(float(renderWidth)/renderHeight);auto inverse=XMMatrixInverse(nullptr,XMLoadFloat4x4(&matrix));auto eye=XMLoadFloat3(&camera.GetPosition());auto farPoint=XMVector3TransformCoord(XMVectorSet(u*2-1,1-v*2,1,1),inverse);auto direction=XMVector3Normalize(farPoint-eye);std::uint64_t selected=0;
             selected=authoredBuilder.Pick(eye,direction);
             host.authoring->selected=selected;
         };
-        if(host.previewOnly)window.wheel=[&](float steps){if(!control.gameCamera)camera.Move(steps,0,0,1.f);};
+        if(host.previewOnly)window.wheel=[&](float steps){if(is2D()){editorCamera2D.halfHeight=std::clamp(editorCamera2D.halfHeight*std::pow(.85f,steps),.05f,100000.f);return;}if(!control.gameCamera)camera.Move(steps,0,0,1.f);};
         else{
             // Game UI text fields and scroll lists (Ruby ui.text_input / ui.scroll_list).
             window.wheel=[&](float steps){control.mouseWheel=std::clamp(control.mouseWheel+steps,-100.f,100.f);};
@@ -604,7 +625,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             const auto sceneRevision=host.authoring?host.authoring->revision:0;
             const bool previewBlocked=previewRtFailed&&previewFailedControl==control.revision&&previewFailedScene==sceneRevision;
             // A GPU without DXR 1.1 runs the game on the raster renderer instead of failing to start.
-            const bool desiredRt=control.renderer==RendererMode::RayTracing&&status.rtSupported&&!runRtFailed&&(!host.previewOnly||(previewReady&&!previewBlocked));
+            const bool desiredRt=control.renderer==RendererMode::RayTracing&&status.rtSupported&&!runRtFailed&&!(host.authoring&&host.authoring->scene2D)&&(!host.previewOnly||(previewReady&&!previewBlocked));
             if(host.previewOnly&&control.renderer==RendererMode::RayTracing&&!previewReady)status.message=std::string("RT preview unavailable (")+(previewBlockReason?previewBlockReason:status.rtSupported?"this preview scene":"no DXR 1.1 GPU")+"); basic editing preview active. Run still uses RT.";
             if(!host.previewOnly&&control.renderer==RendererMode::RayTracing&&!status.rtSupported)status.message="This GPU does not support DXR 1.1 ray tracing; running with the raster renderer.";
             if(applied!=control.revision||desiredRt!=rtMode||autoForce)
@@ -761,13 +782,22 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
              /* world ray under the cursor for mouse picking (cloth.grab_mouse) */control.cursorRayValid=false;if(inside&&width&&height){const auto viewProjection=camera.GetViewProjection(float(width)/float(height));const auto inverse=DirectX::XMMatrixInverse(nullptr,DirectX::XMLoadFloat4x4(&viewProjection));const float x=(float(cursor.x)+.5f)/float(width)*2-1,y=1-(float(cursor.y)+.5f)/float(height)*2;const auto nearPoint=DirectX::XMVector3TransformCoord(DirectX::XMVectorSet(x,y,0,1),inverse),farPoint=DirectX::XMVector3TransformCoord(DirectX::XMVectorSet(x,y,1,1),inverse);DirectX::XMFLOAT3 origin,direction;DirectX::XMStoreFloat3(&origin,nearPoint);DirectX::XMStoreFloat3(&direction,DirectX::XMVector3Normalize(DirectX::XMVectorSubtract(farPoint,nearPoint)));control.cursorRay={origin.x,origin.y,origin.z,direction.x,direction.y,direction.z};control.cursorRayValid=std::isfinite(direction.x)&&std::isfinite(direction.y)&&std::isfinite(direction.z);}}
             if(inputFocus&&!host.previewOnly&&control.inputPressed[VK_LBUTTON]){POINT cursor{};GetCursorPos(&cursor);ScreenToClient(window.GetNativeHandle(),&cursor);const auto hit=gameUi.HitTest(float(cursor.x),float(cursor.y));if(hit.consumed){control.inputPressed[VK_LBUTTON]=control.inputDown[VK_LBUTTON]=false;if(!hit.button.empty()&&control.uiClicks.size()<128)control.uiClicks.push_back(hit.button);}}control.mouseX=inputFocus?float(Input::MouseDeltaX()):0;control.mouseY=inputFocus?float(Input::MouseDeltaY()):0;
             gamepads.Poll(control.gamepads,inputFocus);for(unsigned pad=0;pad<GamepadInput::MaxPads;++pad)gamepads.Rumble(pad,inputFocus?control.rumble[pad][0]:0.f,inputFocus?control.rumble[pad][1]:0.f);
+            // 2D camera: the preview views through a chosen camera node or pans (right / middle drag) and zooms (wheel) its
+            // own view; Run uses the primary camera node, moved by the script camera (look_at / follow) and camera.size.
+            // The 3D camera is put at the 2D view (z -10, looking along +Z) so gizmos, audio and cursor rays line up.
+            const bool mode2D=is2D();
+            if(mode2D){const float aspect=float(renderWidth)/float(renderHeight);Camera2D chosen=editorCamera2D;
+             if(host.previewOnly){if(!(control.viewCamera&&Scene2DBuilder::SceneCamera(*host.authoring,control.viewCamera,chosen))&&inputFocus&&(Input::IsKeyDown(VK_RBUTTON)||Input::IsKeyDown(VK_MBUTTON))){const float perPixel=2*editorCamera2D.halfHeight/float(std::max(height,1u));editorCamera2D.x-=float(Input::MouseDeltaX())*perPixel;editorCamera2D.y+=float(Input::MouseDeltaY())*perPixel;chosen=editorCamera2D;}}
+             else{const auto shake=camera.GetPosition();const bool found=Scene2DBuilder::SceneCamera(*host.authoring,0,chosen);if(control.cameraScriptOwned&&control.gameCamera){chosen.x=control.cameraTarget[0];chosen.y=control.cameraTarget[1];if(control.cameraShake[2]>0){chosen.x+=shake.x-control.cameraEye[0];chosen.y+=shake.y-control.cameraEye[1];}}else if(!found)chosen=editorCamera2D;if(control.orthoSize>0)chosen.halfHeight=control.orthoSize;}
+             camera2D=chosen;camera.LookDirection({camera2D.x,camera2D.y,-10},{0,0,1},{-std::sin(camera2D.rotation),std::cos(camera2D.rotation),0});
+             POINT cursor{};GetCursorPos(&cursor);ScreenToClient(window.GetNativeHandle(),&cursor);if(width&&height){float wx=0,wy=0;camera2D.ScreenToWorld(aspect,(float(cursor.x)+.5f)/float(width),(float(cursor.y)+.5f)/float(height),wx,wy);control.cursorRay={wx,wy,-100,0,0,1};control.cursorRayValid=control.cursorRayValid&&std::isfinite(wx)&&std::isfinite(wy);}}
             const auto facing = camera.GetForward();
             const float horizontal = std::max(.001f,std::sqrt(facing.x*facing.x+facing.z*facing.z));
             const auto eye = camera.GetPosition();
             scene.LightAt(spotLightId).position = {eye.x + 0.35f*facing.z/horizontal,
                 eye.y-0.2f, eye.z-0.35f*facing.x/horizontal};
             scene.LightAt(spotLightId).direction = facing;
-            const auto viewProjection = camera.GetViewProjection(
+            const auto viewProjection = mode2D ? camera2D.ViewProjection(static_cast<float>(renderWidth) / static_cast<float>(renderHeight)) : camera.GetViewProjection(
                 static_cast<float>(renderWidth) / static_cast<float>(renderHeight));
             angle += deltaTime * 0.6f;
             scene.ObjectAt(redId).transform.rotation.y = angle;
@@ -807,11 +837,11 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                 }
                 status.fluidEmitters=fluid?fluid->EmitterCount():0;status.fluidBlocks=fluid?fluid->ActiveBlocks():0;status.fluidColliders=fluid?fluid->ColliderCount():0;
             }
-            updateWeather(rtMode);/* RT sky clock: a running day re-lights the RT sky twice a second. */if(rtMode&&rtRenderer&&control.rtSky&&control.rtDayLength>0&&std::chrono::steady_clock::now()-rtSkyTime>std::chrono::milliseconds(500)){rtRenderer->SetAtmosphere(*commandContext12,skySettings());rtSkyTime=std::chrono::steady_clock::now();}if(!rtMode&&pipeline){updateRasterSky();updateBakedLighting();if(!control.autoExposure)pipeline->SetExposureEV((pipeline->HasBakedLighting()?control.bakedExposure:control.exposure)+rasterNightEv);}stepLightBake();status.bakedLightingActive=!rtMode&&pipeline&&pipeline->HasBakedLighting();
+            if(!mode2D){updateWeather(rtMode);/* RT sky clock: a running day re-lights the RT sky twice a second. */if(rtMode&&rtRenderer&&control.rtSky&&control.rtDayLength>0&&std::chrono::steady_clock::now()-rtSkyTime>std::chrono::milliseconds(500)){rtRenderer->SetAtmosphere(*commandContext12,skySettings());rtSkyTime=std::chrono::steady_clock::now();}if(!rtMode&&pipeline){updateRasterSky();updateBakedLighting();if(!control.autoExposure)pipeline->SetExposureEV((pipeline->HasBakedLighting()?control.bakedExposure:control.exposure)+rasterNightEv);}stepLightBake();}status.bakedLightingActive=!mode2D&&!rtMode&&pipeline&&pipeline->HasBakedLighting();
             const Scene& activeScene=host.authoring?authored:featureMode?features:galleryMode?gallery:scene;
             if (featureMode) features.LightAt(0).position.x=-3+std::sin(angle)*2;
             probeTimer+=deltaTime;
-            if (!rtMode && pipeline->IsDynamicProbeEnabled() && probeTimer>=1.f/40)
+            if (!mode2D && !rtMode && pipeline->IsDynamicProbeEnabled() && probeTimer>=1.f/40)
             {
                 probeTimer=0; pipeline->UpdateDynamicProbe(device,activeScene,true);
             }
@@ -819,7 +849,25 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             if(host.authoring&&(!host.previewOnly||control.uiPreview))gameUi.Prepare(control.gameUi,width,height,host.authoring->assetRoot,control.uiFonts);else gameUi.Prepare({},0,0,{},{});
             if(rtMode&&dlss()&&!dlssFrameBegun)dlss()->Begin(unsigned(status.frames));
             profile.Mark(6);
-            if(rtMode)
+            if(mode2D){
+                // 2D frame: sprites and visible tiles, sorted and batched, into the display source; then the display scaler,
+                // editor overlay and game UI as for 3D. HDR output scales 1.0 to paper white.
+                const auto recordStart=std::chrono::steady_clock::now();const float aspect=float(renderWidth)/float(renderHeight);
+                std::array<float,4> view{};camera2D.Bounds(aspect,view[0],view[1],view[2],view[3]);sprites2D.clear();
+                builder2D.Build(device,context,*host.authoring,view,host.authoring->effects->time+(host.previewOnly?float(status.simulationSeconds):0.f),sprites2D);
+                const bool hdr=display.IsHdr();const float paper=hdr?std::clamp(control.rtHdrPaperWhite,80.f,500.f)/80:1.f;
+                for(int i=0;i<3;++i)frame2D.clear[i]=SrgbToLinear(host.authoring->background[i])*paper;frame2D.clear[3]=1;frame2D.outputScale=paper;
+                frame2D.viewProjection=camera2D.ViewProjection(aspect);frame2D.Build(sprites2D);
+                if(dx11){if(!renderer2D11)renderer2D11=std::make_unique<D3D11Renderer2D>(*dx11,context);renderer2D11->Draw(display.d11->Source(),renderWidth,renderHeight,frame2D);
+                    display.d11->Present(swapChain.s11->GetBackBuffer());gameUi.Composite(swapChain.s11->GetRtv(),swapChain.s11->IsHdr());status.drawCalls2D=renderer2D11->LastDrawCalls();
+                    d3d11RecordMilliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-recordStart).count();}
+                else{if(!renderer2D12)renderer2D12=std::make_unique<D3D12Renderer2D>(*dx12,context);
+                    commandContext12->RenderCustom(display.d12->Source(),[&](ID3D12GraphicsCommandList* list,unsigned slot){renderer2D12->Record(list,slot,display.d12->Rtv(),hdr,renderWidth,renderHeight,frame2D);},true,display.d12.get(),swapChain.s12->GetCurrentBackBuffer());
+                    status.drawCalls2D=renderer2D12->LastDrawCalls();}
+                status.sprites2D=builder2D.LastStats().sprites;status.tiles2D=builder2D.LastStats().tiles;
+                if(builder2D.LastError()!=error2D){error2D=builder2D.LastError();if(!error2D.empty()){status.message=error2D;Log::Info(error2D.c_str());}}
+            }
+            else if(rtMode)
             {
                 /* Moved nodes, material values and lights are refit/uploaded by Record every frame. A full Prepare waits for the GPU and drops RT history (ReSTIR reuse, accumulation, NRC training), so it runs only for new meshes or textures. */if(rtRenderer->Source()!=&activeScene || authoredRebuilt || rtRenderer->NeedsPrepare(activeScene)) rtRenderer->Prepare(*dx12,*commandContext12,activeScene);rtRenderer->RecoverDlss(*commandContext12);
                 commandContext12->RenderRt(display.d12->Source(),*rtRenderer,activeScene,camera.GetViewProjection(float(renderWidth)/float(renderHeight),RT_FAR_PLANE),camera.GetPosition(),true,display.d12.get(),swapChain.s12->GetCurrentBackBuffer());

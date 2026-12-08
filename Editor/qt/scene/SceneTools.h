@@ -48,6 +48,10 @@ public:
     asset commands sit in the asset list's right-click menu. Ready-made objects (cameras, lights, shapes) come from
     the built-in pack: the Assets browser's Built-in folder and the object list's right-click menu. */
  std::vector<QAction*> sceneActions,assetActions,cameraActions;
+ // 2D (V4): Add sprite, Add tilemap, the 2D scene switch and its background colour (the app puts them in the Scene menu).
+ std::vector<QAction*> actions2D;
+ // Tile painting: the tile index the viewport paints into the selected tilemap (-1 erases), or -2 when off.
+ std::function<void(int)> tilePaint;
  // App commands (duplicate, delete, focus, copy / paste) shown in the object list's right-click menu.
  std::vector<QAction*> objectMenuExtras;
  void Sync(bool playing,bool force=false,bool previewing=false);void RefreshAssets();void ImportFiles(const QStringList&);void EditScene();void Add(unsigned);void Duplicate();void Remove();void Undo();void Redo();void Place();void PlaceAt(const QString&,const std::array<float,3>&,bool rest=false);void Apply(bool live=false);
@@ -68,6 +72,10 @@ private:
  /* Inspector Behaviour row: presets from Assets/Studio/Behaviours (header "# Behaviour: Title | camera/model/light | text").
     Picking one copies the script into the project (never over an existing file) and attaches it; the first item detaches. */
  QComboBox* m_Behaviour=nullptr;void FillBehaviour(const AuthoringObject&);void PickBehaviour(int index);
+ QComboBox* m_SpriteImage=nullptr;QComboBox* m_Tilemap=nullptr;QPushButton* m_NewTilemap=nullptr;QPushButton* m_FitImage=nullptr;QDoubleSpinBox* m_SpriteAlpha=nullptr;QDoubleSpinBox* m_Pivot[2]{};QDoubleSpinBox* m_AnimFps=nullptr;QDoubleSpinBox* m_OrthoSize=nullptr;
+ QSpinBox* m_Columns=nullptr;QSpinBox* m_Rows=nullptr;QSpinBox* m_Frame=nullptr;QSpinBox* m_AnimFirst=nullptr;QSpinBox* m_AnimCount=nullptr;QSpinBox* m_SortLayer=nullptr;QSpinBox* m_SortOrder=nullptr;QSpinBox* m_PaintTile=nullptr;
+ QCheckBox* m_FlipX=nullptr;QCheckBox* m_FlipY=nullptr;QCheckBox* m_PixelArt=nullptr;QCheckBox* m_AnimLoop=nullptr;QCheckBox* m_Paint=nullptr;QWidget* m_SheetRow=nullptr;QWidget* m_AnimRow=nullptr;QWidget* m_PivotRow=nullptr;QWidget* m_FlipRow=nullptr;QWidget* m_SortRow=nullptr;QWidget* m_PaintRow=nullptr;QAction* m_Scene2D=nullptr;
+ void FitImage();void NewTilemap();
  QComboBox* m_AudioClip=nullptr;QDoubleSpinBox* m_AudioVolume=nullptr;QCheckBox* m_AudioLoop=nullptr;QCheckBox* m_AudioSpatial=nullptr;QCheckBox* m_AudioAutoplay=nullptr;QComboBox* m_AudioBus=nullptr;
  bool m_LivePending=false;bool m_Loading=false,m_Playing=false,m_Previewing=false;std::uint64_t m_InspectorRefresh=0,m_Revision=0,m_Structure=0,m_AssetsRevision=0,m_Selected=~std::uint64_t(0);std::filesystem::path m_Root;QString m_SelectedAsset;
 };
