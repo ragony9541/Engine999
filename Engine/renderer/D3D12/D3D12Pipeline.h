@@ -152,7 +152,6 @@ namespace e999
         Microsoft::WRL::ComPtr<ID3D12Resource> m_LocalShadowMap;
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_LocalShadowDsvHeap;
         UINT m_TaaWrite = 0;
-        std::vector<std::array<float,MaxMorphTargets>> m_PreviousMorphs,m_CurrentMorphs;std::vector<const void*> m_PreviousMeshes;std::vector<std::array<DirectX::XMFLOAT4X4,256>> m_PreviousBones;
         Microsoft::WRL::ComPtr<ID3D12Resource> m_Motion, m_TaaHistory[2];
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_TaaRtvHeap;
         Microsoft::WRL::ComPtr<ID3D12PipelineState> m_MotionState, m_MotionDoubleSidedState, m_TaaState;

@@ -97,82 +97,10 @@ namespace e999
     UINT64 D3D12Pipeline::WriteConstants(RasterFrame& f, const SceneObject& object, size_t objectIndex, const DirectX::XMMATRIX& objectWorld,
         const DirectX::XMMATRIX& objectToClip)
     {
-        using namespace DirectX;
-        const XMFLOAT3& cameraPosition = f.cameraPosition;
-        XMFLOAT4X4& viewProjection = f.viewProjection;
-        const XMMATRIX lightViewProjection = XMLoadFloat4x4(&f.lightViewProjection);
-        auto& frameNormals = f.frameNormals;
-        auto& constantCursor = f.constantCursor;
-        const auto objectProbeOf = [&](const SceneObject& object) { return ObjectProbeOf(object); };
         // Writes one object's constants and returns their GPU address (safe for different objects in parallel).
-        const auto& material = object.material;
-        const bool objectProbe = objectProbeOf(object);
-        struct ObjectConstants
-        {
-            XMFLOAT4X4 transform;
-            XMFLOAT4X4 normalTransform;
-            XMFLOAT4X4 shadowTransform;
-            XMFLOAT4X4 world;
-            XMFLOAT4 baseColor;
-            XMFLOAT4 textureSettings;
-            XMFLOAT4 materialSettings;
-            XMFLOAT4 cameraPosition;
-            XMFLOAT4 glassSettings;
-            XMFLOAT4X4 sceneViewProjection;
-            XMFLOAT4 emissive;
-            XMFLOAT4X4 previousWorldViewProjection;
-            XMFLOAT4 subsurface;
-            XMFLOAT4 wind;
-            XMFLOAT4 characterSettings,morphWeights[3],previousMorphWeights[3];XMFLOAT4 mapSettings;XMFLOAT4 characterPadding[8];
-        } constants;std::memset(&constants,0,768);
-        static_assert(sizeof(ObjectConstants) == 768);
-        XMStoreFloat4x4(&constants.transform, objectToClip);
-        constants.normalTransform = frameNormals[objectIndex];
-        XMStoreFloat4x4(&constants.shadowTransform, objectWorld * lightViewProjection);
-        XMStoreFloat4x4(&constants.world, objectWorld);
-        // Pixel shaders always have a valid profile record, including ordinary static draws.
-        constants.characterSettings={float(material.characterType),material.characterType>=4?material.scatter:m_SubsurfaceEnabled?material.scatter:0.f,material.wetness,material.anisotropy};
-        constants.mapSettings={std::clamp(material.occlusionStrength,0.f,1.f),std::isfinite(material.heightScale)?std::clamp(material.heightScale,0.f,.2f):0.f,0,0};
-        constants.characterPadding[0].x=m_ClothViews[objectIndex].SizeInBytes?1.f:0.f; // cloth: vertex slot 2 holds the simulated vertices
-        constants.characterPadding[0].y=material.characterType==4?std::clamp(material.outline,0.f,.02f):0.f; // toon outline width (m)
-        constants.characterPadding[0].z=material.characterType==4&&material.toonFace?(material.toonFaceSdf&&material.heightTexture?2.f:1.f):0.f; // 2: face shadow map in the height slot
-        constants.characterPadding[1]={material.sheerSkin.x,material.sheerSkin.y,material.sheerSkin.z,0}; // sheer fabric: skin colour under it
-        constants.characterPadding[5]={float(material.detail),material.detailScale,std::clamp(material.detailStrength,0.f,1.f),0}; // procedural micro normal
-        {// Layer lobes (Raster): [6] clear coat, coat roughness, sheen roughness, sheen colour (R8G8B8 bits); [7] anisotropy strength,
-         // rotation, detail map repeats, detail map strength; [5].w wrinkle weight; [1].w layer map flags (1 coat, 2 sheen, 4 anisotropy, 8 detail, 16 wrinkle).
-         UINT sheen=0;for(int c=0;c<3;++c)sheen|=UINT(std::lround(std::clamp((&material.sheenColor.x)[c],0.f,1.f)*255))<<(8*c);float sheenBits;std::memcpy(&sheenBits,&sheen,4);
-         constants.characterPadding[6]={std::clamp(material.clearcoat,0.f,1.f),std::clamp(material.clearcoatRoughness,0.f,1.f),std::clamp(material.sheenRoughness,.07f,1.f),sheenBits};
-         constants.characterPadding[7]={std::clamp(material.anisotropyStrength,0.f,1.f),std::isfinite(material.anisotropyRotation)?material.anisotropyRotation:0.f,std::clamp(material.detailMapScale,.01f,10000.f),std::clamp(material.detailMapStrength,0.f,1.f)};
-         constants.characterPadding[5].w=std::clamp(material.wrinkleWeight,0.f,1.f);
-         constants.characterPadding[1].w=float((material.coatTexture?1:0)|(material.sheenTexture?2:0)|(material.anisotropyTexture?4:0)|(material.detailTexture?8:0)|(material.wrinkleTexture?16:0)|(material.coatTexture&&material.coatNormal?32:0));}
-        constants.characterPadding[0].w=material.characterType==4&&material.toonHair?1.f:0.f;if(material.characterType==4&&material.toonFace){constants.characterPadding[2]=material.faceCenter;constants.characterPadding[3]={material.faceForward.x,material.faceForward.y,material.faceForward.z,0};constants.characterPadding[4]={material.faceUp.x,material.faceUp.y,material.faceUp.z,0};}
-        constants.baseColor = material.baseColor;
-        constants.wind = {static_cast<float>(m_WindTime),
-            static_cast<float>(m_MotionHistoryValid ? m_PreviousWindTime : m_WindTime),
-            m_WindEnabled ? std::clamp(material.windStrength,0.0f,0.5f) : 0.0f, material.windPhase};
-        constants.subsurface = {std::clamp(material.subsurfaceColor.x,0.0f,1.0f),
-            std::clamp(material.subsurfaceColor.y,0.0f,1.0f), std::clamp(material.subsurfaceColor.z,0.0f,1.0f),
-            m_SubsurfaceEnabled ? std::clamp(material.subsurfaceStrength,0.0f,1.0f) : 0.0f};
-        const UINT textureFlags = (material.albedoTexture ? 1u : 0u) | (material.normalTexture ? 2u : 0u)
-            | (material.roughnessTexture ? 4u : 0u) | (material.metallicTexture ? 8u : 0u) | (material.alphaMasked ? 16u : 0u) | (objectProbe ? 64u : 0u) | (object.receivesDecals ? 128u : 0u) | (material.characterType?1024u:0u) | (material.emissiveTexture?4096u:0u) | (material.occlusionTexture?8192u:0u) | (material.heightTexture&&material.heightScale>0?16384u:0u);
-        constants.textureSettings = { material.uvScale.x, material.uvScale.y, static_cast<float>(textureFlags), m_SsaoEnabled ? 1.0f : 0.0f };
-        if(m_DepthPrepassReuse && (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled) && !material.alphaBlend)
-            constants.textureSettings.z=static_cast<float>(textureFlags|512u);
-        constants.materialSettings = { std::clamp(material.roughness, 0.045f, 1.0f),
-            std::clamp(material.metallic, 0.0f, 1.0f), std::max(0.0f, material.normalStrength), std::clamp(material.alphaCutoff, 0.001f, 1.0f) };
-        constants.cameraPosition = { cameraPosition.x, cameraPosition.y, cameraPosition.z, 1 };
-        constants.glassSettings = { std::clamp(material.indexOfRefraction, 1.0f, 2.5f),
-            std::clamp(material.transmission, 0.0f, 1.0f), std::max(0.0f, material.thickness),
-            (m_MotionHistoryValid && m_PreviousMeshes[objectIndex]!=object.mesh.get()) ? 2.0f : material.Transparent() ? 1.0f : 0.0f };
-        constants.sceneViewProjection = viewProjection;
-        constants.emissive = {material.emissiveColor.x, material.emissiveColor.y, material.emissiveColor.z, static_cast<float>(objectIndex+1)*(object.allowSelfReflection ? -1.0f : 1.0f)};
-        const auto previousWorld = m_MotionHistoryValid ? XMLoadFloat4x4(&m_PreviousWorlds[objectIndex]) : objectWorld;
-        const auto previousCamera = XMLoadFloat4x4(m_MotionHistoryValid ? &m_PreviousViewProjection : &viewProjection);
-        XMStoreFloat4x4(&constants.previousWorldViewProjection, previousWorld * previousCamera);
-        {const UINT slot=static_cast<UINT>(objectIndex*MaterialDescriptors);std::memcpy(&constants.characterPadding[3].w,&slot,4);} // bindless material slot
-        const UINT64 constantOffset=constantCursor.fetch_add(object.skeleton?50176:768);
-        auto destination=m_ObjectConstantData+constantOffset;std::memcpy(destination,&constants,sizeof(constants));
-        if(object.skeleton){const auto bytes=object.skeleton->asset->bones.size()*sizeof(XMFLOAT4X4);std::memcpy(destination+768,object.skeleton->matrices.data(),bytes);const auto& previous=(m_MotionHistoryValid&&objectIndex<m_PreviousBones.size()&&m_PreviousMeshes[objectIndex]==object.mesh.get())?m_PreviousBones[objectIndex]:object.skeleton->matrices;std::memcpy(destination+768+256*sizeof(XMFLOAT4X4),previous.data(),bytes);std::memcpy(destination+768+512*sizeof(XMFLOAT4X4),object.skeleton->normalMatrices.data(),bytes);std::array<float,MaxMorphTargets> weights=object.morphDefaults;auto animated=object.skeleton->animatedMorphs.find(object.morphNode);if(animated!=object.skeleton->animatedMorphs.end())weights=animated->second;for(unsigned m=0;m<MaxMorphTargets;++m){auto override=object.skeleton->morphs.find(object.morphNames[m]);if(override!=object.skeleton->morphs.end())weights[m]=override->second;}std::memcpy(destination+528,weights.data(),MaxMorphTargets*4);auto previousMorph=objectIndex<m_PreviousMorphs.size()&&m_MotionHistoryValid&&m_PreviousMeshes[objectIndex]==object.mesh.get()?m_PreviousMorphs[objectIndex]:weights;std::memcpy(destination+576,previousMorph.data(),MaxMorphTargets*4);m_CurrentMorphs[objectIndex]=weights;}
+        const UINT64 constantOffset=f.constantCursor.fetch_add(object.skeleton?SkinnedObjectConstantBytes:ObjectConstantBytes);
+        WriteObjectConstants(f, object, objectIndex, objectWorld, objectToClip, m_ClothViews[objectIndex].SizeInBytes != 0, ObjectProbeOf(object),
+            static_cast<unsigned>(objectIndex*MaterialDescriptors), true, m_ObjectConstantData+constantOffset);
         return m_ObjectConstants->GetGPUVirtualAddress() + constantOffset;
     }
 

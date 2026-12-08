@@ -1,6 +1,7 @@
 #include "EnvironmentMap.h"
 #include "HdrImage.h"
 #include "Engine/renderer/D3D12/D3D12CommandContext.h"
+#include "Engine/renderer/D3D11/D3D11Device.h"
 #include "Engine/core/Log.h"
 #include <algorithm>
 #include <cmath>
@@ -245,7 +246,7 @@ namespace e999
             }
             return pixels;
         }
-        Microsoft::WRL::ComPtr<ID3D12Resource> Upload(const D3D12Device& device,
+        Microsoft::WRL::ComPtr<ID3D12Resource> UploadD3D12(const D3D12Device& device,
             D3D12CommandContext& context, UINT size, UINT faces, UINT mipCount, const std::vector<Pixels>& data)
         {
             D3D12_RESOURCE_DESC desc{};
@@ -286,17 +287,60 @@ namespace e999
             context.UploadTexture(texture.Get(),upload.Get(),footprints);
             return texture;
         }
+        // D3D11: an immutable R32G32B32A32 texture (a cube when it has 6 faces) with every face / mip as initial data.
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> UploadD3D11(const D3D11Device& device, UINT size, UINT faces, UINT mipCount, const std::vector<Pixels>& data)
+        {
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width = desc.Height = size;
+            desc.MipLevels = mipCount;
+            desc.ArraySize = faces;
+            desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+            desc.SampleDesc.Count = 1;
+            desc.Usage = D3D11_USAGE_IMMUTABLE;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            desc.MiscFlags = faces == 6 ? D3D11_RESOURCE_MISC_TEXTURECUBE : 0;
+            if (data.size() != static_cast<size_t>(faces) * mipCount) throw std::invalid_argument("Environment upload needs every face and mip.");
+            std::vector<D3D11_SUBRESOURCE_DATA> initial(data.size());
+            for (UINT i = 0; i < static_cast<UINT>(data.size()); ++i)
+            {
+                const UINT width = std::max(1u, size >> (i % mipCount));
+                initial[i] = {data[i].data(), width * 4 * static_cast<UINT>(sizeof(float)), 0};
+            }
+            Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+            if (FAILED(device.GetDevice()->CreateTexture2D(&desc, initial.data(), texture.GetAddressOf())))
+                throw std::runtime_error("D3D11 environment texture creation failed.");
+            D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+            srv.Format = desc.Format;
+            if (faces == 6) { srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE; srv.TextureCube.MipLevels = mipCount; }
+            else { srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; srv.Texture2D.MipLevels = mipCount; }
+            Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
+            if (FAILED(device.GetDevice()->CreateShaderResourceView(texture.Get(), &srv, view.GetAddressOf())))
+                throw std::runtime_error("D3D11 environment view creation failed.");
+            return view;
+        }
     }
 
-    EnvironmentMap::EnvironmentMap(const D3D12Device& device)
+    EnvironmentMap::Uploaded EnvironmentMap::Upload(const GraphicsDevice& device, UINT size, UINT faces, UINT mipCount, const std::vector<std::vector<float>>& data)
+    {
+        Uploaded result;
+        if (device.Backend() == GraphicsBackend::D3D11) result.d3d11 = UploadD3D11(D3D11Device::From(device), size, faces, mipCount, data);
+        else
+        {
+            const auto& d3d12 = D3D12Device::From(device);
+            D3D12CommandContext context(d3d12);
+            result.d3d12 = UploadD3D12(d3d12, context, size, faces, mipCount, data);
+        }
+        return result;
+    }
+
+    EnvironmentMap::EnvironmentMap(const GraphicsDevice& device)
     {
         Log::Info("Building sky environment, GGX reflection mips and BRDF LUT...");
-        D3D12CommandContext context(device);
         auto radiance=FilteredFaces(64,7,false);
         auto irradiance=FilteredFaces(16,1,true);
-        m_Radiance=Upload(device,context,64,6,7,radiance);
-        m_Irradiance=Upload(device,context,16,6,1,irradiance);
-        m_Brdf=Upload(device,context,64,1,1,{Brdf(64)});
+        auto uploaded=Upload(device,64,6,7,radiance); m_Radiance=uploaded.d3d12; m_D3D11Radiance=uploaded.d3d11;
+        uploaded=Upload(device,16,6,1,irradiance); m_Irradiance=uploaded.d3d12; m_D3D11Irradiance=uploaded.d3d11;
+        uploaded=Upload(device,64,1,1,{Brdf(64)}); m_Brdf=uploaded.d3d12; m_D3D11Brdf=uploaded.d3d11;
         wchar_t executable[32768]{};
         const DWORD pathLength = GetModuleFileNameW(nullptr, executable, 32768);
         if (pathLength == 0 || pathLength >= 32768) throw std::runtime_error("HDRI executable path query failed.");
@@ -320,9 +364,8 @@ namespace e999
     }
 
     // GGX-filtered radiance (256, 9 mips) and diffuse irradiance cubes from an equirect panorama.
-    void EnvironmentMap::BuildHdri(const D3D12Device& device, const HdrImage& source)
+    void EnvironmentMap::BuildHdri(const GraphicsDevice& device, const HdrImage& source)
     {
-        D3D12CommandContext context(device);
         std::vector<HdrImage> image{source};
         while (image.back().width > 1 || image.back().height > 1)
         {
@@ -347,20 +390,20 @@ namespace e999
         Log::Info("Building HDRI reflection and diffuse lighting...");
         const auto radiance=FilteredFaces(256,9,false,&image);
         const auto irradiance=FilteredFaces(32,1,true,&image);
-        m_HdriRadiance = Upload(device,context,256,6,9,radiance);
-        m_HdriIrradiance = Upload(device,context,32,6,1,irradiance);
+        auto uploaded = Upload(device,256,6,9,radiance); m_HdriRadiance = uploaded.d3d12; m_D3D11HdriRadiance = uploaded.d3d11;
+        uploaded = Upload(device,32,6,1,irradiance); m_HdriIrradiance = uploaded.d3d12; m_D3D11HdriIrradiance = uploaded.d3d11;
         m_UseHdri = m_HdriWanted;
     }
 
-    void EnvironmentMap::SetImage(const D3D12Device& device, const HdrImage* image)
+    void EnvironmentMap::SetImage(const GraphicsDevice& device, const HdrImage* image)
     {
         if (image) BuildHdri(device, *image);
         else if (m_Default) BuildHdri(device, *m_Default);
-        else { m_HdriRadiance.Reset(); m_HdriIrradiance.Reset(); m_UseHdri = false; }
+        else { m_HdriRadiance.Reset(); m_HdriIrradiance.Reset(); m_D3D11HdriRadiance.Reset(); m_D3D11HdriIrradiance.Reset(); m_UseHdri = false; }
         Log::Info("Environment IBL ready.");
     }
 
-    void EnvironmentMap::BuildLocalReflection(const D3D12Device& device, const HdrImage& source)
+    void EnvironmentMap::BuildLocalReflection(const GraphicsDevice& device, const HdrImage& source)
     {
         std::vector<HdrImage> image{source};
         while (image.back().width > 1 || image.back().height > 1)
@@ -380,8 +423,7 @@ namespace e999
             image.push_back(std::move(mip));
         }
         auto radiance=FilteredFaces(256,9,false,&image);
-        D3D12CommandContext context(device);
-        m_LocalRadiance=Upload(device,context,256,6,9,radiance);
+        auto uploaded=Upload(device,256,6,9,radiance); m_LocalRadiance=uploaded.d3d12; m_D3D11LocalRadiance=uploaded.d3d11;
         m_UseLocal=true;
         Log::Info("Local raster reflection probe ready.");
     }
@@ -405,7 +447,11 @@ namespace e999
         srv.Texture2D.MipLevels=1;
         device->CreateShaderResourceView(m_Brdf.Get(),&srv,handle);
     }
+
+    void EnvironmentMap::GetD3D11Views(ID3D11ShaderResourceView* views[3]) const
+    {
+        views[0] = (m_UseLocal ? m_D3D11LocalRadiance : m_UseHdri ? m_D3D11HdriRadiance : m_D3D11Radiance).Get();
+        views[1] = (m_UseHdri ? m_D3D11HdriIrradiance : m_D3D11Irradiance).Get();
+        views[2] = m_D3D11Brdf.Get();
+    }
 }
-
-
-

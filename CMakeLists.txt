@@ -186,6 +186,8 @@ add_library(EngineRuntime STATIC
     Engine/renderer/raster/RasterShader.h
     Engine/renderer/D3D11/D3D11Device.cpp
     Engine/renderer/D3D11/D3D11Device.h
+    Engine/renderer/D3D11/D3D11Pipeline.cpp
+    Engine/renderer/D3D11/D3D11Pipeline.h
     Engine/renderer/GraphicsDevice.h
     Engine/renderer/D3D12/RasterShader.h
     Engine/renderer/resources/CubeMesh.cpp
@@ -1645,6 +1647,13 @@ if(TARGET RasterShaders)
 endif()
 add_test(NAME D3D11BackendTests COMMAND D3D11BackendTests)
 set_tests_properties(D3D11BackendTests PROPERTIES TIMEOUT 300 LABELS gpu RUN_SERIAL TRUE)
+add_executable(D3D11RenderTests Tests/D3D11RenderTests.cpp)
+target_link_libraries(D3D11RenderTests PRIVATE EngineRuntime d3dcompiler)
+if(TARGET RasterShaders)
+ add_dependencies(D3D11RenderTests RasterShaders)
+endif()
+add_test(NAME D3D11RenderTests COMMAND D3D11RenderTests)
+set_tests_properties(D3D11RenderTests PROPERTIES TIMEOUT 300 LABELS gpu RUN_SERIAL TRUE)
 add_executable(RasterMaterialMapsTests Tests/RasterMaterialMapsTests.cpp)
 target_link_libraries(RasterMaterialMapsTests PRIVATE EngineRuntime d3dcompiler)
 add_dependencies(RasterMaterialMapsTests CubeShader DxrShaders)

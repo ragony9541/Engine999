@@ -1,0 +1,215 @@
+// D3D11 raster backend, core passes (V4 D3D11 plan step 3c): the same scene (a box on a floor, a half-emissive
+// textured face, sun shadows, a shadowed spot light) rendered by D3D12Pipeline and D3D11Pipeline with the passes
+// both have (no SSAO, SSR, TAA, fog, bloom or auto exposure) must give the same image; the D3D11 image must show
+// the sun shadow and the emission map on its own.
+#include "Engine/renderer/D3D11/D3D11Pipeline.h"
+#include "Engine/renderer/D3D11/D3D11Context.h"
+#include "Engine/renderer/D3D12/D3D12Pipeline.h"
+#include "Engine/renderer/D3D12/D3D12CommandContext.h"
+#include "Engine/renderer/resources/CubeMesh.h"
+#include "Engine/renderer/resources/Texture.h"
+#include "Engine/renderer/scene/Camera.h"
+#include "Engine/world/Scene.h"
+
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <cstring>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+using namespace e999;
+using Microsoft::WRL::ComPtr;
+
+namespace
+{
+    constexpr unsigned Size = 192;
+    void Check(HRESULT result, const char* what) { if (FAILED(result)) throw std::runtime_error(what); }
+    void Need(bool ok, const std::string& message) { if (!ok) throw std::runtime_error(message); }
+
+    // A box on a floor: the box's front face is emissive on its left half (albedo texture red / grey halves).
+    Scene MakeScene(const GraphicsDevice& device, GraphicsContext& context)
+    {
+        auto cube = std::make_shared<Mesh>(device, context, std::vector<MeshVertex>(CubeMesh::Vertices.begin(), CubeMesh::Vertices.end()),
+            std::vector<std::uint16_t>(CubeMesh::Indices.begin(), CubeMesh::Indices.end()));
+        std::vector<std::uint8_t> halves;
+        for (unsigned y = 0; y < 16; ++y)
+            for (unsigned x = 0; x < 16; ++x)
+                halves.insert(halves.end(), {std::uint8_t(x < 8 ? 255 : 0), 0, 0, 255});
+        auto emission = std::make_shared<Texture>(device, context, 16, 16, halves, TextureColorSpace::SRGB);
+        Scene scene;
+        SceneObject floor;
+        floor.mesh = cube;
+        floor.transform.position = {0, -0.55f, 0};
+        floor.transform.scale = {8, 0.1f, 8};
+        floor.material.baseColor = {0.7f, 0.7f, 0.7f, 1};
+        floor.material.roughness = 0.8f;
+        scene.Add(floor);
+        SceneObject box;
+        box.mesh = cube;
+        box.material.baseColor = {0.3f, 0.35f, 0.8f, 1};
+        box.material.roughness = 0.5f;
+        box.material.emissiveColor = {2, 2, 2};
+        box.material.emissiveTexture = emission;
+        scene.Add(box);
+        Light spot;
+        spot.position = {-1.5f, 1.5f, -1.5f};
+        spot.range = 8;
+        spot.intensity = 3;
+        spot.castsShadow = true;
+        scene.AddLight(spot);
+        return scene;
+    }
+
+    template <class Pipeline> void Configure(Pipeline& pipeline)
+    {
+        pipeline.SetTaaEnabled(false); pipeline.SetBloomEnabled(false); pipeline.SetFogEnabled(false);
+        pipeline.SetAutoExposureEnabled(false); pipeline.SetSsaoEnabled(false); pipeline.SetGtaoEnabled(false); pipeline.SetSsrEnabled(false);
+        pipeline.SetExposureEV(0);
+    }
+
+    std::vector<unsigned char> RenderD3D12(const Camera& camera)
+    {
+        D3D12Device device;
+        D3D12CommandContext context(device);
+        Scene scene = MakeScene(device, context);
+        D3D12Pipeline pipeline(device, Size, Size);
+        Configure(pipeline);
+        D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC desc{}; desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; desc.Width = desc.Height = Size; desc.DepthOrArraySize = desc.MipLevels = 1;
+        desc.SampleDesc.Count = 1; desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        ComPtr<ID3D12Resource> target;
+        Check(device.GetDevice()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&target)), "D3D12 target");
+        D3D12_DESCRIPTOR_HEAP_DESC h{}; h.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; h.NumDescriptors = 1;
+        ComPtr<ID3D12DescriptorHeap> rtvs; Check(device.GetDevice()->CreateDescriptorHeap(&h, IID_PPV_ARGS(&rtvs)), "D3D12 RTV heap");
+        const auto rtv = rtvs->GetCPUDescriptorHandleForHeapStart();
+        D3D12_RENDER_TARGET_VIEW_DESC view{}; view.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB; view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+        device.GetDevice()->CreateRenderTargetView(target.Get(), &view, rtv);
+        const float clear[4] = {0, 0, 0, 1};
+        for (int frame = 0; frame < 3; ++frame)
+            context.RenderScene(target.Get(), rtv, clear, pipeline, scene, camera.GetViewProjection(1), camera.GetPosition());
+        context.WaitForGpu();
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{}; UINT64 bytes = 0;
+        device.GetDevice()->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &bytes);
+        heap.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC buffer{}; buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; buffer.Width = bytes; buffer.Height = buffer.DepthOrArraySize = buffer.MipLevels = 1;
+        buffer.SampleDesc.Count = 1; buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        ComPtr<ID3D12Resource> readback;
+        Check(device.GetDevice()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback)), "D3D12 readback");
+        context.ExecuteCompute([&](ID3D12GraphicsCommandList* list)
+        {
+            D3D12_RESOURCE_BARRIER b{}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b.Transition = {target.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE};
+            list->ResourceBarrier(1, &b);
+            D3D12_TEXTURE_COPY_LOCATION from{}, to{};
+            from.pResource = target.Get(); from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            to.pResource = readback.Get(); to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; to.PlacedFootprint = footprint;
+            list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+            std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+            list->ResourceBarrier(1, &b);
+        });
+        void* data = nullptr; const D3D12_RANGE range{0, SIZE_T(bytes)};
+        Check(readback->Map(0, &range, &data), "D3D12 map");
+        std::vector<unsigned char> pixels(Size * Size * 4);
+        for (unsigned y = 0; y < Size; ++y)
+            std::memcpy(pixels.data() + y * Size * 4, static_cast<unsigned char*>(data) + footprint.Offset + y * footprint.Footprint.RowPitch, Size * 4);
+        readback->Unmap(0, nullptr);
+        return pixels;
+    }
+
+    std::vector<unsigned char> RenderD3D11(const Camera& camera, unsigned& draws)
+    {
+        D3D11Device device(true);
+        D3D11Context context(device);
+        Scene scene = MakeScene(device, context);
+        D3D11Pipeline pipeline(device, Size, Size);
+        Configure(pipeline);
+        D3D11_TEXTURE2D_DESC desc{}; desc.Width = desc.Height = Size; desc.MipLevels = desc.ArraySize = 1; desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        desc.SampleDesc.Count = 1; desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        ComPtr<ID3D11Texture2D> target; Check(device.GetDevice()->CreateTexture2D(&desc, nullptr, &target), "D3D11 target");
+        ComPtr<ID3D11RenderTargetView> rtv; Check(device.GetDevice()->CreateRenderTargetView(target.Get(), nullptr, &rtv), "D3D11 RTV");
+        for (int frame = 0; frame < 3; ++frame)
+            pipeline.DrawScene(rtv.Get(), scene, camera.GetViewProjection(1), camera.GetPosition());
+        draws = pipeline.GetDrawCount();
+        desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> staging; Check(device.GetDevice()->CreateTexture2D(&desc, nullptr, &staging), "D3D11 staging");
+        device.GetContext()->CopyResource(staging.Get(), target.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{}; Check(device.GetContext()->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "D3D11 map");
+        std::vector<unsigned char> pixels(Size * Size * 4);
+        for (unsigned y = 0; y < Size; ++y)
+            std::memcpy(pixels.data() + y * Size * 4, static_cast<unsigned char*>(mapped.pData) + y * mapped.RowPitch, Size * 4);
+        device.GetContext()->Unmap(staging.Get(), 0);
+        // Debug layer: any error message fails the test.
+        ComPtr<ID3D11InfoQueue> messages;
+        if (SUCCEEDED(device.GetDevice()->QueryInterface(IID_PPV_ARGS(&messages))))
+            for (UINT64 i = 0; i < messages->GetNumStoredMessagesAllowedByRetrievalFilter(); ++i)
+            {
+                SIZE_T bytes = 0; messages->GetMessage(i, nullptr, &bytes);
+                std::vector<unsigned char> storage(bytes);
+                auto* message = reinterpret_cast<D3D11_MESSAGE*>(storage.data());
+                Check(messages->GetMessage(i, message, &bytes), "D3D11 message");
+                if (message->Severity <= D3D11_MESSAGE_SEVERITY_ERROR) throw std::runtime_error(std::string("D3D11 debug layer: ") + message->pDescription);
+            }
+        return pixels;
+    }
+
+    double Mean(const std::vector<unsigned char>& pixels, unsigned x0, unsigned y0, unsigned x1, unsigned y1, int channel)
+    {
+        double sum = 0; unsigned n = 0;
+        for (unsigned y = y0; y < y1; ++y) for (unsigned x = x0; x < x1; ++x) { sum += pixels[(y * Size + x) * 4 + channel]; ++n; }
+        return sum / n;
+    }
+}
+
+int main()
+{
+    try
+    {
+        std::cout.setf(std::ios::unitbuf);
+        Camera camera;
+        camera.LookAt({1.2f, 2.2f, -3.2f}, {0, -0.2f, 0});
+        const auto reference = RenderD3D12(camera);
+        unsigned draws = 0;
+        const auto image = RenderD3D11(camera, draws);
+        // E999_D3D11_DUMP=<folder>: raw RGBA (Size x Size) of both images for inspection.
+        if (const char* dump = std::getenv("E999_D3D11_DUMP"))
+            for (const auto& [name, pixels] : {std::pair{"d3d12.rgba", &reference}, std::pair{"d3d11.rgba", &image}})
+            {
+                std::ofstream file(std::filesystem::path(dump) / name, std::ios::binary);
+                file.write(reinterpret_cast<const char*>(pixels->data()), static_cast<std::streamsize>(pixels->size()));
+            }
+        double difference = 0, peak = 0;
+        unsigned large = 0;
+        for (std::size_t i = 0; i < image.size(); ++i)
+        {
+            if (i % 4 == 3) continue;
+            const double d = std::abs(int(image[i]) - int(reference[i]));
+            difference += d; peak = std::max(peak, d);
+            if (d > 24) ++large;
+        }
+        difference /= Size * Size * 3;
+        // Contrast of the D3D11 image: shadowed floor against lit floor, the emissive half against the plain half.
+        double lo = 255, hi = 0;
+        for (unsigned y = 8; y + 8 < Size; y += 8)
+            for (unsigned x = 8; x + 8 < Size; x += 8)
+            {
+                const double g = Mean(image, x - 4, y - 4, x + 4, y + 4, 1);
+                lo = std::min(lo, g); hi = std::max(hi, g);
+            }
+        std::cout << "D3D11 vs D3D12 raster: mean difference " << difference << "/255, peak " << peak << ", pixels over 24: " << large
+                  << ", D3D11 green range " << lo << ".." << hi << ", draws " << draws << '\n';
+        Need(draws >= 2, "D3D11 drew too few objects");
+        Need(hi - lo > 60, "D3D11 image has no contrast (shadows / lighting missing)");
+        Need(difference < 2.0, "D3D11 image differs from D3D12");
+        Need(large < Size * Size * 3 / 200, "D3D11 image has large local differences from D3D12");
+        std::cout << "D3D11RenderTests passed\n";
+        return 0;
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << "D3D11RenderTests failed: " << error.what() << '\n';
+        return 1;
+    }
+}

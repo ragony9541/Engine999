@@ -4,6 +4,7 @@
 #include "Engine/renderer/scene/Light.h"
 #include "Engine/renderer/scene/Visibility.h"
 #include "Engine/core/Parallel.h"
+#include "Engine/renderer/resources/Mesh.h"
 
 #include <cfloat>
 #include <cstdlib>
@@ -420,4 +421,145 @@ namespace e999
         f.projectedDecals.count = {float(count), 0, 0, 0};
         f.projectedDecalCount = count;
     }
-}
+
+    void RasterRenderer::WriteObjectConstants(const RasterPlan& f, const SceneObject& object, std::size_t objectIndex, const DirectX::XMMATRIX& objectWorld,
+        const DirectX::XMMATRIX& objectToClip, bool clothDraw, bool objectProbe, unsigned materialSlot, bool screenSpace, unsigned char* destination)
+    {
+        using namespace DirectX;
+        const XMFLOAT3& cameraPosition = f.cameraPosition;
+        const XMFLOAT4X4& viewProjection = f.viewProjection;
+        const XMMATRIX lightViewProjection = XMLoadFloat4x4(&f.lightViewProjection);
+        const auto& frameNormals = f.frameNormals;
+        const auto& material = object.material;
+        struct ObjectConstants
+        {
+            XMFLOAT4X4 transform;
+            XMFLOAT4X4 normalTransform;
+            XMFLOAT4X4 shadowTransform;
+            XMFLOAT4X4 world;
+            XMFLOAT4 baseColor;
+            XMFLOAT4 textureSettings;
+            XMFLOAT4 materialSettings;
+            XMFLOAT4 cameraPosition;
+            XMFLOAT4 glassSettings;
+            XMFLOAT4X4 sceneViewProjection;
+            XMFLOAT4 emissive;
+            XMFLOAT4X4 previousWorldViewProjection;
+            XMFLOAT4 subsurface;
+            XMFLOAT4 wind;
+            XMFLOAT4 characterSettings,morphWeights[3],previousMorphWeights[3];XMFLOAT4 mapSettings;XMFLOAT4 characterPadding[8];
+        } constants;std::memset(&constants,0,768);
+        static_assert(sizeof(ObjectConstants) == 768);
+        XMStoreFloat4x4(&constants.transform, objectToClip);
+        constants.normalTransform = frameNormals[objectIndex];
+        XMStoreFloat4x4(&constants.shadowTransform, objectWorld * lightViewProjection);
+        XMStoreFloat4x4(&constants.world, objectWorld);
+        // Pixel shaders always have a valid profile record, including ordinary static draws.
+        constants.characterSettings={float(material.characterType),material.characterType>=4?material.scatter:m_SubsurfaceEnabled?material.scatter:0.f,material.wetness,material.anisotropy};
+        constants.mapSettings={std::clamp(material.occlusionStrength,0.f,1.f),std::isfinite(material.heightScale)?std::clamp(material.heightScale,0.f,.2f):0.f,0,0};
+        constants.characterPadding[0].x=clothDraw?1.f:0.f; // cloth: vertex slot 2 holds the simulated vertices
+        constants.characterPadding[0].y=material.characterType==4?std::clamp(material.outline,0.f,.02f):0.f; // toon outline width (m)
+        constants.characterPadding[0].z=material.characterType==4&&material.toonFace?(material.toonFaceSdf&&material.heightTexture?2.f:1.f):0.f; // 2: face shadow map in the height slot
+        constants.characterPadding[1]={material.sheerSkin.x,material.sheerSkin.y,material.sheerSkin.z,0}; // sheer fabric: skin colour under it
+        constants.characterPadding[5]={float(material.detail),material.detailScale,std::clamp(material.detailStrength,0.f,1.f),0}; // procedural micro normal
+        {// Layer lobes (Raster): [6] clear coat, coat roughness, sheen roughness, sheen colour (R8G8B8 bits); [7] anisotropy strength,
+         // rotation, detail map repeats, detail map strength; [5].w wrinkle weight; [1].w layer map flags (1 coat, 2 sheen, 4 anisotropy, 8 detail, 16 wrinkle).
+         UINT sheen=0;for(int c=0;c<3;++c)sheen|=UINT(std::lround(std::clamp((&material.sheenColor.x)[c],0.f,1.f)*255))<<(8*c);float sheenBits;std::memcpy(&sheenBits,&sheen,4);
+         constants.characterPadding[6]={std::clamp(material.clearcoat,0.f,1.f),std::clamp(material.clearcoatRoughness,0.f,1.f),std::clamp(material.sheenRoughness,.07f,1.f),sheenBits};
+         constants.characterPadding[7]={std::clamp(material.anisotropyStrength,0.f,1.f),std::isfinite(material.anisotropyRotation)?material.anisotropyRotation:0.f,std::clamp(material.detailMapScale,.01f,10000.f),std::clamp(material.detailMapStrength,0.f,1.f)};
+         constants.characterPadding[5].w=std::clamp(material.wrinkleWeight,0.f,1.f);
+         constants.characterPadding[1].w=float((material.coatTexture?1:0)|(material.sheenTexture?2:0)|(material.anisotropyTexture?4:0)|(material.detailTexture?8:0)|(material.wrinkleTexture?16:0)|(material.coatTexture&&material.coatNormal?32:0));}
+        constants.characterPadding[0].w=material.characterType==4&&material.toonHair?1.f:0.f;if(material.characterType==4&&material.toonFace){constants.characterPadding[2]=material.faceCenter;constants.characterPadding[3]={material.faceForward.x,material.faceForward.y,material.faceForward.z,0};constants.characterPadding[4]={material.faceUp.x,material.faceUp.y,material.faceUp.z,0};}
+        constants.baseColor = material.baseColor;
+        constants.wind = {static_cast<float>(m_WindTime),
+            static_cast<float>(m_MotionHistoryValid ? m_PreviousWindTime : m_WindTime),
+            m_WindEnabled ? std::clamp(material.windStrength,0.0f,0.5f) : 0.0f, material.windPhase};
+        constants.subsurface = {std::clamp(material.subsurfaceColor.x,0.0f,1.0f),
+            std::clamp(material.subsurfaceColor.y,0.0f,1.0f), std::clamp(material.subsurfaceColor.z,0.0f,1.0f),
+            m_SubsurfaceEnabled ? std::clamp(material.subsurfaceStrength,0.0f,1.0f) : 0.0f};
+        const UINT textureFlags = (material.albedoTexture ? 1u : 0u) | (material.normalTexture ? 2u : 0u)
+            | (material.roughnessTexture ? 4u : 0u) | (material.metallicTexture ? 8u : 0u) | (material.alphaMasked ? 16u : 0u) | (objectProbe ? 64u : 0u) | (object.receivesDecals ? 128u : 0u) | (material.characterType?1024u:0u) | (material.emissiveTexture?4096u:0u) | (material.occlusionTexture?8192u:0u) | (material.heightTexture&&material.heightScale>0?16384u:0u);
+        constants.textureSettings = { material.uvScale.x, material.uvScale.y, static_cast<float>(textureFlags), screenSpace && m_SsaoEnabled ? 1.0f : 0.0f };
+        if(screenSpace && m_DepthPrepassReuse && (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled) && !material.alphaBlend)
+            constants.textureSettings.z=static_cast<float>(textureFlags|512u);
+        constants.materialSettings = { std::clamp(material.roughness, 0.045f, 1.0f),
+            std::clamp(material.metallic, 0.0f, 1.0f), std::max(0.0f, material.normalStrength), std::clamp(material.alphaCutoff, 0.001f, 1.0f) };
+        constants.cameraPosition = { cameraPosition.x, cameraPosition.y, cameraPosition.z, 1 };
+        constants.glassSettings = { std::clamp(material.indexOfRefraction, 1.0f, 2.5f),
+            std::clamp(material.transmission, 0.0f, 1.0f), std::max(0.0f, material.thickness),
+            (m_MotionHistoryValid && m_PreviousMeshes[objectIndex]!=object.mesh.get()) ? 2.0f : material.Transparent() ? 1.0f : 0.0f };
+        constants.sceneViewProjection = viewProjection;
+        constants.emissive = {material.emissiveColor.x, material.emissiveColor.y, material.emissiveColor.z, static_cast<float>(objectIndex+1)*(object.allowSelfReflection ? -1.0f : 1.0f)};
+        const auto previousWorld = m_MotionHistoryValid ? XMLoadFloat4x4(&m_PreviousWorlds[objectIndex]) : objectWorld;
+        const auto previousCamera = XMLoadFloat4x4(m_MotionHistoryValid ? &m_PreviousViewProjection : &viewProjection);
+        XMStoreFloat4x4(&constants.previousWorldViewProjection, previousWorld * previousCamera);
+        std::memcpy(&constants.characterPadding[3].w,&materialSlot,4); // material slot (D3D12 bindless table)
+        std::memcpy(destination,&constants,sizeof(constants));
+        if(object.skeleton){const auto bytes=object.skeleton->asset->bones.size()*sizeof(XMFLOAT4X4);std::memcpy(destination+768,object.skeleton->matrices.data(),bytes);const auto& previous=(m_MotionHistoryValid&&objectIndex<m_PreviousBones.size()&&m_PreviousMeshes[objectIndex]==object.mesh.get())?m_PreviousBones[objectIndex]:object.skeleton->matrices;std::memcpy(destination+768+256*sizeof(XMFLOAT4X4),previous.data(),bytes);std::memcpy(destination+768+512*sizeof(XMFLOAT4X4),object.skeleton->normalMatrices.data(),bytes);std::array<float,MaxMorphTargets> weights=object.morphDefaults;auto animated=object.skeleton->animatedMorphs.find(object.morphNode);if(animated!=object.skeleton->animatedMorphs.end())weights=animated->second;for(unsigned m=0;m<MaxMorphTargets;++m){auto override=object.skeleton->morphs.find(object.morphNames[m]);if(override!=object.skeleton->morphs.end())weights[m]=override->second;}std::memcpy(destination+528,weights.data(),MaxMorphTargets*4);auto previousMorph=objectIndex<m_PreviousMorphs.size()&&m_MotionHistoryValid&&m_PreviousMeshes[objectIndex]==object.mesh.get()?m_PreviousMorphs[objectIndex]:weights;std::memcpy(destination+576,previousMorph.data(),MaxMorphTargets*4);m_CurrentMorphs[objectIndex]=weights;}
+    }
+
+    void RasterRenderer::FinishHistory(RasterPlan& f)
+    {
+        const auto& frameObjects = f.frameObjects;
+        m_PreviousWorlds.resize(frameObjects.size());
+        m_PreviousMorphs=m_CurrentMorphs;m_PreviousMeshes.resize(frameObjects.size());m_PreviousBones.resize(frameObjects.size());
+        for (std::size_t i = 0; i < frameObjects.size(); ++i)
+        {
+            m_PreviousWorlds[i] = f.frameWorlds[i];
+            m_PreviousMeshes[i] = frameObjects[i].mesh.get();if(frameObjects[i].skeleton)m_PreviousBones[i]=frameObjects[i].skeleton->matrices;
+        }
+        m_PreviousViewProjection = f.viewProjection;
+        m_PreviousJitterUv = f.jitterUv;
+        m_PreviousUnjittered = f.unjitteredViewProjection;
+        m_PreviousCamera = f.cameraPosition;
+        m_PreviousScene = &f.scene;
+        m_PreviousWindTime = m_WindTime;
+        m_MotionHistoryValid = m_TaaEnabled || m_MotionDebug;
+        m_TaaHistoryValid = m_TaaEnabled;
+        if (m_TaaEnabled) ++m_TaaFrame;
+    }
+
+    std::uint64_t RasterRenderer::ShadowCasterSignature(const RasterPlan& f) const
+    {
+        const Scene& scene = f.scene;
+        const auto& frameObjects = f.frameObjects;
+        const auto& frameWorlds = f.frameWorlds;
+        std::uint64_t casterSignature = 14695981039346656037ull;
+        // Eight bytes per step (byte-wise FNV cost ~1 ms a frame on 9000 casters).
+        const auto hashBytes = [&](const void* data, size_t size)
+        {
+            const auto* bytes=static_cast<const unsigned char*>(data);
+            size_t i=0;
+            for (;i+8<=size;i+=8) { std::uint64_t word; std::memcpy(&word,bytes+i,8); casterSignature=(casterSignature^word)*1099511628211ull; casterSignature^=casterSignature>>29; }
+            for (;i<size;++i) { casterSignature^=bytes[i]; casterSignature*=1099511628211ull; }
+        };
+        const auto hashCaster = [&](const auto& value) { hashBytes(&value, sizeof(value)); };
+        hashCaster(reinterpret_cast<std::uintptr_t>(&scene));
+        for (size_t i=0;i<frameObjects.size();++i)
+        {
+            const auto& object=frameObjects[i];
+            if (!object.castsShadow || object.hidden || object.material.glass) continue;
+            const auto& material=object.material;
+            hashCaster(i);
+            hashCaster(reinterpret_cast<std::uintptr_t>(object.mesh.get()));
+            hashCaster(frameWorlds[i]);
+            hashCaster(material.doubleSided); hashCaster(material.AlphaTested());
+            if (material.AlphaTested())
+            {
+                hashCaster(reinterpret_cast<std::uintptr_t>(material.albedoTexture.get()));
+                hashCaster(material.baseColor.w); hashCaster(material.alphaCutoff); hashCaster(material.uvScale);
+            }
+            const float wind=m_WindEnabled ? material.windStrength : 0;
+            hashCaster(wind);
+            if (wind>0) { hashCaster(material.windPhase); hashCaster(m_WindTime); }
+            if (object.cloth) hashCaster(object.cloth->revision);
+            if (object.particles) hashCaster(object.particles->revision);
+            if (object.skeleton)
+            {
+                hashBytes(object.skeleton->matrices.data(), object.skeleton->matrices.size()*sizeof(object.skeleton->matrices[0]));
+                for (const auto& [name,weight] : object.skeleton->morphs) hashCaster(weight);
+                for (const auto& [node,weights] : object.skeleton->animatedMorphs) hashBytes(weights.data(), sizeof(weights));
+            }
+        }
+        return casterSignature;
+    }}

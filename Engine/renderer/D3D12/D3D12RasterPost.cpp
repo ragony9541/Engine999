@@ -243,31 +243,10 @@ namespace e999
 
     void D3D12Pipeline::FinishFrame(RasterFrame& f)
     {
-        using namespace DirectX;
-        const Scene& scene = f.scene;
-        const XMFLOAT4X4& unjitteredViewProjection = f.unjitteredViewProjection;
-        const XMFLOAT3& cameraPosition = f.cameraPosition;
-        const auto& frameObjects = f.frameObjects;
-        XMFLOAT4X4& viewProjection = f.viewProjection;
-        XMFLOAT2& jitterUv = f.jitterUv;
-        auto& frameWorlds = f.frameWorlds;
         const auto cpuMark = [&](size_t stage) { CpuMark(f, stage); };
-        m_PreviousWorlds.resize(frameObjects.size());
-        m_PreviousMorphs=m_CurrentMorphs;m_PreviousMeshes.resize(frameObjects.size());m_PreviousBones.resize(frameObjects.size());
-        for (size_t i = 0; i < frameObjects.size(); ++i)
-        {
-            m_PreviousWorlds[i] = frameWorlds[i];
-            m_PreviousMeshes[i] = frameObjects[i].mesh.get();if(frameObjects[i].skeleton)m_PreviousBones[i]=frameObjects[i].skeleton->matrices;
-        }
-        m_PreviousViewProjection = viewProjection;
-        m_PreviousJitterUv = jitterUv;
-        m_PreviousUnjittered = unjitteredViewProjection;
-        m_PreviousCamera = cameraPosition;
-        m_PreviousScene = &scene;
-        m_PreviousWindTime = m_WindTime;
-        m_MotionHistoryValid = m_TaaEnabled || m_MotionDebug;
-        m_TaaHistoryValid = m_TaaEnabled;
-        if (m_TaaEnabled) { ++m_TaaFrame; m_TaaWrite = 1 - m_TaaWrite; }
+        FinishHistory(f);
+
+        if (m_TaaEnabled) m_TaaWrite = 1 - m_TaaWrite;
         cpuMark(5);
     }
 }

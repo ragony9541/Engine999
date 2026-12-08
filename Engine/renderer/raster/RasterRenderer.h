@@ -201,6 +201,22 @@ namespace e999
         void PlanView(RasterPlan& f);
         // E999_FRAME_PROFILE: CPU time of the recording stages (0 lod+occlusion .. 5 history), printed every 2 s.
         void CpuMark(RasterPlan& f, std::size_t stage);
+        // Object constants (Cube.hlsl Transform, b0): ObjectConstantBytes, or SkinnedObjectConstantBytes with bones at
+        // +768, previous bones at +768+256*64, normal matrices at +768+512*64 (morph weights at 528 / 576).
+        static constexpr unsigned ObjectConstantBytes = 768, SkinnedObjectConstantBytes = 50176;
+        // Writes one object's constants to destination (safe for different objects in parallel). clothDraw: vertex slot 2
+        // holds simulated vertices; materialSlot: the object's first map in a bindless table (0 without one);
+        // screenSpace: the SSAO / depth prepass inputs exist (false = shaders use no AO and draw with depth writes).
+        void WriteObjectConstants(const RasterPlan& f, const SceneObject& object, std::size_t objectIndex, const DirectX::XMMATRIX& objectWorld,
+            const DirectX::XMMATRIX& objectToClip, bool clothDraw, bool objectProbe, unsigned materialSlot, bool screenSpace, unsigned char* destination);
+        // The history the next frame reads (motion vectors, TAA): worlds, meshes, bones, morphs, view, jitter.
+        void FinishHistory(RasterPlan& f);
+        // Hash of everything that changes a shadow depth map (meshes, transforms, alpha masks, wind, skinned poses):
+        // a cached cascade or local slice is re-rendered only when it or the map's matrix changed.
+        std::uint64_t ShadowCasterSignature(const RasterPlan& f) const;
+        std::vector<std::array<float,MaxMorphTargets>> m_PreviousMorphs, m_CurrentMorphs;
+        std::vector<const void*> m_PreviousMeshes;
+        std::vector<std::array<DirectX::XMFLOAT4X4,256>> m_PreviousBones;
 
         bool m_DynamicProbeEnabled = false;
         unsigned m_DynamicProbeUpdates = 0;

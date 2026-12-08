@@ -70,43 +70,7 @@ namespace e999
         // Shadow casters: everything that changes a shadow depth map (meshes, transforms, alpha masks,
         // wind, skinned poses). Cascades and local shadow slices are re-rendered only when it or their
         // matrix changed.
-        std::uint64_t casterSignature = 14695981039346656037ull;
-        // Eight bytes per step (byte-wise FNV cost ~1 ms a frame on 9000 casters).
-        const auto hashBytes = [&](const void* data, size_t size)
-        {
-            const auto* bytes=static_cast<const unsigned char*>(data);
-            size_t i=0;
-            for (;i+8<=size;i+=8) { std::uint64_t word; std::memcpy(&word,bytes+i,8); casterSignature=(casterSignature^word)*1099511628211ull; casterSignature^=casterSignature>>29; }
-            for (;i<size;++i) { casterSignature^=bytes[i]; casterSignature*=1099511628211ull; }
-        };
-        const auto hashCaster = [&](const auto& value) { hashBytes(&value, sizeof(value)); };
-        hashCaster(reinterpret_cast<std::uintptr_t>(&scene));
-        for (size_t i=0;i<frameObjects.size();++i)
-        {
-            const auto& object=frameObjects[i];
-            if (!object.castsShadow || object.hidden || object.material.glass) continue;
-            const auto& material=object.material;
-            hashCaster(i);
-            hashCaster(reinterpret_cast<std::uintptr_t>(object.mesh.get()));
-            hashCaster(frameWorlds[i]);
-            hashCaster(material.doubleSided); hashCaster(material.AlphaTested());
-            if (material.AlphaTested())
-            {
-                hashCaster(reinterpret_cast<std::uintptr_t>(material.albedoTexture.get()));
-                hashCaster(material.baseColor.w); hashCaster(material.alphaCutoff); hashCaster(material.uvScale);
-            }
-            const float wind=m_WindEnabled ? material.windStrength : 0;
-            hashCaster(wind);
-            if (wind>0) { hashCaster(material.windPhase); hashCaster(m_WindTime); }
-            if (object.cloth) hashCaster(object.cloth->revision);
-            if (object.particles) hashCaster(object.particles->revision);
-            if (object.skeleton)
-            {
-                hashBytes(object.skeleton->matrices.data(), object.skeleton->matrices.size()*sizeof(object.skeleton->matrices[0]));
-                for (const auto& [name,weight] : object.skeleton->morphs) hashCaster(weight);
-                for (const auto& [node,weights] : object.skeleton->animatedMorphs) hashBytes(weights.data(), sizeof(weights));
-            }
-        }
+        const std::uint64_t casterSignature = ShadowCasterSignature(f);
         const auto shadowState = [&](const SceneObject& object)
         {
             const auto& material = object.material;
