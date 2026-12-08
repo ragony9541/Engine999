@@ -320,6 +320,8 @@ namespace e999
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_ShadowDsvHeap;
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_ShadowSrvHeap;
         static constexpr UINT ShadowSize = 4096;
+        // Prepass geometry for SSAO / SSR (Cube.hlsl PackGeometry): view depth, octahedral normal, object id in 8 bytes.
+        static constexpr DXGI_FORMAT AoGeometryFormat = DXGI_FORMAT_R32G32_UINT;
         UINT m_Width;
         UINT m_Height;
     };

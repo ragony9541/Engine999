@@ -461,7 +461,7 @@ namespace e999
 
         shadowPipeline.PS = {};
         shadowPipeline.NumRenderTargets = 1;
-        shadowPipeline.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        shadowPipeline.RTVFormats[0] = AoGeometryFormat;
         shadowPipeline.RasterizerState.DepthBias = 0;
         shadowPipeline.RasterizerState.SlopeScaledDepthBias = 0;
         shadowPipeline.RasterizerState.CullMode = pipeline.RasterizerState.CullMode;
@@ -618,7 +618,7 @@ namespace e999
         Check(m_Device->CreateDescriptorHeap(&aoHeap,IID_PPV_ARGS(m_AoRtv.GetAddressOf())),"AO RTV heap failed.");
         auto aoRtv = m_AoRtv->GetCPUDescriptorHandleForHeapStart();
         auto aoDesc = hdr;
-        aoDesc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        aoDesc.Format = AoGeometryFormat;
         D3D12_CLEAR_VALUE aoClear{};
         aoClear.Format = aoDesc.Format;
         Check(m_Device->CreateCommittedResource(&properties,D3D12_HEAP_FLAG_NONE,&aoDesc,
@@ -1154,7 +1154,7 @@ namespace e999
         srv.Texture2D.MipLevels = 1;
         m_Device->CreateShaderResourceView(m_HalfFogTexture.Get(),&srv,handle);
         handle.ptr += m_SrvDescriptorSize;
-        srv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        srv.Format = AoGeometryFormat;
         m_Device->CreateShaderResourceView(m_AoGeometry.Get(),&srv,handle);
         srv.Format = DXGI_FORMAT_R16_FLOAT;
         for (const auto& target : m_Ao)

@@ -52,7 +52,7 @@ Texture2D<float4> sceneColor : register(t8);
 Texture2D<float> sceneDepth : register(t9);
 Texture2DArray<float> localShadowMap : register(t10);
 Texture2D<float4> halfFog : register(t11);
-Texture2D<float4> aoGeometry : register(t12);
+Texture2D<uint2> aoGeometry : register(t12); // PackGeometry: read with LoadGeometry
 Texture2D<float> aoRaw : register(t13);
 Texture2D<float> aoFiltered : register(t14);
 SamplerState environmentSampler : register(s2);
@@ -891,6 +891,24 @@ float3 DecodeGeometryNormal(float2 p)
     n.xy+=float2(n.x>=0 ? -t : t,n.y>=0 ? -t : t);
     return normalize(n);
 }
+// Prepass geometry (R32G32_UINT, 8 bytes): x = view depth (float, top 24 bits) | object id bits 8..15,
+// y = octahedral normal (12 + 12 bits) | object id bits 0..7. Object ids wrap to 1..65535 (0 = nothing drawn).
+uint GeometryObjectId(float id)
+{
+    return id>0.5 ? (uint(id+0.5)-1)%65535u+1u : 0u;
+}
+uint2 PackGeometry(float3 n, float viewDepth, float id)
+{
+    const uint2 q=uint2(round(saturate(EncodeGeometryNormal(n)*0.5+0.5)*4095));
+    const uint object=GeometryObjectId(id);
+    return uint2((asuint(max(viewDepth,0))&0xFFFFFF00u)|(object>>8),(q.x<<20)|(q.y<<8)|(object&255u));
+}
+// The unpacked record: (octahedral normal, view depth, object id).
+float4 LoadGeometry(int3 pixel)
+{
+    const uint2 g=aoGeometry.Load(pixel);
+    return float4(float2(g.y>>20,(g.y>>8)&4095u)/4095*2-1,asfloat(g.x&0xFFFFFF00u),float(((g.x&255u)<<8)|(g.y&255u)));
+}
 
 float ComputeAmbientVisibility(float3 position, float3 n)
 {
@@ -1012,7 +1030,7 @@ float SsaoPS(SkyInput input) : SV_TARGET
     uint fullWidth,fullHeight;
     sceneDepth.GetDimensions(fullWidth,fullHeight);
     int2 pixel = min(int2(input.position.xy)*2+1,int2(fullWidth,fullHeight)-1);
-    float4 geometry = aoGeometry.Load(int3(pixel,0));
+    float4 geometry = LoadGeometry(int3(pixel,0));
     if (geometry.w <= 0) return 1;
     uint width, height;
     sceneDepth.GetDimensions(width,height);
@@ -1029,7 +1047,7 @@ float SsaoBlurPS(SkyInput input) : SV_TARGET
     uint fullWidth,fullHeight;
     aoGeometry.GetDimensions(fullWidth,fullHeight);
     int2 fullLimit=int2(fullWidth,fullHeight)-1;
-    float4 center = aoGeometry.Load(int3(min(pixel*2+1,fullLimit),0));
+    float4 center = LoadGeometry(int3(min(pixel*2+1,fullLimit),0));
     if (center.w <= 0) return 1;
     uint width,height;
     aoRaw.GetDimensions(width,height);
@@ -1039,7 +1057,7 @@ float SsaoBlurPS(SkyInput input) : SV_TARGET
     {
         if (aoKernelOptions.y <= 16 && (abs(x)>1 || abs(y)>1)) continue;
         int2 q = clamp(pixel+int2(x,y),int2(0,0),int2(width-1,height-1));
-        float4 neighbor = aoGeometry.Load(int3(min(q*2+1,fullLimit),0));
+        float4 neighbor = LoadGeometry(int3(min(q*2+1,fullLimit),0));
         float normalWeight=saturate(dot(DecodeGeometryNormal(center.xy),DecodeGeometryNormal(neighbor.xy)));
         normalWeight*=normalWeight;
         normalWeight*=normalWeight;
@@ -1072,7 +1090,7 @@ float AmbientVisibility(PixelInput input, float3 n)
     [unroll] for (int x=0;x<2;++x)
     {
         int2 q=clamp(base+int2(x,y),int2(0,0),int2(width,height)-1);
-        float4 geometry=aoGeometry.Load(int3(min(q*2+1,int2(fullWidth,fullHeight)-1),0));
+        float4 geometry=LoadGeometry(int3(min(q*2+1,int2(fullWidth,fullHeight)-1),0));
         float agreement=abs(geometry.z-input.currentPosition.w)/max(0.025,input.currentPosition.w*0.01);
         float normalWeight=saturate(dot(DecodeGeometryNormal(geometry.xy),n));
         normalWeight*=normalWeight;
@@ -1174,7 +1192,7 @@ float4 ScreenReflection(float3 position, float3 normal, float3 ray, float roughn
                 uint width,height;
                 sceneColor.GetDimensions(width,height);
                 int2 hitPixel = min(int2(hitUv*float2(width,height)),int2(width-1,height-1));
-                float4 hitGeometry=aoGeometry.Load(int3(hitPixel,0));
+                float4 hitGeometry=LoadGeometry(int3(hitPixel,0));
                 float hitObject=hitGeometry.w;
                 if (selfObject>0 && abs(hitObject-selfObject)<0.5) return 0;
                 float3 surface = ReflectionSurfacePosition(hitPixel,uint2(width,height));
@@ -1212,8 +1230,8 @@ float4 ScreenReflection(float3 position, float3 normal, float3 ray, float roughn
                     int2 offset=axis==0 ? int2(1,0) : int2(0,1);
                     int2 a=clamp(hitPixel+offset,int2(0,0),int2(width-1,height-1));
                     int2 b=clamp(hitPixel-offset,int2(0,0),int2(width-1,height-1));
-                    float za=aoGeometry.Load(int3(a,0)).z;
-                    float zb=aoGeometry.Load(int3(b,0)).z;
+                    float za=LoadGeometry(int3(a,0)).z;
+                    float zb=LoadGeometry(int3(b,0)).z;
                     float discontinuity=max(abs(za-centerZ),abs(zb-centerZ));
                     depthStability*=1-smoothstep(0.03,0.15,discontinuity);
                 }
@@ -1260,7 +1278,7 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool fastPass, out Reflect
     // first-surface behavior for exactly coplanar overlapping objects.
     [branch] if (((uint)textureSettings.z & 512u)!=0)
     {
-        if(abs(aoGeometry.Load(int3(int2(input.position.xy),0)).w-abs(emissive.w))>0.5) discard;
+        if(abs(LoadGeometry(int3(int2(input.position.xy),0)).w-float(GeometryObjectId(abs(emissive.w))))>0.5) discard;
     }
     uint flags = (uint)textureSettings.z;
     [branch] if ((flags & 16384u) != 0) input.uv = ParallaxUv(input);
@@ -1535,7 +1553,7 @@ float4 SsrComposePS(SkyInput input) : SV_TARGET
     const float3 n = DecodeGeometryNormal(a.xy);
     const float3 v = normalize(skyCameraPosition.xyz - position);
     const float facing = dot(n, v);
-    float4 screen = ScreenReflection(position, n, reflect(-v, n), a.z, facing, a.w > .5 ? aoGeometry.Load(int3(pixel,0)).w : 0);
+    float4 screen = ScreenReflection(position, n, reflect(-v, n), a.z, facing, a.w > .5 ? LoadGeometry(int3(pixel,0)).w : 0);
     // Grazing angles carry the strongest (Fresnel) reflections: a floor seen from standing height is mostly
     // n.v 0.05..0.3, which the old 0.2..0.65 fade removed entirely (no floor reflections at all, 2026-12-05).
     screen.a *= smoothstep(0.02, 0.12, facing);
@@ -1648,7 +1666,7 @@ float4 MotionPS(PixelInput input) : SV_TARGET
 // Depth prepass that also writes motion (TAA together with SSAO / SSR): one geometry pass instead of two.
 struct PrepassOutput
 {
-    float4 geometry : SV_TARGET0;
+    uint2 geometry : SV_TARGET0;
     float4 motion : SV_TARGET1;
 };
 // Depth / normal (+ motion) prepass with a slim vertex shader: the deformation of VSMain, but only the outputs the
@@ -1681,9 +1699,9 @@ PrepassInput PrepassVS(VertexInput input)
     output.normal = mul(float4(normal,0),normalTransform).xyz;
     return output;
 }
-float4 PrepassGeometry(PrepassInput input, bool frontFace)
+uint2 PrepassGeometry(PrepassInput input, bool frontFace)
 {
-    return float4(EncodeGeometryNormal(normalize(input.normal)*(frontFace ? 1 : -1)),input.currentPosition.w,abs(emissive.w));
+    return PackGeometry(normalize(input.normal)*(frontFace ? 1 : -1),input.currentPosition.w,abs(emissive.w));
 }
 float4 PrepassMotion(PrepassInput input)
 {
@@ -1703,7 +1721,7 @@ void PrepassClip(PrepassInput input)
         clip(alpha - materialSettings.w);
     }
 }
-float4 PrepassMaskPS(PrepassInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
+uint2 PrepassMaskPS(PrepassInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
 {
     PrepassClip(input);
     return PrepassGeometry(input, frontFace);
@@ -1718,7 +1736,7 @@ PrepassOutput PrepassMaskMotionPS(PrepassInput input, bool frontFace : SV_IsFron
 }
 // Materials without an alpha cut-out: no clip(), so depth is tested and written before the pixel shader.
 [earlydepthstencil]
-float4 PrepassSolidPS(PrepassInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
+uint2 PrepassSolidPS(PrepassInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
 {
     return PrepassGeometry(input, frontFace);
 }
