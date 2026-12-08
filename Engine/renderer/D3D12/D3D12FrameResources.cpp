@@ -102,6 +102,7 @@ namespace e999
         resize(m_SceneDepth, width, height);
         m_OitAccumulation.Reset(); m_OitRevealage.Reset(); m_OitRtv.Reset(); m_OitSrv.Reset();
         resize(m_AoGeometry, width, height);
+        for (auto& target : m_Reflection) target.Reset(); // recreated at the new size by the next SSR frame
         resize(m_Motion, width, height);
         for (auto& target : m_TaaHistory) resize(target, width, height);
         for (auto& target : m_Ao) resize(target, (width+1)/2, (height+1)/2);

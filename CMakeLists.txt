@@ -686,7 +686,7 @@ if(E999_FXC)
     "Cube:VSMain:vs_5_1"
     "Cube:PSMain:ps_5_1"
     "Cube:FastPS:ps_5_1"
-    "Cube:SsrPS:ps_5_1"
+    "Cube:SsrComposePS:ps_5_1"
     "Cube:ShadowPS:ps_5_1"
     "Cube:GlassPS:ps_5_1"
     "Cube:SkyVS:vs_5_1"

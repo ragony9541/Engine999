@@ -43,6 +43,24 @@ namespace e999
         {
             return LoadRasterShader(path,entry,target);
         }
+
+        // SSR inputs the opaque pass writes beside HDR colour (Cube.hlsl OpaqueOutput): normal / roughness / self-hit
+        // flag, reflection weight and the environment reflection a screen hit replaces.
+        constexpr DXGI_FORMAT ReflectionFormats[3] = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT};
+        // write = false: the targets are declared (bound in the same pass) but this pipeline leaves them untouched.
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC ReflectionTargets(D3D12_GRAPHICS_PIPELINE_STATE_DESC desc, bool write)
+        {
+            desc.NumRenderTargets = 4;
+            for (UINT i = 0; i < 3; ++i) desc.RTVFormats[1+i] = ReflectionFormats[i];
+            desc.BlendState.IndependentBlendEnable = TRUE;
+            for (UINT i = 1; i < 4; ++i)
+            {
+                desc.BlendState.RenderTarget[i] = desc.BlendState.RenderTarget[0];
+                desc.BlendState.RenderTarget[i].BlendEnable = FALSE;
+                desc.BlendState.RenderTarget[i].RenderTargetWriteMask = write ? D3D12_COLOR_WRITE_ENABLE_ALL : 0;
+            }
+            return desc;
+        }
     }
 
     void D3D12Pipeline::SetBakedLighting(const D3D12Device& device, const BakedLighting* lighting)
@@ -102,7 +120,6 @@ namespace e999
         const auto vs = CompileShader(shaderPath, "VSMain", "vs_5_1");
         const auto ps = CompileShader(shaderPath, "PSMain", "ps_5_1");
         const auto fastPs = CompileShader(shaderPath, "FastPS", "ps_5_1");
-        const auto ssrPs = CompileShader(shaderPath, "SsrPS", "ps_5_1");
         const auto shadowPs = CompileShader(shaderPath, "ShadowPS", "ps_5_1");
         const auto shadowVs = CompileShader(shaderPath, "ShadowVS", "vs_5_1");
         const auto shadowMaskPs = CompileShader(shaderPath, "ShadowMaskPS", "ps_5_1");
@@ -202,14 +219,20 @@ namespace e999
         decalRange.BaseShaderRegister = 0;
         decalRange.RegisterSpace = 1;
         decalRange.NumDescriptors = DecalMapDescriptors;
-        D3D12_ROOT_PARAMETER extended[13];
+        // SSR inputs of the opaque pass (t21..t23), read by the full-screen SsrComposePS.
+        D3D12_DESCRIPTOR_RANGE reflectionRange = range;
+        reflectionRange.BaseShaderRegister = 21;
+        reflectionRange.NumDescriptors = 3;
+        D3D12_ROOT_PARAMETER extended[14];
         std::copy(std::begin(parameters), std::end(parameters), extended);
         extended[11] = parameters[1];
         extended[11].DescriptorTable.pDescriptorRanges = &decalRange;
         extended[12] = parameter;
         extended[12].Descriptor.ShaderRegister = 3;
         extended[12].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        root.NumParameters = 13;
+        extended[13] = parameters[1];
+        extended[13].DescriptorTable.pDescriptorRanges = &reflectionRange;
+        root.NumParameters = 14;
         root.pParameters = extended;
         root.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
         Microsoft::WRL::ComPtr<ID3DBlob> serialized;
@@ -284,11 +307,13 @@ namespace e999
         pipeline.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
         pipeline.DSVFormat = DXGI_FORMAT_D32_FLOAT;
         pipeline.SampleDesc.Count = 1;
-        Check(device.GetDevice()->CreateGraphicsPipelineState(&pipeline,
+        // Opaque pipelines also write the SSR inputs (targets 1..3, see SsrComposePS); blended / glass / sky stay single-target.
+        const auto opaquePipeline = ReflectionTargets(pipeline, true);
+        Check(device.GetDevice()->CreateGraphicsPipelineState(&opaquePipeline,
             IID_PPV_ARGS(m_State.GetAddressOf())), "Cube pipeline creation failed.");
         m_ShaderPath = shaderPath; m_Inputs = inputs; m_MainVs = vs; m_OpaqueDesc = pipeline;
         m_OpaqueDesc.InputLayout = { m_Inputs.data(), static_cast<UINT>(m_Inputs.size()) };
-        auto depthReusePipeline=pipeline;
+        auto depthReusePipeline=opaquePipeline;
         depthReusePipeline.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_LESS_EQUAL;
         depthReusePipeline.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ZERO;
         Check(device.GetDevice()->CreateGraphicsPipelineState(&depthReusePipeline,IID_PPV_ARGS(&m_DepthReuseState)),"Depth reuse PSO failed.");
@@ -317,28 +342,19 @@ namespace e999
         oitPipeline.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;
         Check(m_Device->CreateGraphicsPipelineState(&oitPipeline,IID_PPV_ARGS(m_OitDoubleSidedState.GetAddressOf())),"Two-sided OIT pipeline failed.");
         // Toon outlines: inverted hull (front faces culled) drawn after the opaque pass.
-        {const auto outlineVs=CompileShader(shaderPath,"OutlineVS","vs_5_1"),outlinePs=CompileShader(shaderPath,"OutlinePS","ps_5_1");auto outline=pipeline;outline.VS={outlineVs->GetBufferPointer(),outlineVs->GetBufferSize()};outline.PS={outlinePs->GetBufferPointer(),outlinePs->GetBufferSize()};outline.RasterizerState.CullMode=D3D12_CULL_MODE_FRONT;
+        {const auto outlineVs=CompileShader(shaderPath,"OutlineVS","vs_5_1"),outlinePs=CompileShader(shaderPath,"OutlinePS","ps_5_1");auto outline=ReflectionTargets(pipeline,false);outline.VS={outlineVs->GetBufferPointer(),outlineVs->GetBufferSize()};outline.PS={outlinePs->GetBufferPointer(),outlinePs->GetBufferSize()};outline.RasterizerState.CullMode=D3D12_CULL_MODE_FRONT;
          Check(device.GetDevice()->CreateGraphicsPipelineState(&outline,IID_PPV_ARGS(m_OutlineState.GetAddressOf())),"Toon outline pipeline creation failed.");}
-        auto doubleSidedPipeline = pipeline;
+        auto doubleSidedPipeline = opaquePipeline;
         doubleSidedPipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
         Check(device.GetDevice()->CreateGraphicsPipelineState(&doubleSidedPipeline,
             IID_PPV_ARGS(m_DoubleSidedState.GetAddressOf())), "Double-sided pipeline creation failed.");
-        auto ssrPipeline = pipeline;
-        auto fastPipeline = pipeline;
+        auto fastPipeline = opaquePipeline;
         fastPipeline.PS = {fastPs->GetBufferPointer(),fastPs->GetBufferSize()};
         Check(device.GetDevice()->CreateGraphicsPipelineState(&fastPipeline,
             IID_PPV_ARGS(m_FastState.GetAddressOf())), "Fast pipeline creation failed.");
         fastPipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
         Check(device.GetDevice()->CreateGraphicsPipelineState(&fastPipeline,
             IID_PPV_ARGS(m_FastDoubleSidedState.GetAddressOf())), "Fast double-sided pipeline creation failed.");
-        ssrPipeline.PS = {ssrPs->GetBufferPointer(),ssrPs->GetBufferSize()};
-        ssrPipeline.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
-        ssrPipeline.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-        Check(m_Device->CreateGraphicsPipelineState(&ssrPipeline,
-            IID_PPV_ARGS(m_SsrState.GetAddressOf())), "SSR material pipeline failed.");
-        ssrPipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-        Check(m_Device->CreateGraphicsPipelineState(&ssrPipeline,
-            IID_PPV_ARGS(m_SsrDoubleSidedState.GetAddressOf())), "SSR double-sided pipeline failed.");
         auto skyPipeline = pipeline;
         skyPipeline.VS = { skyVs->GetBufferPointer(), skyVs->GetBufferSize() };
         skyPipeline.PS = { skyPs->GetBufferPointer(), skyPs->GetBufferSize() };
@@ -348,6 +364,27 @@ namespace e999
         skyPipeline.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
         Check(device.GetDevice()->CreateGraphicsPipelineState(&skyPipeline,
             IID_PPV_ARGS(m_SkyState.GetAddressOf())), "Sky pipeline creation failed.");
+        {
+            const auto composePs = CompileShader(shaderPath, "SsrComposePS", "ps_5_1");
+            auto composePipeline = skyPipeline;
+            composePipeline.PS = { composePs->GetBufferPointer(), composePs->GetBufferSize() };
+            Check(m_Device->CreateGraphicsPipelineState(&composePipeline, IID_PPV_ARGS(m_SsrComposeState.GetAddressOf())), "SSR compose pipeline failed.");
+            // Null targets 1..3 for the opaque pass while SSR is off (its pipelines always declare them).
+            D3D12_DESCRIPTOR_HEAP_DESC heap{};
+            heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+            heap.NumDescriptors = 6;
+            Check(m_Device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(m_ReflectionRtv.GetAddressOf())), "SSR RTV heap failed.");
+            auto handle = m_ReflectionRtv->GetCPUDescriptorHandleForHeapStart();
+            handle.ptr += 3 * static_cast<SIZE_T>(m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV));
+            for (const auto format : ReflectionFormats)
+            {
+                D3D12_RENDER_TARGET_VIEW_DESC view{};
+                view.Format = format;
+                view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+                m_Device->CreateRenderTargetView(nullptr, &view, handle);
+                handle.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            }
+        }
         const auto fogPs = CompileShader(shaderPath, "FogPS", "ps_5_1");
         auto fogPipeline = skyPipeline;
         auto& fogBlend=fogPipeline.BlendState.RenderTarget[0];
@@ -923,7 +960,7 @@ namespace e999
     {
         if (m_DecalState) return;
         const auto main = CompileShader(m_ShaderPath, "PSMainDecals", "ps_5_1"), fast = CompileShader(m_ShaderPath, "FastDecalsPS", "ps_5_1");
-        auto desc = m_OpaqueDesc;
+        const auto desc = ReflectionTargets(m_OpaqueDesc, true);
         const auto build = [&](ID3DBlob* ps, bool twoSided, bool reuse, Microsoft::WRL::ComPtr<ID3D12PipelineState>& state)
         {
             auto d = desc;
@@ -935,6 +972,36 @@ namespace e999
         build(main.Get(), false, false, m_DecalState); build(main.Get(), true, false, m_DecalDoubleSidedState);
         build(main.Get(), false, true, m_DecalDepthReuseState); build(main.Get(), true, true, m_DecalDepthReuseDoubleSidedState);
         build(fast.Get(), false, false, m_DecalFastState); build(fast.Get(), true, false, m_DecalFastDoubleSidedState);
+    }
+
+    // SSR input targets at the render size, made the first frame SSR is on (and after a resize); their SRVs live in
+    // the scene table (PrepareTextureDescriptors), so creating them rewrites it.
+    void D3D12Pipeline::EnsureReflectionTargets()
+    {
+        if (m_Reflection[0]) return;
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = m_Width;
+        desc.Height = m_Height;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels = 1;
+        desc.SampleDesc.Count = 1;
+        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        auto rtv = m_ReflectionRtv->GetCPUDescriptorHandleForHeapStart();
+        for (UINT i = 0; i < 3; ++i)
+        {
+            desc.Format = ReflectionFormats[i];
+            D3D12_CLEAR_VALUE clear{};
+            clear.Format = desc.Format;
+            Check(m_Device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                &clear, IID_PPV_ARGS(m_Reflection[i].ReleaseAndGetAddressOf())), "SSR input target creation failed.");
+            m_Device->CreateRenderTargetView(m_Reflection[i].Get(), nullptr, rtv);
+            rtv.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        }
+        m_TextureDescriptorsReady = false;
+        for (auto& frame : m_Frames) frame.descriptorsReady = false;
     }
 
     // Alpha blending (glTF BLEND): opaque shading with straight alpha over HDR colour, the destination
@@ -957,7 +1024,7 @@ namespace e999
 
     void D3D12Pipeline::PrepareTextureDescriptors(const Scene& scene)
     {
-        if (scene.GetObjects().size() > (D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 - 14 - DecalMapDescriptors - m_ObjectProbes.size()*3) / MaterialDescriptors)
+        if (scene.GetObjects().size() > (D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 - 17 - DecalMapDescriptors - m_ObjectProbes.size()*3) / MaterialDescriptors)
             throw std::runtime_error("Too many scene texture descriptors.");
         const bool hdri = m_Environment.IsHdriEnabled();
         // Compare with the cached textures in place first: copying ~100k shared pointers every frame
@@ -1010,7 +1077,7 @@ namespace e999
         environments.clear();
         environments.push_back(m_Environment);
         for (const auto& probe:m_ObjectProbes) if(probe) environments.push_back(*probe);
-        m_BakedDescriptor = static_cast<UINT>(scene.GetObjects().size()) * MaterialDescriptors + 11 + static_cast<UINT>(m_ObjectProbes.size())*3; m_DecalDescriptor = m_BakedDescriptor + 3; const UINT required = m_DecalDescriptor + DecalMapDescriptors;
+        m_BakedDescriptor = static_cast<UINT>(scene.GetObjects().size()) * MaterialDescriptors + 11 + static_cast<UINT>(m_ObjectProbes.size())*3; m_DecalDescriptor = m_BakedDescriptor + 3; m_ReflectionDescriptor = m_DecalDescriptor + DecalMapDescriptors; const UINT required = m_ReflectionDescriptor + 3;
         if (m_ShadowSrvHeap->GetDesc().NumDescriptors < required)
         {
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
@@ -1097,6 +1164,9 @@ namespace e999
          const auto& decals=scene.GetProjectedDecals();
          for(UINT slot=0;slot<DecalMapDescriptors;++slot){const size_t index=slot/2;const std::shared_ptr<const Texture>* map=index<decals.size()?(slot%2?&decals[index].normalTexture:&decals[index].albedoTexture):nullptr;const auto* texture=map&&*map?map->get():nullptr;
           view.Format=texture?texture->GetViewFormat():DXGI_FORMAT_R8G8B8A8_UNORM;view.Texture2D.MipLevels=texture?texture->GetMipCount():1;m_Device->CreateShaderResourceView(texture?texture->GetResource():nullptr,&view,decal);decal.ptr+=m_SrvDescriptorSize;}}
+        {auto reflection=m_ShadowSrvHeap->GetCPUDescriptorHandleForHeapStart();reflection.ptr+=static_cast<SIZE_T>(m_SrvDescriptorSize)*m_ReflectionDescriptor;
+         D3D12_SHADER_RESOURCE_VIEW_DESC view{};view.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;view.Texture2D.MipLevels=1;
+         for(UINT i=0;i<3;++i){view.Format=ReflectionFormats[i];m_Device->CreateShaderResourceView(m_Reflection[i].Get(),&view,reflection);reflection.ptr+=m_SrvDescriptorSize;}}
         m_CachedTextures = std::move(descriptorTextures);
         m_CachedHdri = hdri;
         m_TextureDescriptorsReady = true;
@@ -1239,6 +1309,7 @@ namespace e999
         const auto hdrRtv = m_HdrRtvHeap->GetCPUDescriptorHandleForHeapStart();
         transition(m_HdrColor.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
         (void)clearColor;
+        if (m_SsrEnabled) EnsureReflectionTargets();
         PrepareTextureDescriptors(scene);
         m_CurrentMorphs.resize(scene.GetObjects().size());UINT64 objectBytes=0;for(auto& object:scene.GetObjects())objectBytes+=object.skeleton?50176:768;/* 768 + 3 x 256 bones, 256-aligned */
         // Fixed-size raster light table: the most important lights for this viewpoint.
@@ -1338,13 +1409,12 @@ namespace e999
            m_ClothViews[i]={m_ClothVertices->GetGPUVirtualAddress()+offset,UINT(c.positions.size()*16),16};m_ClothPreviousViews[i]={m_ClothVertices->GetGPUVirtualAddress()+offset+c.positions.size()*16,UINT(c.positions.size()*12),12};offset+=c.positions.size()*28;
            /* torn cloth: its own index list (torn triangles degenerate, so counts and order match the mesh) */if(!c.indices.empty()){std::memcpy(m_ClothVertexData+offset,c.indices.data(),c.indices.size()*4);m_ClothIndexViews[i]={m_ClothVertices->GetGPUVirtualAddress()+offset,UINT(c.indices.size()*4),DXGI_FORMAT_R32_UINT};offset+=c.indices.size()*4;}}}}
         m_DrawCount = m_CulledCount = 0;
-        bool ssrPass = false;
-        bool cameraPass = false;
+       bool cameraPass = false;
         // Per-frame caches for the camera passes (motion, depth prepass, opaque, SSR, glass all use the
         // same jittered view-projection): visibility and the uploaded constants are computed once per
-        // object (constants once per SSR flag), and unchanged pipeline / table / mesh bindings are skipped.
+        // object, and unchanged pipeline / table / mesh bindings are skipped.
         std::vector<signed char> cameraVisible(frameObjects.size(), -1);
-        std::array<std::vector<UINT64>,2> cameraConstants{std::vector<UINT64>(frameObjects.size(),UINT64_MAX),std::vector<UINT64>(frameObjects.size(),UINT64_MAX)};
+        std::vector<UINT64> cameraConstants(frameObjects.size(),UINT64_MAX);
         ID3D12PipelineState* boundState = nullptr;
         UINT64 boundMaterial = 0, boundReflection = 0, boundConstants = 0;
         const Mesh* boundMesh = nullptr;
@@ -1377,7 +1447,7 @@ namespace e999
         };
         // Writes one object's constants and returns their GPU address (safe for different objects in parallel).
         const auto writeConstants = [&](const SceneObject& object, size_t objectIndex, const XMMATRIX& objectWorld,
-            const XMMATRIX& objectToClip, bool ssr) -> UINT64
+            const XMMATRIX& objectToClip) -> UINT64
         {
             const auto& material = object.material;
             const bool objectProbe = objectProbeOf(object);
@@ -1428,7 +1498,7 @@ namespace e999
                 std::clamp(material.subsurfaceColor.y,0.0f,1.0f), std::clamp(material.subsurfaceColor.z,0.0f,1.0f),
                 m_SubsurfaceEnabled ? std::clamp(material.subsurfaceStrength,0.0f,1.0f) : 0.0f};
             const UINT textureFlags = (material.albedoTexture ? 1u : 0u) | (material.normalTexture ? 2u : 0u)
-                | (material.roughnessTexture ? 4u : 0u) | (material.metallicTexture ? 8u : 0u) | (material.alphaMasked ? 16u : 0u) | (ssr ? 32u : 0u) | (objectProbe ? 64u : 0u) | (object.receivesDecals ? 128u : 0u) | (material.characterType?1024u:0u) | (material.emissiveTexture?4096u:0u) | (material.occlusionTexture?8192u:0u) | (material.heightTexture&&material.heightScale>0?16384u:0u);
+                | (material.roughnessTexture ? 4u : 0u) | (material.metallicTexture ? 8u : 0u) | (material.alphaMasked ? 16u : 0u) | (objectProbe ? 64u : 0u) | (object.receivesDecals ? 128u : 0u) | (material.characterType?1024u:0u) | (material.emissiveTexture?4096u:0u) | (material.occlusionTexture?8192u:0u) | (material.heightTexture&&material.heightScale>0?16384u:0u);
             constants.textureSettings = { material.uvScale.x, material.uvScale.y, static_cast<float>(textureFlags), m_SsaoEnabled ? 1.0f : 0.0f };
             if(m_DepthPrepassReuse && (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled) && !material.alphaBlend)
                 constants.textureSettings.z=static_cast<float>(textureFlags|512u);
@@ -1449,13 +1519,13 @@ namespace e999
             if(object.skeleton){const auto bytes=object.skeleton->asset->bones.size()*sizeof(XMFLOAT4X4);std::memcpy(destination+768,object.skeleton->matrices.data(),bytes);const auto& previous=(m_MotionHistoryValid&&objectIndex<m_PreviousBones.size()&&m_PreviousMeshes[objectIndex]==object.mesh.get())?m_PreviousBones[objectIndex]:object.skeleton->matrices;std::memcpy(destination+768+256*sizeof(XMFLOAT4X4),previous.data(),bytes);std::memcpy(destination+768+512*sizeof(XMFLOAT4X4),object.skeleton->normalMatrices.data(),bytes);std::array<float,MaxMorphTargets> weights=object.morphDefaults;auto animated=object.skeleton->animatedMorphs.find(object.morphNode);if(animated!=object.skeleton->animatedMorphs.end())weights=animated->second;for(unsigned m=0;m<MaxMorphTargets;++m){auto override=object.skeleton->morphs.find(object.morphNames[m]);if(override!=object.skeleton->morphs.end())weights[m]=override->second;}std::memcpy(destination+528,weights.data(),MaxMorphTargets*4);auto previousMorph=objectIndex<m_PreviousMorphs.size()&&m_MotionHistoryValid&&m_PreviousMeshes[objectIndex]==object.mesh.get()?m_PreviousMorphs[objectIndex]:weights;std::memcpy(destination+576,previousMorph.data(),MaxMorphTargets*4);m_CurrentMorphs[objectIndex]=weights;}
             return m_ObjectConstants->GetGPUVirtualAddress() + constantOffset;
         };
-        // Camera passes share one constant record per object (and SSR flag).
+        // Camera passes share one constant record per object.
         const auto objectConstants = [&](const SceneObject& object, size_t objectIndex, const XMMATRIX& objectWorld,
-            const XMMATRIX& objectToClip, bool ssr) -> UINT64
+            const XMMATRIX& objectToClip) -> UINT64
         {
-            if (!cameraPass) return writeConstants(object, objectIndex, objectWorld, objectToClip, ssr);
-            UINT64& cached = cameraConstants[ssr ? 1 : 0][objectIndex];
-            if (cached == UINT64_MAX) cached = writeConstants(object, objectIndex, objectWorld, objectToClip, ssr);
+            if (!cameraPass) return writeConstants(object, objectIndex, objectWorld, objectToClip);
+            UINT64& cached = cameraConstants[objectIndex];
+            if (cached == UINT64_MAX) cached = writeConstants(object, objectIndex, objectWorld, objectToClip);
             return cached;
         };
         // state / material: pipeline and material table for this draw (null state keeps the current one;
@@ -1478,7 +1548,7 @@ namespace e999
             if (materialTable.ptr && materialMaps.ptr != boundMaterial) { list->SetGraphicsRootDescriptorTable(2, materialMaps); boundMaterial = materialMaps.ptr; }
             const auto reflectionHandle = reflectionTable(object);
             if (reflectionHandle.ptr != boundReflection) { list->SetGraphicsRootDescriptorTable(3,reflectionHandle); boundReflection = reflectionHandle.ptr; }
-            const UINT64 address = objectConstants(object, objectIndex, objectWorld, objectToClip, ssrPass);
+            const UINT64 address = objectConstants(object, objectIndex, objectWorld, objectToClip);
             if (address != boundConstants) { list->SetGraphicsRootConstantBufferView(0, address); boundConstants = address; }
             const bool clothDraw = m_ClothViews[objectIndex].SizeInBytes != 0;
             if (object.mesh.get() != boundMesh || clothDraw)
@@ -1577,7 +1647,7 @@ namespace e999
                     if (!visible(object, i, objectToClip)) { ++culled[id]; continue; }
                     ++drawn[id];
                     DrawCommand command{};
-                    command.constants = objectConstants(object, i, objectWorld, objectToClip, ssrPass);
+                    command.constants = objectConstants(object, i, objectWorld, objectToClip);
                     // Particle clouds draw through the per-frame stream above (none = nothing to draw).
                     if (object.particles && m_ClothViews[i].SizeInBytes == 0) continue;
                     const UINT64 reflection = reflectionTable(object).ptr;
@@ -2092,6 +2162,22 @@ namespace e999
         list->SetGraphicsRootDescriptorTable(3, environmentHandle);
         list->SetPipelineState(m_SkyState.Get());
         list->DrawInstanced(3, 1, 0, 0);
+        // Opaque pipelines declare the SSR input targets 1..3: the real ones with SSR (weight cleared = no reflection
+        // where nothing opaque is drawn), null views without.
+        {
+            const UINT rtvStride = m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            auto reflectionRtv = m_ReflectionRtv->GetCPUDescriptorHandleForHeapStart();
+            if (!m_SsrEnabled) reflectionRtv.ptr += 3 * static_cast<SIZE_T>(rtvStride);
+            D3D12_CPU_DESCRIPTOR_HANDLE targets[4] = {hdrRtv};
+            for (UINT i = 0; i < 3; ++i) { targets[1+i] = reflectionRtv; reflectionRtv.ptr += rtvStride; }
+            if (m_SsrEnabled)
+            {
+                for (auto& target : m_Reflection) transition(target.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                const float zero[4] = {};
+                list->ClearRenderTargetView(targets[2], zero, 0, nullptr);
+            }
+            list->OMSetRenderTargets(4, targets, FALSE, &dsv);
+        }
         list->SetPipelineState(m_State.Get());
         auto albedoHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
         albedoHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
@@ -2142,37 +2228,29 @@ namespace e999
             }
         }
         mark(5);
+        list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
         if (m_SsrEnabled)
         {
-            list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+            // One full-screen pass over the opaque pass's SSR inputs (it replaced a second draw of every opaque object).
+            for (auto& target : m_Reflection) transition(target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             transition(m_HdrColor.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
             transition(m_SceneColor.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
             list->CopyResource(m_SceneColor.Get(), m_HdrColor.Get());
             transition(m_HdrColor.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
             transition(m_SceneColor.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             copySceneDepth();
-            list->OMSetRenderTargets(1, &hdrRtv, FALSE, &dsv);
+            list->OMSetRenderTargets(1, &hdrRtv, FALSE, nullptr);
             auto sceneHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
             sceneHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 4;
             list->SetGraphicsRootDescriptorTable(5, sceneHandle);
-            auto materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
-            materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
-            ssrPass = true;
+            auto reflectionHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+            reflectionHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * m_ReflectionDescriptor;
+            list->SetGraphicsRootDescriptorTable(13, reflectionHandle);
+            list->SetPipelineState(m_SsrComposeState.Get());
+            list->DrawInstanced(3, 1, 0, 0);
             resetBindings();
-            if (!drawIndirect(XMLoadFloat4x4(&viewProjection), [&](size_t i) -> ID3D12PipelineState*
-                {
-                    const auto& material = objects[i].material;
-                    if (material.Transparent()) return nullptr;
-                    return material.doubleSided ? m_SsrDoubleSidedState.Get() : m_SsrState.Get();
-                }))
-            for (const auto& object : objects)
-            {
-                if (!object.material.Transparent())
-                    drawObject(object, XMLoadFloat4x4(&viewProjection), object.material.doubleSided ? m_SsrDoubleSidedState.Get() : m_SsrState.Get(), materialHandle);
-                materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
-            }
-            ssrPass = false;
         }
+        list->OMSetRenderTargets(1, &hdrRtv, FALSE, &dsv);
         mark(6);
         if (!glassObjects.empty() && !m_OitEnabled)
         {

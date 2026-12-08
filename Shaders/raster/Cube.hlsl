@@ -1130,15 +1130,17 @@ float3 ReflectionSurfacePosition(int2 pixel, uint2 size)
     return position.xyz/position.w;
 }
 
-float4 ScreenReflection(float3 position, float3 normal, float3 ray, float roughness, float surfaceFacing)
+// Full-screen pass (SsrComposePS): frame constants only (b1 camera, b2 frameViewProjection), never the per-object b0.
+// selfObject: the surface's object id (0 = no self-hit test).
+float4 ScreenReflection(float3 position, float3 normal, float3 ray, float roughness, float surfaceFacing, float selfObject)
 {
-    float forwardConfidence = smoothstep(0.0, 0.2, dot(ray, normalize(position - cameraPosition.xyz)));
+    float forwardConfidence = smoothstep(0.0, 0.2, dot(ray, normalize(position - skyCameraPosition.xyz)));
     // This facing range is rejected by the final SSR blend as well.
     // Reject before marching instead of doing a full search for zero weight.
     if (roughness >= 0.65 || forwardConfidence <= 0 || surfaceFacing<=0.02) return 0;
     float3 start = position + normal * 0.035;
-    float4 projectedStart=mul(float4(start,1),sceneViewProjection);
-    float4 projectedRay=mul(float4(ray,0),sceneViewProjection);
+    float4 projectedStart=mul(float4(start,1),frameViewProjection);
+    float4 projectedRay=mul(float4(ray,0),frameViewProjection);
     float previousDistance = 0.08;
     float2 previousUv;
     float previousGap;
@@ -1179,16 +1181,17 @@ float4 ScreenReflection(float3 position, float3 normal, float3 ray, float roughn
                 int2 hitPixel = min(int2(hitUv*float2(width,height)),int2(width-1,height-1));
                 float4 hitGeometry=aoGeometry.Load(int3(hitPixel,0));
                 float hitObject=hitGeometry.w;
-                if (emissive.w>0 && abs(hitObject-emissive.w)<0.5) return 0;
+                if (selfObject>0 && abs(hitObject-selfObject)<0.5) return 0;
                 float3 surface = ReflectionSurfacePosition(hitPixel,uint2(width,height));
                 confidence *= smoothstep(0.02,0.08,dot(surface-position,normal));
                 // Use the rasterized surface normal instead of differencing
                 // depth across silhouettes and reconstructing four positions.
                 float3 hitNormal = DecodeGeometryNormal(hitGeometry.xy);
-                if (dot(hitNormal,cameraPosition.xyz-surface)<0) hitNormal=-hitNormal;
+                // skyCameraPosition (b1): b0 is undefined in the full-screen pass after ExecuteIndirect.
+                if (dot(hitNormal,skyCameraPosition.xyz-surface)<0) hitNormal=-hitNormal;
                 confidence *= smoothstep(0.05,0.3,-dot(hitNormal,ray));
                 float hitViewDepth=hitGeometry.z;
-                float projectionScale=length(float3(sceneViewProjection[0][0],sceneViewProjection[1][0],sceneViewProjection[2][0]));
+                float projectionScale=length(float3(frameViewProjection[0][0],frameViewProjection[1][0],frameViewProjection[2][0]));
                 float radius=clamp(roughness*roughness*high*projectionScale*width*0.5/max(hitViewDepth,0.1),0.75,32);
                 const float2 offsets[9]={float2(0,0),float2(1,0),float2(-1,0),float2(0,1),float2(0,-1),
                     float2(0.707,0.707),float2(-0.707,0.707),float2(0.707,-0.707),float2(-0.707,-0.707)};
@@ -1247,10 +1250,17 @@ float3 HairHighlight(float3 albedo,float roughness,float3 strand,float3 n,float3
  return strength*((primary*.025+secondary*.04*sqrt(saturate(albedo)))*saturate(dot(n,l))+transmission);
 }
 
+// Screen-space reflection inputs written by the opaque pass (SV_Target1..3) for the full-screen SsrComposePS, which
+// replaced a second draw of every opaque object (2026-12-08: that pass was ~half of Zero Day's raster GPU time).
+// a: shading normal (octahedral xy), roughness as the reflection pass saw it, 1 when the self-hit test applies.
+// weight: what one unit of reflected radiance adds here, (f0 * brdf.x + brdf.y) * ambient visibility; 0 = no SSR.
+// base: the environment reflection the opaque pass used, which a screen hit replaces.
+struct ReflectionInputs { float4 a; float3 weight, base; };
 // projectedDecals: compile-time switch (literal at every call) so the decal loop exists only in the
 // *Decals entry points, which the renderer builds the first time a scene has projected decals.
-float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool fastPass, bool projectedDecals = false)
+float4 ShadeSurface(PixelInput input, bool frontFace, bool fastPass, out ReflectionInputs reflection, bool projectedDecals = false)
 {
+    reflection.a = float4(0, 0, 1, 0); reflection.weight = 0; reflection.base = 0;
     // LESS_EQUAL reuses prepass depth; the prepass owner preserves strict
     // first-surface behavior for exactly coplanar overlapping objects.
     [branch] if (((uint)textureSettings.z & 512u)!=0)
@@ -1290,7 +1300,8 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     }
     roughness = clamp(roughness, 0.045f, 1);
     metallic = saturate(metallic);
-    if (reflectionPass && (roughness >= 0.65 || (flags & 64u) != 0)) discard;
+    // Surfaces that never take screen reflections (rough, or reflecting their own local probe).
+    const bool screenReflective = roughness < 0.65 && (flags & 64u) == 0;
     float3 n = SurfaceNormal(input, flags);
     // Faces whose authored normals point away from the side being seen (a one-sided ceiling with normals towards the
     // roof) are shaded from the visible side, as RT does (PureRt flips n against the ray): otherwise the ceiling was
@@ -1327,17 +1338,7 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     roughness = pow(saturate(pow(roughness,4) + filteredAlpha2),0.25);
     float3 toCamera = cameraPosition.xyz - input.worldPosition;
     float3 v = toCamera * rsqrt(max(dot(toCamera, toCamera), 0.00000001f));
-    float3 reflectionRay = reflect(-v,n);
-
-    float4 screen = 0;
-    if (reflectionPass)
-    {
-        screen=ScreenReflection(input.worldPosition,n,reflectionRay,roughness,dot(n,v));
-        // Grazing angles carry the strongest (Fresnel) reflections: a floor seen from standing height is mostly
-        // n.v 0.05..0.3, which the old 0.2..0.65 fade removed entirely (no floor reflections at all, 2026-12-05).
-        screen.a*=smoothstep(0.02,0.12,dot(n,v));
-        if (screen.a <= 0) discard;
-    }
+    reflection.a = float4(EncodeGeometryNormal(n), roughness, emissive.w > 0 ? 1 : 0);
     uint characterType=(flags&1024u)!=0?(uint)characterSettings.x:0;
     float3 strand=0;[branch]if(characterType==3||(characterType==4&&characterPadding[0].w>0)){float3 dpdx=ddx(input.worldPosition),dpdy=ddy(input.worldPosition);float2 duvdx=ddx(input.uv),duvdy=ddy(input.uv);strand=dpdy*duvdx.x-dpdx*duvdy.x;strand-=n*dot(strand,n);if(dot(strand,strand)<1e-8)strand=cross(n,abs(n.y)<.95?float3(0,1,0):float3(1,0,0));strand=normalize(strand);}
     if(characterType==2){roughness=pow(saturate(lerp(pow(roughness,4),pow(.06,4),characterSettings.z)+filteredAlpha2),.25);metallic=0;}
@@ -1370,7 +1371,6 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
     float dielectric=characterType==2?.025:characterType==1?.028:.04;float3 f0 = lerp(float3(dielectric,dielectric,dielectric), color.rgb, metallic);
     float3 geometricNormal = normalize(input.normal) * facing;
     float3 direct = 0;
-    if (!reflectionPass || cascadeOptions.x > 0)
     {
     [branch] if (!fastPass && cascadeOptions.z > 0)
     {
@@ -1445,18 +1445,8 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
         radiance *= min(bakedReflection / max(panorama, 1e-4), 16); irradiance = bakedLight; diffuseScale = 1; }
     // Toon: flat sky light (mostly from above, so shadowed sides stay one shade) scaled by the shade setting.
     if(characterType==4){if(!baked)irradiance=lerp(irradiance,irradianceMap.SampleLevel(environmentSampler,float3(0,1,0),0).rgb,.7);irradiance*=(.4+1.2*characterSettings.y)*lerp(1,saturate(color.rgb*1.3+.15),.5);radiance*=.3;} // saturated anime shadow colour
-    float3 baseRadiance = radiance;
-    if (reflectionPass)
-    {
-        radiance = lerp(radiance, screen.rgb, screen.a);
-    }
+    reflection.base = radiance;
     float2 integratedBrdf = brdfLut.SampleLevel(environmentSampler, float2(ndv, roughness), 0).rg;
-    if (reflectionPass && cascadeOptions.x <= 0)
-    {
-        float3 base = sceneColor.Load(int3(int2(input.position.xy),0)).rgb;
-        float ao = AmbientVisibility(input,geometricNormal);
-        return float4(StoreHDR(base+(radiance-baseRadiance)*(f0*integratedBrdf.x+integratedBrdf.y)*ao),color.a);
-    }
     float3 indirectSpecular = radiance * (f0 * integratedBrdf.x + integratedBrdf.y);    float3 environmentFresnel = f0 + (max(float3(1-roughness, 1-roughness, 1-roughness), f0) - f0) * pow(1-ndv, 5);
     float3 indirectDiffuse = irradiance
         * color.rgb * (1 - metallic) * (1 - environmentFresnel);
@@ -1467,6 +1457,8 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
         indirectDiffuse += irradianceMap.SampleLevel(environmentSampler,-geometricNormal,0).rgb
             * color.rgb * subsurface.rgb * subsurface.a * (1-metallic) * 0.25;
     float ao = fastPass ? 1 : AmbientVisibility(input, geometricNormal);
+    // Before the occlusion map, as the old reflection pass weighted it.
+    reflection.weight = screenReflective ? (f0 * integratedBrdf.x + integratedBrdf.y) * ao : 0;
     if ((flags & 8192u) != 0) ao *= lerp(1, occlusionTexture.Sample(albedoSampler, input.uv).r, mapSettings.x);
     float3 emission = max(emissive.rgb, 0);
     if ((flags & 4096u) != 0) emission *= emissiveTexture.Sample(albedoSampler, input.uv).rgb;
@@ -1489,25 +1481,71 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool reflectionPass, bool 
 
 
 
-float4 PSMain(PixelInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
+// Opaque pass: HDR colour plus the SSR inputs (the renderer binds null targets 1..3 while SSR is off).
+struct OpaqueOutput
 {
-    return ShadeSurface(input,frontFace,false,false);
+    float4 color : SV_Target0;
+    float4 reflection : SV_Target1;
+    float4 weight : SV_Target2;
+    float4 base : SV_Target3;
+};
+OpaqueOutput Opaque(float4 color, ReflectionInputs reflection)
+{
+    OpaqueOutput output;
+    output.color = color;
+    output.reflection = reflection.a;
+    output.weight = float4(reflection.weight, 0);
+    output.base = float4(reflection.base, 0);
+    return output;
 }
-float4 SsrPS(PixelInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
+OpaqueOutput PSMain(PixelInput input, bool frontFace : SV_IsFrontFace)
 {
-    return ShadeSurface(input,frontFace,true,false);
+    ReflectionInputs reflection;
+    const float4 color = ShadeSurface(input,frontFace,false,reflection);
+    return Opaque(color, reflection);
 }
-float4 FastPS(PixelInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
+OpaqueOutput FastPS(PixelInput input, bool frontFace : SV_IsFrontFace)
 {
-    return ShadeSurface(input,frontFace,false,true);
+    ReflectionInputs reflection;
+    const float4 color = ShadeSurface(input,frontFace,true,reflection);
+    return Opaque(color, reflection);
 }
-float4 PSMainDecals(PixelInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
+OpaqueOutput PSMainDecals(PixelInput input, bool frontFace : SV_IsFrontFace)
 {
-    return ShadeSurface(input,frontFace,false,false,true);
+    ReflectionInputs reflection;
+    const float4 color = ShadeSurface(input,frontFace,false,reflection,true);
+    return Opaque(color, reflection);
 }
-float4 FastDecalsPS(PixelInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
+OpaqueOutput FastDecalsPS(PixelInput input, bool frontFace : SV_IsFrontFace)
 {
-    return ShadeSurface(input,frontFace,false,true,true);
+    ReflectionInputs reflection;
+    const float4 color = ShadeSurface(input,frontFace,true,reflection,true);
+    return Opaque(color, reflection);
+}
+// Screen-space reflections as one full-screen pass over the opaque pass's inputs (t21..t23) and the copied scene
+// colour / depth: the same trace and blend the per-object reflection pass did, base + a * (hit - base reflection) * weight.
+Texture2D<float4> reflectionInput : register(t21);
+Texture2D<float4> reflectionWeight : register(t22);
+Texture2D<float4> reflectionBase : register(t23);
+float4 SsrComposePS(SkyInput input) : SV_TARGET
+{
+    const int2 pixel = int2(input.position.xy);
+    const float3 base = sceneColor.Load(int3(pixel,0)).rgb;
+    const float3 weight = reflectionWeight.Load(int3(pixel,0)).rgb;
+    [branch] if (all(weight <= 0)) return float4(base, 1);
+    const float4 a = reflectionInput.Load(int3(pixel,0));
+    uint width, height;
+    sceneDepth.GetDimensions(width, height);
+    const float3 position = ReflectionSurfacePosition(pixel, uint2(width, height));
+    const float3 n = DecodeGeometryNormal(a.xy);
+    const float3 v = normalize(skyCameraPosition.xyz - position);
+    const float facing = dot(n, v);
+    float4 screen = ScreenReflection(position, n, reflect(-v, n), a.z, facing, a.w > .5 ? aoGeometry.Load(int3(pixel,0)).w : 0);
+    // Grazing angles carry the strongest (Fresnel) reflections: a floor seen from standing height is mostly
+    // n.v 0.05..0.3, which the old 0.2..0.65 fade removed entirely (no floor reflections at all, 2026-12-05).
+    screen.a *= smoothstep(0.02, 0.12, facing);
+    [branch] if (screen.a <= 0) return float4(base, 1);
+    return float4(StoreHDR(base + (screen.rgb - reflectionBase.Load(int3(pixel,0)).rgb) * screen.a * weight), 1);
 }
 float3 RefractedBackground(float2 uv,float2 size,float surfaceDepth,float3 fallback)
 {

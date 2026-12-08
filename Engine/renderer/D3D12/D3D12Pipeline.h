@@ -225,7 +225,13 @@ namespace e999
         bool m_SubsurfaceEnabled = true;
         bool m_CascadeDebug = false;
         bool m_SsrEnabled = true;
-        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_SsrState, m_SsrDoubleSidedState;
+        // SSR: the opaque pass writes its reflection inputs (targets 1..3, created on first use) and one full-screen
+        // pass traces and composites them. m_ReflectionRtv: 3 real targets, then 3 null ones for SSR off.
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_SsrComposeState;
+        Microsoft::WRL::ComPtr<ID3D12Resource> m_Reflection[3];
+        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_ReflectionRtv;
+        UINT m_ReflectionDescriptor = 0;
+        void EnsureReflectionTargets();
         Microsoft::WRL::ComPtr<ID3D12Resource> m_LightConstants;
         // Textured projected decals (editor decal nodes, C-7) in Raster: per-frame constants (b3) and
         // an albedo / normal map table (t0..t31, space1) after the baked-lighting volumes.
