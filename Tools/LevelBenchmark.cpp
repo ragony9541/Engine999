@@ -148,7 +148,7 @@ int wmain(int argc,wchar_t** argv){try{
     std::array<double,12> passes{};
     for(UINT f=0;f<warmup+count;++f){if(moving)place(camera,.25f+.5f*float(f)/(warmup+count));pipeline.SetExposureDeltaTime(1.f/60);const auto start=Clock::now();context.RenderScene(target.Get(),rtv,clear,pipeline,level,camera.GetViewProjection(aspect),camera.GetPosition());
      if(f>=warmup){frames.push_back(Ms(start));const auto& t=pipeline.GetGpuTimes();gpu.push_back(std::accumulate(t.begin(),t.end(),0.0));for(size_t i=0;i<t.size();++i)passes[i]+=t[i]/count;}}
-    static const char* passNames[]={"csm","local","motion","ao","opaque","ssr","glass","fog","taa","exposure","bloom","tone"};std::ostringstream detail;detail<<std::fixed<<std::setprecision(2);
+    static const char* passNames[]={"csm","local","prepass","ao","opaque","ssr","glass","fog","taa","exposure","bloom","tone"};std::ostringstream detail;detail<<std::fixed<<std::setprecision(2);
     for(size_t i=0;i<passes.size();++i)if(passes[i]>=.05)detail<<passNames[i]<<' '<<passes[i]<<' ';detail<<"draws "<<pipeline.GetDrawCount();
     const auto name=std::string(pass?"raster-baked":"raster")+(moving?"-moving":"-still");Save(out/(name+".png"),Pixels(device,context,target.Get()),Width,Height);report(pass?"raster-high-baked":"raster-high",moving?"moving":"still",frames,gpu,detail.str());}
    // Diagnostic: auto exposure (graphics.raster.auto_exposure = true) instead of the standard fixed exposure.

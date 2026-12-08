@@ -258,7 +258,6 @@ namespace e999
         Microsoft::WRL::ComPtr<ID3D12Resource> m_AoGeometry, m_Ao[2];
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_AoRtv;
         Microsoft::WRL::ComPtr<ID3D12PipelineState> m_AoState, m_AoBlurState, m_AoDebugState;
-        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_PreDepthState, m_PreDepthDoubleSidedState;
         float m_ExposureEV = 0.0f;
         bool m_AutoExposure = true;
         bool m_MeterPending = false;
@@ -312,7 +311,9 @@ namespace e999
         std::filesystem::path m_ShaderPath;std::vector<D3D12_INPUT_ELEMENT_DESC> m_Inputs;D3D12_GRAPHICS_PIPELINE_STATE_DESC m_OpaqueDesc{};Microsoft::WRL::ComPtr<ID3DBlob> m_MainVs;
         Microsoft::WRL::ComPtr<ID3D12PipelineState> m_DecalState, m_DecalDoubleSidedState, m_DecalDepthReuseState, m_DecalDepthReuseDoubleSidedState, m_DecalFastState, m_DecalFastDoubleSidedState;
         // Depth prepass writing motion too, and glass motion drawn after it without depth writes.
-        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_PreDepthMotionState, m_PreDepthMotionDoubleSidedState, m_MotionGlassState, m_MotionGlassDoubleSidedState;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_MotionGlassState, m_MotionGlassDoubleSidedState;
+        // Depth / normal prepass [alpha-masked][with motion][double-sided] (PrepassVS, Cube.hlsl).
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_Prepass[2][2][2];
         Microsoft::WRL::ComPtr<ID3D12Resource> m_ShadowMap;
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_ShadowDsvHeap;
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_ShadowSrvHeap;

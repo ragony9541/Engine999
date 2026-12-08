@@ -891,11 +891,6 @@ float3 DecodeGeometryNormal(float2 p)
     n.xy+=float2(n.x>=0 ? -t : t,n.y>=0 ? -t : t);
     return normalize(n);
 }
-float4 NormalDepthPS(PixelInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
-{
-    ShadowPS(input);
-    return float4(EncodeGeometryNormal(normalize(input.normal)*(frontFace ? 1 : -1)),input.currentPosition.w,abs(emissive.w));
-}
 
 float ComputeAmbientVisibility(float3 position, float3 n)
 {
@@ -1656,11 +1651,83 @@ struct PrepassOutput
     float4 geometry : SV_TARGET0;
     float4 motion : SV_TARGET1;
 };
-PrepassOutput NormalDepthMotionPS(PixelInput input, bool frontFace : SV_IsFrontFace)
+// Depth / normal (+ motion) prepass with a slim vertex shader: the deformation of VSMain, but only the outputs the
+// prepass reads (no world position, shadow position or tangent): the prepass is vertex bound on big scenes.
+struct PrepassInput
+{
+    float4 position : SV_POSITION;
+    float4 color : COLOR;
+    float3 normal : NORMAL;
+    float2 uv : TEXCOORD1;
+    float4 previousPosition : TEXCOORD3;
+    float4 currentPosition : TEXCOORD4;
+};
+PrepassInput PrepassVS(VertexInput input)
+{
+    PrepassInput output;
+    float3 position = WindPosition(input.position,wind.x);
+    float3 previous = WindPosition(input.position,wind.y);
+    float3 normal = input.normal;
+    const bool deformed = dot(input.weights,float4(1,1,1,1))>0;
+    [branch]if(deformed){[unroll]for(uint m=0;m<12;++m){float weight=morphWeights[m/4][m%4];position+=input.morphPosition[m]*weight;previous+=input.morphPosition[m]*previousMorphWeights[m/4][m%4];normal+=input.morphNormal[m]*weight;}}
+    normal.y -= LeafBend(input.position.y,wind.x).y * (0.35*normal.x + normal.z);
+    [branch] if(characterPadding[0].x > 0){position=asfloat(input.cloth.xyz);previous=input.morphPosition[0];float2 o=float2(input.cloth.w&65535u,input.cloth.w>>16)/65535.0*2-1;float3 n=float3(o,1-abs(o.x)-abs(o.y));if(n.z<0)n.xy=(1-abs(n.yx))*(n.xy>=0?1:-1);normal=normalize(n);}
+    else if(deformed){float3 skinned=0,old=0,n=0;[unroll]for(uint i=0;i<4;++i){if(input.weights[i]<=0)continue;skinned+=mul(float4(position,1),bones[input.joints[i]]).xyz*input.weights[i];old+=mul(float4(previous,1),previousBones[input.joints[i]]).xyz*input.weights[i];n+=mul(float4(normal,0),boneNormals[input.joints[i]]).xyz*input.weights[i];}position=skinned;previous=old;normal=dot(n,n)>1e-10?n*rsqrt(dot(n,n)):input.normal;}
+    output.position = mul(float4(position,1), worldViewProjection);
+    output.currentPosition = output.position;
+    output.previousPosition = mul(float4(previous,1), previousWorldViewProjection);
+    output.color = baseColor;
+    output.uv = input.uv * textureSettings.xy;
+    output.normal = mul(float4(normal,0),normalTransform).xyz;
+    return output;
+}
+float4 PrepassGeometry(PrepassInput input, bool frontFace)
+{
+    return float4(EncodeGeometryNormal(normalize(input.normal)*(frontFace ? 1 : -1)),input.currentPosition.w,abs(emissive.w));
+}
+float4 PrepassMotion(PrepassInput input)
+{
+    float2 currentUv = input.currentPosition.xy / max(input.currentPosition.w, 0.0001) * float2(0.5, -0.5) + 0.5;
+    float2 previousUv = input.previousPosition.xy / max(input.previousPosition.w, 0.0001) * float2(0.5, -0.5) + 0.5;
+    float previousDepth = glassSettings.w > 1.5 ? -1 :
+        glassSettings.w > 0.5 ? -max(input.previousPosition.w,0)-2 : input.previousPosition.w;
+    return float4(previousUv - currentUv, previousDepth, input.currentPosition.w);
+}
+void PrepassClip(PrepassInput input)
+{
+    uint flags = (uint)textureSettings.z;
+    if ((flags & 16u) != 0)
+    {
+        float alpha = input.color.a;
+        if ((flags & 1u) != 0) alpha *= albedoTexture.Sample(albedoSampler, input.uv).a;
+        clip(alpha - materialSettings.w);
+    }
+}
+float4 PrepassMaskPS(PrepassInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
+{
+    PrepassClip(input);
+    return PrepassGeometry(input, frontFace);
+}
+PrepassOutput PrepassMaskMotionPS(PrepassInput input, bool frontFace : SV_IsFrontFace)
+{
+    PrepassClip(input);
+    PrepassOutput output;
+    output.geometry = PrepassGeometry(input, frontFace);
+    output.motion = PrepassMotion(input);
+    return output;
+}
+// Materials without an alpha cut-out: no clip(), so depth is tested and written before the pixel shader.
+[earlydepthstencil]
+float4 PrepassSolidPS(PrepassInput input, bool frontFace : SV_IsFrontFace) : SV_TARGET
+{
+    return PrepassGeometry(input, frontFace);
+}
+[earlydepthstencil]
+PrepassOutput PrepassSolidMotionPS(PrepassInput input, bool frontFace : SV_IsFrontFace)
 {
     PrepassOutput output;
-    output.geometry = NormalDepthPS(input, frontFace);
-    output.motion = MotionPS(input);
+    output.geometry = PrepassGeometry(input, frontFace);
+    output.motion = PrepassMotion(input);
     return output;
 }
 

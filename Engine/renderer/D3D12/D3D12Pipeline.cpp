@@ -454,17 +454,32 @@ namespace e999
         }
         shadowPipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
 
-        const auto normalDepthPs = CompileShader(shaderPath,"NormalDepthPS","ps_5_1");
-        shadowPipeline.PS = {normalDepthPs->GetBufferPointer(),normalDepthPs->GetBufferSize()};
+        shadowPipeline.PS = {};
         shadowPipeline.NumRenderTargets = 1;
         shadowPipeline.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
         shadowPipeline.RasterizerState.DepthBias = 0;
         shadowPipeline.RasterizerState.SlopeScaledDepthBias = 0;
-        Check(m_Device->CreateGraphicsPipelineState(&shadowPipeline,
-            IID_PPV_ARGS(m_PreDepthDoubleSidedState.GetAddressOf())), "Double-sided depth prepass failed.");
         shadowPipeline.RasterizerState.CullMode = pipeline.RasterizerState.CullMode;
-        Check(m_Device->CreateGraphicsPipelineState(&shadowPipeline,
-            IID_PPV_ARGS(m_PreDepthState.GetAddressOf())), "Depth prepass failed.");
+        {
+            // Depth / normal (+ motion) prepass: slim PrepassVS; alpha-masked materials clip, the rest get early depth.
+            const auto prepassVs = CompileShader(shaderPath, "PrepassVS", "vs_5_1");
+            const char* entries[2][2] = {{"PrepassSolidPS", "PrepassSolidMotionPS"}, {"PrepassMaskPS", "PrepassMaskMotionPS"}};
+            for (int mask = 0; mask < 2; ++mask)
+                for (int motion = 0; motion < 2; ++motion)
+                {
+                    const auto ps = CompileShader(shaderPath, entries[mask][motion], "ps_5_1");
+                    auto prepass = shadowPipeline;
+                    prepass.VS = {prepassVs->GetBufferPointer(), prepassVs->GetBufferSize()};
+                    prepass.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+                    prepass.NumRenderTargets = motion ? 2 : 1;
+                    prepass.RTVFormats[1] = motion ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_UNKNOWN;
+                    for (int doubleSided = 0; doubleSided < 2; ++doubleSided)
+                    {
+                        prepass.RasterizerState.CullMode = doubleSided ? D3D12_CULL_MODE_NONE : pipeline.RasterizerState.CullMode;
+                        Check(m_Device->CreateGraphicsPipelineState(&prepass, IID_PPV_ARGS(m_Prepass[mask][motion][doubleSided].GetAddressOf())), "Depth prepass failed.");
+                    }
+                }
+        }
 
         const auto motionPs = CompileShader(shaderPath, "MotionPS", "ps_5_1");
         auto motionPipeline = shadowPipeline;
@@ -483,14 +498,6 @@ namespace e999
             Check(m_Device->CreateGraphicsPipelineState(&glassMotion, IID_PPV_ARGS(m_MotionGlassDoubleSidedState.GetAddressOf())), "Glass motion pipeline failed.");
             glassMotion.RasterizerState.CullMode = pipeline.RasterizerState.CullMode;
             Check(m_Device->CreateGraphicsPipelineState(&glassMotion, IID_PPV_ARGS(m_MotionGlassState.GetAddressOf())), "Glass motion pipeline failed.");
-            const auto mergedPs = CompileShader(shaderPath, "NormalDepthMotionPS", "ps_5_1");
-            auto merged = shadowPipeline;
-            merged.PS = {mergedPs->GetBufferPointer(), mergedPs->GetBufferSize()};
-            merged.NumRenderTargets = 2;
-            merged.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-            Check(m_Device->CreateGraphicsPipelineState(&merged, IID_PPV_ARGS(m_PreDepthMotionState.GetAddressOf())), "Prepass with motion failed.");
-            merged.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-            Check(m_Device->CreateGraphicsPipelineState(&merged, IID_PPV_ARGS(m_PreDepthMotionDoubleSidedState.GetAddressOf())), "Double-sided prepass with motion failed.");
         }
 
         D3D12_DESCRIPTOR_HEAP_DESC heap{};
@@ -815,7 +822,7 @@ namespace e999
         ++m_ProfileFrames;
         const auto now = std::chrono::steady_clock::now();
         if (now-m_ProfileStart < std::chrono::seconds(1)) return;
-        const char* names[] = {"CSM","Local shadows","Motion","SSAO","Opaque","SSR","Glass","Fog","TAA","Exposure","Bloom","Tone map"};
+        const char* names[] = {"CSM","Local shadows","Prepass","SSAO","Opaque","SSR","Glass","Fog","TAA","Exposure","Bloom","Tone map"};
         std::ostringstream output;
         output << std::fixed << std::setprecision(3) << "GPU ms (" << m_ProfileFrames << " frames): ";
         double total = 0;
@@ -2066,7 +2073,6 @@ namespace e999
         auto aoDepthHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
         aoDepthHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize)*4;
         list->SetGraphicsRootDescriptorTable(5,aoDepthHandle);
-        mark(3);
         const bool reuseDepth=m_DepthPrepassReuse && (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled);
         if (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled)
         {
@@ -2085,20 +2091,16 @@ namespace e999
             auto materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
             materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
             resetBindings();
-            if (!drawIndirect(XMLoadFloat4x4(&viewProjection), [&](size_t i) -> ID3D12PipelineState*
-                {
-                    const auto& material = frameObjects[i].material;
-                    if (material.Transparent()) return nullptr;
-                    return mergedMotion
-                        ? (material.doubleSided ? m_PreDepthMotionDoubleSidedState.Get() : m_PreDepthMotionState.Get())
-                        : (material.doubleSided ? m_PreDepthDoubleSidedState.Get() : m_PreDepthState.Get());
-                }))
+            const auto prepassState = [&](const auto& material) -> ID3D12PipelineState*
+            {
+                if (material.Transparent()) return nullptr;
+                return m_Prepass[material.alphaMasked ? 1 : 0][mergedMotion ? 1 : 0][material.doubleSided ? 1 : 0].Get();
+            };
+            if (!drawIndirect(XMLoadFloat4x4(&viewProjection), [&](size_t i) { return prepassState(frameObjects[i].material); }))
             for (const auto& object : frameObjects)
             {
-                if (!object.material.Transparent())
-                    drawObject(object, XMLoadFloat4x4(&viewProjection), mergedMotion
-                        ? (object.material.doubleSided ? m_PreDepthMotionDoubleSidedState.Get() : m_PreDepthMotionState.Get())
-                        : (object.material.doubleSided ? m_PreDepthDoubleSidedState.Get() : m_PreDepthState.Get()), materialHandle);
+                if (auto* state = prepassState(object.material))
+                    drawObject(object, XMLoadFloat4x4(&viewProjection), state, materialHandle);
                 materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
             }
             if (mergedMotion)
@@ -2117,6 +2119,7 @@ namespace e999
                 transition(m_Motion.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             }
             list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+            mark(3);
             transition(m_Depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
             transition(m_SceneDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
             list->CopyResource(m_SceneDepth.Get(), m_Depth.Get());
@@ -2139,6 +2142,7 @@ namespace e999
             if(!reuseDepth) list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
             list->RSSetViewports(1,&viewport); list->RSSetScissorRects(1,&scissor);
         }
+        else mark(3); // timestamp 3 closes "Prepass" (geometry) and opens "SSAO" (the AO kernel)
         mark(4);
         const auto copySceneDepth=[&]
         {

@@ -40,7 +40,7 @@ QString Text(const std::filesystem::path& p){return QString::fromStdWString(p.ws
 QByteArray Read(const std::filesystem::path& p){QFile f(Text(p));if(!f.open(QIODevice::ReadOnly))throw std::runtime_error("Cannot read file.");return f.readAll();}
 void Write(const std::filesystem::path& p,const QByteArray& bytes){QSaveFile f(Text(p));if(!f.open(QIODevice::WriteOnly)||f.write(bytes)!=bytes.size()||!f.commit())throw std::runtime_error("Atomic file save failed.");}
 QString Quote(QString value){value.replace("\\","\\\\");value.replace("'","\\'");return "'"+value+"'";}
-const char* PassNames[]={"CSM","Local shadows","Motion","SSAO / GTAO","Opaque","SSR","Glass","Fog","TAA","Exposure","Bloom","Tone map"};
+const char* PassNames[]={"CSM","Local shadows","Motion / prepass","SSAO / GTAO","Opaque","SSR","Glass","Fog","TAA","Exposure","Bloom","Tone map"};
 // Standalone RT sections (D3D12RtRenderer::GetPassMilliseconds); the last three rows are unused.
 const char* RtPassNames[]={"RT setup / acceleration","RT radiance caches","RT path trace","ReSTIR GI spatial","ReSTIR PT","Denoise (filter / NRD)","DLSS SR / RR","Post (fluid, blur, bloom, tone)","Output copy","-","-","-"};
 class FrameGraph:public QWidget {
