@@ -299,14 +299,12 @@ void D3D12Pipeline::CaptureReflectionProbe(const GraphicsDevice& graphicsDevice,
     check(gpu->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&allocator)));
     check(gpu->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,allocator.Get(),nullptr,IID_PPV_ARGS(&list)));
     check(list->Close());
-    const XMFLOAT3 directions[]={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
-    const XMFLOAT3 ups[]={{0,1,0},{0,1,0},{0,0,-1},{0,0,1},{0,1,0},{0,1,0}};
     std::array<std::vector<float>,6> faces;
     const float clear[4]={0,0,0,1};
     for(UINT face=0;face<6;++face)
     {
         XMFLOAT4X4 vp;
-        XMStoreFloat4x4(&vp,XMMatrixLookToLH(XMLoadFloat3(&position),XMLoadFloat3(&directions[face]),XMLoadFloat3(&ups[face]))*XMMatrixPerspectiveFovLH(XM_PIDIV2,1,.1f,100));
+        XMStoreFloat4x4(&vp,ProbeFaceView(position,face)*XMMatrixPerspectiveFovLH(XM_PIDIV2,1,.1f,100));
         context.RenderScene(target.Get(),rtv,clear,capture,room,vp,position);
         check(allocator->Reset()); check(list->Reset(allocator.Get(),nullptr));
         D3D12_RESOURCE_BARRIER barrier{}; barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -328,22 +326,7 @@ void D3D12Pipeline::CaptureReflectionProbe(const GraphicsDevice& graphicsDevice,
         }
         D3D12_RANGE empty{0,0}; readback->Unmap(0,&empty);
     }
-    HdrImage panorama; panorama.width=1024; panorama.height=512; panorama.pixels.resize(1024*512*3);
-    for(int y=0;y<panorama.height;++y) for(int x=0;x<panorama.width;++x)
-    {
-        float theta=(y+.5f)/panorama.height*XM_PI, phi=((x+.5f)/panorama.width-.5f)*XM_2PI;
-        float dx=std::sin(theta)*std::cos(phi),dy=std::cos(theta),dz=std::sin(theta)*std::sin(phi);
-        float ax=std::abs(dx),ay=std::abs(dy),az=std::abs(dz),u,v; UINT face;
-        if(ax>=ay && ax>=az) { face=dx>0?0:1; u=(dx>0?-dz:dz)/ax; v=-dy/ax; }
-        else if(ay>=az) { face=dy>0?2:3; u=dx/ay; v=(dy>0?dz:-dz)/ay; }
-        else { face=dz>0?4:5; u=(dz>0?dx:-dx)/az; v=-dy/az; }
-        float fx=std::clamp((u*.5f+.5f)*size-.5f,0.f,float(size-1)),fy=std::clamp((v*.5f+.5f)*size-.5f,0.f,float(size-1));
-        UINT x0=UINT(fx),y0=UINT(fy),x1=std::min(x0+1,size-1),y1=std::min(y0+1,size-1);
-        float tx=fx-x0,ty=fy-y0;
-        for(UINT c=0;c<3;++c) panorama.pixels[(y*panorama.width+x)*3+c]=
-            ((1-tx)*faces[face][(y0*size+x0)*3+c]+tx*faces[face][(y0*size+x1)*3+c])*(1-ty)+
-            ((1-tx)*faces[face][(y1*size+x0)*3+c]+tx*faces[face][(y1*size+x1)*3+c])*ty;
-    }
+    HdrImage panorama; CubeFacesToPanorama(faces,size,panorama);
     if (probeIndex < 0)
     {
         m_Environment.BuildLocalReflection(device,panorama);

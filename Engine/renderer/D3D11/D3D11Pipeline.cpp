@@ -100,6 +100,7 @@ namespace e999
         ID3D11PixelShader* boundPixelShader = nullptr;
         bool pixelShaderKnown = false;
         ID3D11RasterizerState* boundRaster = nullptr;
+        const EnvironmentMap* boundEnvironment = nullptr; // t5..t7
         // Camera passes (motion, prepass, opaque, glass, blend) share one visibility result and, with the ring, one
         // constant record per object (ring offset; invalid after the ring wraps).
         std::vector<signed char> cameraVisible;
@@ -154,7 +155,7 @@ namespace e999
             {"FogComposePS", &m_FogComposePs}, {"FogReferencePS", &m_FogReferencePs}, {"FogComposeReferencePS", &m_FogComposeReferencePs},
             {"PrecipitationPS", &m_PrecipitationPs}, {"SsaoPS", &m_SsaoPs}, {"SsaoBlurPS", &m_SsaoBlurPs}, {"SsaoDebugPS", &m_SsaoDebugPs},
             {"MotionPS", &m_MotionPs}, {"PrepassSolidPS", &m_PrepassPs[0][0]}, {"PrepassSolidMotionPS", &m_PrepassPs[0][1]},
-            {"PrepassMaskPS", &m_PrepassPs[1][0]}, {"PrepassMaskMotionPS", &m_PrepassPs[1][1]}};
+            {"PrepassMaskPS", &m_PrepassPs[1][0]}, {"PrepassMaskMotionPS", &m_PrepassPs[1][1]}, {"ProbeFilterPS", &m_ProbeFilterPs}};
         for (const auto& [entry, shader] : cubeShaders) pixelShader(cube, entry, *shader);
         const std::pair<const char*, ComPtr<ID3D11PixelShader>*> postShaders[] = {
             {"PostPS", &m_PostPs}, {"BloomExtractPS", &m_BloomExtractPs}, {"BloomBlurPS", &m_BloomBlurPs},
@@ -424,7 +425,7 @@ namespace e999
             ID3D11Buffer* constants = object.skeleton ? m_SkinnedObjectBuffer.Get() : m_ObjectBuffer.Get();
             D3D11_MAPPED_SUBRESOURCE mapped{};
             Check(m_Context->Map(constants, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Object constants map failed.");
-            WriteObjectConstants(f, object, i, world, toClip, false, false, 0, f.geometryPrepass, static_cast<unsigned char*>(mapped.pData));
+            WriteObjectConstants(f, object, i, world, toClip, m_DeformedStreams[i].vertices != 0, EnvironmentOf(object) != &m_Environment, 0, f.geometryPrepass, static_cast<unsigned char*>(mapped.pData));
             m_Context->Unmap(constants, 0);
             if (constants != f.boundConstants)
             {
@@ -454,7 +455,7 @@ namespace e999
             }
             D3D11_MAPPED_SUBRESOURCE mapped{};
             Check(m_Context->Map(m_ConstantRing.Get(), 0, map, 0, &mapped), "Constant ring map failed.");
-            WriteObjectConstants(f, object, i, world, toClip, false, false, 0, f.geometryPrepass, static_cast<unsigned char*>(mapped.pData) + m_RingCursor);
+            WriteObjectConstants(f, object, i, world, toClip, m_DeformedStreams[i].vertices != 0, EnvironmentOf(object) != &m_Environment, 0, f.geometryPrepass, static_cast<unsigned char*>(mapped.pData) + m_RingCursor);
             m_Context->Unmap(m_ConstantRing.Get(), 0);
             offset = m_RingCursor;
             m_RingCursor += bytes; // both sizes are multiples of 256 bytes (16 constants)
@@ -491,10 +492,36 @@ namespace e999
         }
         if (!visible) { ++m_CulledCount; return; }
         ++m_DrawCount;
-        // Particle clouds and simulated cloth draw through per-frame streams (cloth draws its rest shape until then).
-        if (object.particles) return;
+        // Particle clouds and simulated cloth draw through the frame's streams (no stream = nothing to draw for particles).
+        const auto& stream = m_DeformedStreams[i];
+        if (object.particles && !stream.vertices) return;
         BindObjectConstants(f, i, world, toClip, cameraPass);
         if (materials) BindMaterial(object);
+        if (cameraPass)
+        {
+            // Objects with their own reflection probe read its cubes at t5..t7.
+            const EnvironmentMap* environment = EnvironmentOf(object);
+            if (environment != f.boundEnvironment)
+            {
+                ID3D11ShaderResourceView* views[3]{};
+                environment->GetD3D11Views(views);
+                m_Context->PSSetShaderResources(5, 3, views);
+                f.boundEnvironment = environment;
+            }
+        }
+        if (stream.vertices)
+        {
+            // Slot 1: previous positions (motion vectors), slot 2: simulated position + normal; torn cloth's own indices.
+            ID3D11Buffer* streams[3] = {mesh->GetD3D11VertexBuffer(), m_StreamBuffer.Get(), m_StreamBuffer.Get()};
+            const UINT strides[3] = {sizeof(MeshVertex), 12, 16};
+            const UINT offsets[3] = {0, static_cast<UINT>(stream.offset + stream.vertices * 16ull), static_cast<UINT>(stream.offset)};
+            m_Context->IASetVertexBuffers(0, 3, streams, strides, offsets);
+            if (stream.indices) m_Context->IASetIndexBuffer(m_StreamBuffer.Get(), DXGI_FORMAT_R32_UINT, static_cast<UINT>(stream.offset + stream.vertices * 28ull));
+            else m_Context->IASetIndexBuffer(mesh->GetD3D11IndexBuffer(), mesh->GetIndexFormat(), mesh->GetIndexOffset());
+            f.boundMesh = nullptr;
+            m_Context->DrawIndexed(mesh->GetIndexCount(), 0, 0);
+            return;
+        }
         if (mesh != f.boundMesh)
         {
             ID3D11Buffer* streams[3] = {mesh->GetD3D11VertexBuffer(), mesh->HasMorphs() ? mesh->GetD3D11MorphBuffer() : m_ZeroMorphs.Get(), mesh->GetD3D11VertexBuffer()};
@@ -562,6 +589,7 @@ namespace e999
         ID3D11ShaderResourceView* environment[3]{};
         m_Environment.GetD3D11Views(environment);
         m_Context->PSSetShaderResources(5, 3, environment);
+        f.boundEnvironment = &m_Environment;
         ID3D11ShaderResourceView* local[1] = {m_LocalShadowSrv.Get()};
         m_Context->PSSetShaderResources(10, 1, local);
         ID3D11ShaderResourceView* baked[3] = {m_Baked[0].Get(), m_Baked[1].Get(), m_Baked[2].Get()};
@@ -994,6 +1022,15 @@ namespace e999
         // Post-processing (PostProcess.hlsl): its t0..t3 and s0 replace the scene inputs.
         m_Context->OMSetRenderTargets(0, nullptr, nullptr);
         unbind(0, 16);
+        if (m_ProbeCapture)
+        {
+            // Probe faces keep the linear HDR scene (target: an R16G16B16A16_FLOAT texture of the pipeline's size).
+            ComPtr<ID3D11Resource> resource;
+            target->GetResource(resource.GetAddressOf());
+            m_Context->CopyResource(resource.Get(), m_Hdr.texture.Get());
+            CpuMark(f, 4);
+            return;
+        }
         ID3D11SamplerState* clamp = m_LinearClamp.Get();
         m_Context->PSSetSamplers(0, 1, &clamp);
         ID3D11ShaderResourceView* input = m_Hdr.srv.Get();
@@ -1071,6 +1108,27 @@ namespace e999
         CpuMark(f, 4);
     }
 
+    void D3D11Pipeline::UploadDeformedStreams(const Frame& f)
+    {
+        const std::uint64_t bytes = PlanDeformedStreams(f.frameObjects, m_DeformedStreams);
+        if (!bytes) return;
+        if (m_StreamCapacity < bytes)
+        {
+            if (bytes * 2 > UINT_MAX) throw std::runtime_error("Cloth / particle streams exceed 4 GiB.");
+            D3D11_BUFFER_DESC desc{};
+            desc.ByteWidth = static_cast<UINT>(bytes * 2);
+            desc.Usage = D3D11_USAGE_DYNAMIC;
+            desc.BindFlags = D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_INDEX_BUFFER;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            Check(m_Device->CreateBuffer(&desc, nullptr, m_StreamBuffer.ReleaseAndGetAddressOf()), "Cloth stream buffer creation failed.");
+            m_StreamCapacity = bytes * 2;
+        }
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        Check(m_Context->Map(m_StreamBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Cloth stream map failed.");
+        PackDeformedStreams(f.frameObjects, m_DeformedStreams, static_cast<unsigned char*>(mapped.pData));
+        m_Context->Unmap(m_StreamBuffer.Get(), 0);
+    }
+
     void D3D11Pipeline::DrawScene(ID3D11RenderTargetView* target, const Scene& scene, const DirectX::XMFLOAT4X4& unjitteredViewProjection,
         const DirectX::XMFLOAT3& cameraPosition)
     {
@@ -1094,6 +1152,7 @@ namespace e999
         f.cameraConstants.assign(f.frameObjects.size(), UINT_MAX);
         f.cameraGeneration = m_RingGeneration;
         m_CurrentMorphs.resize(f.frameObjects.size());
+        UploadDeformedStreams(f);
         Upload(m_Context, m_LightBuffer.Get(), &f.lightConstants, sizeof(f.lightConstants));
         Upload(m_Context, m_DecalBuffer.Get(), &f.projectedDecals, f.ProjectedDecalBytes());
         ID3D11Buffer* frameBuffers[2] = {m_LightBuffer.Get(), m_DecalBuffer.Get()};

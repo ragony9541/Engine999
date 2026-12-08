@@ -188,6 +188,7 @@ add_library(EngineRuntime STATIC
     Engine/renderer/D3D11/D3D11Device.h
     Engine/renderer/D3D11/D3D11Pipeline.cpp
     Engine/renderer/D3D11/D3D11Pipeline.h
+    Engine/renderer/D3D11/D3D11ReflectionProbe.cpp
     Engine/renderer/GraphicsDevice.h
     Engine/renderer/D3D12/RasterShader.h
     Engine/renderer/resources/CubeMesh.cpp

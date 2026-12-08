@@ -26,11 +26,13 @@ namespace e999
             const DirectX::XMFLOAT3& cameraPosition);
 
         void Resize(unsigned width, unsigned height) override;
-        // Reflection probes are not captured on D3D11 yet: objects use the sky / HDRI environment.
-        void CaptureReflectionProbe(const GraphicsDevice&, const Scene&, const DirectX::XMFLOAT3&, const DirectX::XMFLOAT3&,
-            const DirectX::XMFLOAT3&, int = -1) override {}
-        void ConfigureDynamicProbe(const DirectX::XMFLOAT3&, const DirectX::XMFLOAT3&, const DirectX::XMFLOAT3&, int = -1) override {}
-        void UpdateDynamicProbe(const GraphicsDevice&, const Scene&, bool = false) override {}
+        // Reflection probes (D3D11ReflectionProbe.cpp, same rules as D3D12): a static capture filtered on the CPU, or a
+        // dynamic probe captured a face per call and GGX-filtered on the GPU (ProbeFilterPS) into two alternating cubes.
+        void CaptureReflectionProbe(const GraphicsDevice& device, const Scene& scene, const DirectX::XMFLOAT3& position,
+            const DirectX::XMFLOAT3& minimum, const DirectX::XMFLOAT3& maximum, int probeIndex = -1) override;
+        void ConfigureDynamicProbe(const DirectX::XMFLOAT3& position, const DirectX::XMFLOAT3& minimum, const DirectX::XMFLOAT3& maximum,
+            int probeIndex = -1) override;
+        void UpdateDynamicProbe(const GraphicsDevice& device, const Scene& scene, bool asynchronous = false) override;
         void SetLocalReflectionEnabled(bool enabled) override { m_Environment.SetLocalEnabled(enabled); ResetTaaHistory(); }
         bool IsLocalReflectionEnabled() const override { return m_Environment.IsLocalEnabled(); }
         bool IsHdriEnabled() const override { return m_Environment.IsHdriEnabled(); }
@@ -84,6 +86,16 @@ namespace e999
         static constexpr unsigned RingBytes = 8u << 20;
         ComPtr<ID3D11Buffer> m_SkyBuffer, m_LightBuffer, m_DecalBuffer, m_PostBuffer;
         ComPtr<ID3D11Buffer> m_ZeroMorphs; // stride-0 stream for meshes without morph targets
+        // Cloth / particle streams of the frame (RasterRenderer::PackDeformedStreams), vertex and index buffer at once.
+        // Reflection probes: per-object probe environments (index = SceneObject::reflectionProbe) and the dynamic probe.
+        struct DynamicProbe;
+        std::shared_ptr<DynamicProbe> m_DynamicProbe;
+        std::vector<std::shared_ptr<EnvironmentMap>> m_ObjectProbes;
+        const EnvironmentMap* EnvironmentOf(const SceneObject& object) const; // the object's probe or the scene environment
+        ComPtr<ID3D11PixelShader> m_ProbeFilterPs;
+        ComPtr<ID3D11Buffer> m_StreamBuffer;
+        std::uint64_t m_StreamCapacity = 0;
+        void UploadDeformedStreams(const Frame& f);
         ComPtr<ID3D11Texture2D> m_ShadowMap, m_LocalShadowMap;
         std::array<ComPtr<ID3D11DepthStencilView>, 5> m_ShadowDsv;
         std::vector<ComPtr<ID3D11DepthStencilView>> m_LocalShadowDsv;

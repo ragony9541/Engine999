@@ -62,6 +62,7 @@ namespace e999
         const std::vector<Cluster>& GetClusters() const { return m_Clusters; }
         bool IsClusterVisible(const Cluster& cluster, DirectX::FXMMATRIX localToClip, float windStrength) const;
         UINT GetIndexCount() const { return m_IndexCount; }
+        UINT GetVertexCount() const { return m_VertexBytes / static_cast<UINT>(sizeof(MeshVertex)); } // whole buffer (LODs share it)
         ID3D12Resource* GetVertexResource() const { return m_VertexBuffer->GetResource(); }
         ID3D12Resource* GetMorphResource()const{return m_MorphBuffer->GetResource();}
         ID3D12Resource* GetIndexResource() const { return m_IndexBuffer->GetResource(); }

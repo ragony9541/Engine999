@@ -217,6 +217,18 @@ namespace e999
         // Auto exposure from the 64 x 64 log2 luminance meter (MeterPS): the mean of the middle 80% of the finite
         // samples sets the target EV, approached faster when darkening. samples is reordered.
         void AdaptExposure(float* samples, std::size_t count, float deltaTime);
+        // Per-frame vertex streams of simulated cloth and particle clouds (each live particle an octahedron of its
+        // radius). One stream per object at offset: vertices x 16 bytes (position, octahedral normal 2 x 16 bits) for
+        // vertex slot 2, vertices x 12 bytes of previous positions for slot 1 (motion vectors), then torn cloth's
+        // 32-bit indices. vertices 0 = the object has no stream. Plan returns the bytes; Pack writes them.
+        struct DeformedStream { std::uint64_t offset = 0; unsigned vertices = 0, indices = 0; };
+        static std::uint64_t PlanDeformedStreams(const std::vector<SceneObject>& objects, std::vector<DeformedStream>& streams);
+        static void PackDeformedStreams(const std::vector<SceneObject>& objects, const std::vector<DeformedStream>& streams, unsigned char* destination);
+        std::vector<DeformedStream> m_DeformedStreams; // this frame's streams
+        // Static reflection probe: six captured faces (size x size linear RGB, +X -X +Y -Y +Z -Z) as a 1024 x 512
+        // panorama for EnvironmentMap::BuildLocalReflection; the capture view of each face is ProbeFaceView.
+        static void CubeFacesToPanorama(const std::array<std::vector<float>, 6>& faces, unsigned size, HdrImage& panorama);
+        static DirectX::XMMATRIX ProbeFaceView(const DirectX::XMFLOAT3& position, unsigned face);
         std::vector<std::array<float,MaxMorphTargets>> m_PreviousMorphs, m_CurrentMorphs;
         std::vector<const void*> m_PreviousMeshes;
         std::vector<std::array<DirectX::XMFLOAT4X4,256>> m_PreviousBones;

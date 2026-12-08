@@ -5,6 +5,10 @@
 #include "Engine/renderer/scene/Visibility.h"
 #include "Engine/core/Parallel.h"
 #include "Engine/renderer/resources/Mesh.h"
+#include "Engine/world/Particles.h"
+#include "Engine/renderer/resources/HdrImage.h"
+#include <algorithm>
+#include <cmath>
 
 #include <cfloat>
 #include <cstdlib>
@@ -575,4 +579,132 @@ namespace e999
         const float target = std::clamp(std::log2(0.18f) - sum / static_cast<float>(last - first), -6.0f, 6.0f);
         const float speed = target < m_ExposureEV ? 3.0f : 1.0f;
         m_ExposureEV += (target - m_ExposureEV) * (1.0f - std::exp(-speed * deltaTime));
+    }
+
+    std::uint64_t RasterRenderer::PlanDeformedStreams(const std::vector<SceneObject>& objects, std::vector<DeformedStream>& streams)
+    {
+        streams.assign(objects.size(), DeformedStream{});
+        std::uint64_t bytes = 0;
+        for (std::size_t i = 0; i < objects.size(); ++i)
+        {
+            const auto& o = objects[i];
+            if (!o.mesh) continue;
+            const std::size_t meshVertices = o.mesh->GetVertexCount();
+            auto& stream = streams[i];
+            if (o.cloth)
+            {
+                // Cloth (P5): one simulated vertex per mesh vertex.
+                const auto& c = *o.cloth;
+                if (c.positions.empty() || c.positions.size() != meshVertices || c.normals.size() != c.positions.size()) continue;
+                stream.vertices = static_cast<unsigned>(c.positions.size());
+                stream.indices = static_cast<unsigned>(c.indices.size());
+            }
+            else if (o.particles)
+            {
+                // Particle clouds (water, blood, sand): the template mesh holds six vertices per particle slot.
+                const auto& c = *o.particles;
+                const std::size_t count = std::size_t(c.settings.capacity) * 6;
+                if (!count || meshVertices != count || c.positions.size() != c.settings.capacity || c.previous.size() != c.settings.capacity) continue;
+                stream.vertices = static_cast<unsigned>(count);
+            }
+            else continue;
+            stream.offset = bytes;
+            bytes += std::uint64_t(stream.vertices) * 28 + std::uint64_t(stream.indices) * 4;
+        }
+        return bytes;
+    }
+
+    void RasterRenderer::PackDeformedStreams(const std::vector<SceneObject>& objects, const std::vector<DeformedStream>& streams, unsigned char* destination)
+    {
+        // Octahedral normals of the six axes (particle octahedra).
+        static const float axes[6][3]{{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+        static const std::uint32_t octa[6]{0x8000FFFFu, 0x80000000u, 0xFFFF8000u, 0x00008000u, 0x80008000u, 0xFFFFFFFFu};
+        for (std::size_t i = 0; i < objects.size(); ++i)
+        {
+            const auto& stream = streams[i];
+            if (!stream.vertices) continue;
+            const auto& o = objects[i];
+            unsigned char* base = destination + stream.offset;
+            float* previous = reinterpret_cast<float*>(base + std::size_t(stream.vertices) * 16);
+            if (!o.cloth)
+            {
+                const auto& c = *o.particles;
+                const float r = c.settings.radius;
+                auto* out = reinterpret_cast<float*>(base);
+                for (std::size_t p = 0; p < c.settings.capacity; ++p)
+                {
+                    const auto& q = c.positions[p];
+                    const auto& b = c.previous[p];
+                    const float k = q.w > 0 ? r : 0.f; // free slots collapse to a point
+                    for (int v = 0; v < 6; ++v)
+                    {
+                        float* x = out + (p * 6 + v) * 4;
+                        x[0] = q.x + axes[v][0] * k; x[1] = q.y + axes[v][1] * k; x[2] = q.z + axes[v][2] * k;
+                        std::memcpy(x + 3, &octa[v], 4);
+                        float* y = previous + (p * 6 + v) * 3;
+                        y[0] = b.x + axes[v][0] * k; y[1] = b.y + axes[v][1] * k; y[2] = b.z + axes[v][2] * k;
+                    }
+                }
+                continue;
+            }
+            const auto& c = *o.cloth;
+            auto* out = reinterpret_cast<std::uint32_t*>(base);
+            const auto q16 = [](float f) { return std::uint32_t(std::lround((std::clamp(f, -1.f, 1.f) * .5f + .5f) * 65535.f)); };
+            for (std::size_t v = 0; v < c.positions.size(); ++v, out += 4)
+            {
+                const auto& p = c.positions[v];
+                const auto& n = c.normals[v];
+                std::memcpy(out, &p, 12);
+                // Octahedral normal, 16 bits per axis.
+                const float sum = std::abs(n.x) + std::abs(n.y) + std::abs(n.z);
+                float ox = sum > 0 ? n.x / sum : 0, oy = sum > 0 ? n.y / sum : 0;
+                if (n.z < 0)
+                {
+                    const float tx = (1 - std::abs(oy)) * (ox >= 0 ? 1.f : -1.f), ty = (1 - std::abs(ox)) * (oy >= 0 ? 1.f : -1.f);
+                    ox = tx; oy = ty;
+                }
+                out[3] = q16(ox) | (q16(oy) << 16);
+            }
+            const bool history = c.previous.size() == c.positions.size();
+            for (std::size_t v = 0; v < c.positions.size(); ++v)
+            {
+                const auto& q = history ? c.previous[v] : c.positions[v];
+                previous[3 * v] = q.x; previous[3 * v + 1] = q.y; previous[3 * v + 2] = q.z;
+            }
+            // Torn cloth: its own index list (torn triangles degenerate, so counts and order match the mesh).
+            if (stream.indices) std::memcpy(base + std::size_t(stream.vertices) * 28, c.indices.data(), std::size_t(stream.indices) * 4);
+        }
+    }
+
+    DirectX::XMMATRIX RasterRenderer::ProbeFaceView(const DirectX::XMFLOAT3& position, unsigned face)
+    {
+        using namespace DirectX;
+        static const XMFLOAT3 directions[] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+        static const XMFLOAT3 ups[] = {{0,1,0},{0,1,0},{0,0,-1},{0,0,1},{0,1,0},{0,1,0}};
+        return XMMatrixLookToLH(XMLoadFloat3(&position), XMLoadFloat3(&directions[face]), XMLoadFloat3(&ups[face]));
+    }
+
+    void RasterRenderer::CubeFacesToPanorama(const std::array<std::vector<float>, 6>& faces, unsigned size, HdrImage& panorama)
+    {
+        using namespace DirectX;
+        panorama.width = 1024; panorama.height = 512; panorama.pixels.assign(1024 * 512 * 3, 0.0f);
+        for (int y = 0; y < panorama.height; ++y)
+            for (int x = 0; x < panorama.width; ++x)
+            {
+                const float theta = (y + .5f) / panorama.height * XM_PI, phi = ((x + .5f) / panorama.width - .5f) * XM_2PI;
+                const float dx = std::sin(theta) * std::cos(phi), dy = std::cos(theta), dz = std::sin(theta) * std::sin(phi);
+                const float ax = std::abs(dx), ay = std::abs(dy), az = std::abs(dz);
+                float u, v; unsigned face;
+                if (ax >= ay && ax >= az) { face = dx > 0 ? 0 : 1; u = (dx > 0 ? -dz : dz) / ax; v = -dy / ax; }
+                else if (ay >= az) { face = dy > 0 ? 2 : 3; u = dx / ay; v = (dy > 0 ? dz : -dz) / ay; }
+                else { face = dz > 0 ? 4 : 5; u = (dz > 0 ? dx : -dx) / az; v = -dy / az; }
+                const float fx = std::clamp((u * .5f + .5f) * size - .5f, 0.f, float(size - 1)), fy = std::clamp((v * .5f + .5f) * size - .5f, 0.f, float(size - 1));
+                const unsigned x0 = unsigned(fx), y0 = unsigned(fy), x1 = std::min(x0 + 1, size - 1), y1 = std::min(y0 + 1, size - 1);
+                const float tx = fx - x0, ty = fy - y0;
+                const auto& f = faces[face];
+                for (unsigned c = 0; c < 3; ++c)
+                    panorama.pixels[(std::size_t(y) * panorama.width + x) * 3 + c] =
+                        ((1 - tx) * f[(y0 * size + x0) * 3 + c] + tx * f[(y0 * size + x1) * 3 + c]) * (1 - ty) +
+                        ((1 - tx) * f[(y1 * size + x0) * 3 + c] + tx * f[(y1 * size + x1) * 3 + c]) * ty;
+            }
     }}

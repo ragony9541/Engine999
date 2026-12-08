@@ -20,6 +20,9 @@ namespace e999
         bool IsLocalEnabled() const { return m_UseLocal; }
         void SetLocalCubemap(Microsoft::WRL::ComPtr<ID3D12Resource> resource)
         { m_LocalRadiance = std::move(resource); m_UseLocal = m_LocalRadiance != nullptr; }
+        // D3D11: a GPU-filtered radiance cube (dynamic reflection probe).
+        void SetD3D11LocalCubemap(Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view)
+        { m_D3D11LocalRadiance = std::move(view); m_UseLocal = m_D3D11LocalRadiance != nullptr; }
         bool HasHdri() const { return m_HdriRadiance != nullptr || m_D3D11HdriRadiance != nullptr; }
         bool IsHdriEnabled() const { return m_UseHdri; }
         void SetHdriEnabled(bool enabled) { m_HdriWanted = enabled; m_UseHdri = enabled && HasHdri(); }
