@@ -1,10 +1,11 @@
 #pragma once
-// D3D11 raster backend (V4 D3D11 plan step 3c): the core passes of the raster pipeline on feature level 11_0 GPUs.
-// The frame plan (LOD, CPU visibility, lights, cascades, constants) is RasterRenderer's, the shaders are the
-// *_5_0 builds of Shaders/raster (E999_D3D11 layout: material maps at t24..t35 per draw). Passes so far: sun
-// cascades + rain cover + local light shadow maps, sky, opaque (per-draw constants and maps, frustum / cluster
-// culling), tone mapping into the caller's target. Prepass / SSAO, motion + TAA, SSR, glass, fog, bloom,
-// auto exposure, decals, outlines, precipitation, cloth / particle streams and reflection probes follow (3d).
+// D3D11 raster backend (V4 D3D11 plan step 3): the raster pipeline on feature level 11_0 GPUs. The frame plan
+// (LOD, CPU visibility, lights, cascades, constants) is RasterRenderer's, the shaders are the *_5_0 builds of
+// Shaders/raster (E999_D3D11 layout: material maps at t24..t35 per draw, decal maps at t36..t67). The passes
+// follow D3D12Pipeline: shadow maps, motion / depth prepass, SSAO / GTAO, sky, opaque (+ decals, outlines), SSR,
+// glass (sorted or OIT), blended surfaces, fog, rain / snow, TAA, exposure meter, bloom, tone map.
+// Object constants go through one ring buffer bound with offsets (D3D11.1 constant buffer offsetting) or, without
+// it, a discarded buffer per draw. Depth is read through a read-only depth view, so passes need no depth copy.
 #include "D3D11Device.h"
 #include "Engine/renderer/raster/RasterRenderer.h"
 #include "Engine/renderer/resources/EnvironmentMap.h"
@@ -25,7 +26,7 @@ namespace e999
             const DirectX::XMFLOAT3& cameraPosition);
 
         void Resize(unsigned width, unsigned height) override;
-        // Reflection probes are not captured on D3D11 yet (3d): objects use the sky / HDRI environment.
+        // Reflection probes are not captured on D3D11 yet: objects use the sky / HDRI environment.
         void CaptureReflectionProbe(const GraphicsDevice&, const Scene&, const DirectX::XMFLOAT3&, const DirectX::XMFLOAT3&,
             const DirectX::XMFLOAT3&, int = -1) override {}
         void ConfigureDynamicProbe(const DirectX::XMFLOAT3&, const DirectX::XMFLOAT3&, const DirectX::XMFLOAT3&, int = -1) override {}
@@ -37,39 +38,70 @@ namespace e999
         void SetEnvironmentImage(const GraphicsDevice& device, const HdrImage* image) override { m_Environment.SetImage(device, image); ResetTaaHistory(); }
         void SetBakedLighting(const GraphicsDevice& device, const BakedLighting* lighting) override;
         void CompleteGpuProfile() override {}
-        void CompleteExposure() override {}
+        // Reads the exposure meter of an earlier frame when the GPU has finished it (never waits).
+        void CompleteExposure() override;
+        bool UsesConstantRing() const { return m_Context1 != nullptr; }
 
     private:
         template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
         struct Frame;
+        struct Target { ComPtr<ID3D11Texture2D> texture; ComPtr<ID3D11RenderTargetView> rtv; ComPtr<ID3D11ShaderResourceView> srv; };
         void CreateTargets();
         void RecordShadows(Frame& f);
         void RecordCamera(Frame& f);
         void RecordPost(Frame& f, ID3D11RenderTargetView* target);
+        // Binds the scene inputs every Cube.hlsl pass reads (constants b1..b3, samplers, shadow / environment / baked /
+        // decal maps); AO and depth inputs are bound by the passes that have them.
+        void BindSceneInputs(Frame& f);
         // One object: visibility, constants (b0), material maps (t24..t35, when materials), streams and indexed draws
         // (visible clusters of large static meshes). mesh: the mesh to draw (a shadow LOD) or null for object.mesh.
         void DrawObject(Frame& f, std::size_t objectIndex, const Mesh* mesh, DirectX::CXMMATRIX viewProjection, bool cameraPass, bool materials);
+        void BindObjectConstants(Frame& f, std::size_t objectIndex, DirectX::FXMMATRIX world, DirectX::CXMMATRIX toClip, bool cameraPass);
         void BindMaterial(const SceneObject& object);
+        void FullScreen(ID3D11PixelShader* shader, ID3D11VertexShader* vertex = nullptr);
+        void CopyHdrToSceneColor();
+        void UploadPost(const void* data, std::size_t bytes);
+        static Target MakeTarget(ID3D11Device* device, unsigned width, unsigned height, DXGI_FORMAT format);
 
         ID3D11Device* m_Device;
         ID3D11DeviceContext* m_Context;
+        ComPtr<ID3D11DeviceContext1> m_Context1; // set when constant buffer offsets are available
         EnvironmentMap m_Environment;
-        ComPtr<ID3D11VertexShader> m_MainVs, m_ShadowVs, m_SkyVs, m_PostVs;
-        ComPtr<ID3D11PixelShader> m_MainPs, m_FastPs, m_ShadowMaskPs, m_SkyPs, m_PostPs;
-        ComPtr<ID3D11InputLayout> m_MainLayout, m_ShadowLayout;
-        ComPtr<ID3D11RasterizerState> m_CullBack, m_CullNone, m_ShadowRaster;
-        ComPtr<ID3D11DepthStencilState> m_DepthWrite, m_DepthOff;
+        ComPtr<ID3D11VertexShader> m_MainVs, m_ShadowVs, m_SkyVs, m_PrepassVs, m_OutlineVs, m_PostVs;
+        ComPtr<ID3D11PixelShader> m_MainPs, m_FastPs, m_MainDecalsPs, m_FastDecalsPs, m_ShadowMaskPs, m_SkyPs, m_GlassPs, m_GlassOitPs,
+            m_OutlinePs, m_SsrComposePs, m_FogPs, m_FogHalfPs, m_FogComposePs, m_FogReferencePs, m_FogComposeReferencePs,
+            m_PrecipitationPs, m_SsaoPs, m_SsaoBlurPs, m_SsaoDebugPs, m_MotionPs, m_PostPs, m_BloomExtractPs, m_BloomBlurPs,
+            m_OitComposePs, m_MeterPs, m_TaaPs;
+        std::array<std::array<ComPtr<ID3D11PixelShader>, 2>, 2> m_PrepassPs; // [alpha masked][writes motion]
+        ComPtr<ID3D11InputLayout> m_MainLayout, m_ShadowLayout, m_PrepassLayout, m_OutlineLayout;
+        ComPtr<ID3D11RasterizerState> m_CullBack, m_CullNone, m_CullFront, m_ShadowRaster;
+        ComPtr<ID3D11DepthStencilState> m_DepthWrite, m_DepthReuse, m_DepthTest, m_DepthOff;
+        ComPtr<ID3D11BlendState> m_FogBlend, m_PrecipitationBlend, m_OitBlend, m_AlphaBlend;
         ComPtr<ID3D11SamplerState> m_ShadowSampler, m_AnisotropicSampler, m_LinearClamp;
-        ComPtr<ID3D11Buffer> m_ObjectBuffer, m_SkinnedObjectBuffer, m_SkyBuffer, m_LightBuffer, m_DecalBuffer, m_PostBuffer;
+        // Object constants: the ring (with offsets) or one discarded buffer per draw size.
+        ComPtr<ID3D11Buffer> m_ConstantRing, m_ObjectBuffer, m_SkinnedObjectBuffer;
+        unsigned m_RingCursor = 0, m_RingGeneration = 0;
+        static constexpr unsigned RingBytes = 8u << 20;
+        ComPtr<ID3D11Buffer> m_SkyBuffer, m_LightBuffer, m_DecalBuffer, m_PostBuffer;
         ComPtr<ID3D11Buffer> m_ZeroMorphs; // stride-0 stream for meshes without morph targets
         ComPtr<ID3D11Texture2D> m_ShadowMap, m_LocalShadowMap;
         std::array<ComPtr<ID3D11DepthStencilView>, 5> m_ShadowDsv;
         std::vector<ComPtr<ID3D11DepthStencilView>> m_LocalShadowDsv;
         ComPtr<ID3D11ShaderResourceView> m_ShadowSrv, m_LocalShadowSrv;
-        ComPtr<ID3D11Texture2D> m_HdrColor, m_Depth;
-        ComPtr<ID3D11RenderTargetView> m_HdrRtv;
-        ComPtr<ID3D11ShaderResourceView> m_HdrSrv;
-        ComPtr<ID3D11DepthStencilView> m_Dsv;
+        // Size-dependent targets (CreateTargets).
+        Target m_Hdr, m_SceneColor, m_AoGeometry, m_HalfFogTarget, m_Motion;
+        std::array<Target, 2> m_Ao, m_TaaHistory, m_Bloom;
+        std::array<Target, 3> m_Reflection;               // SSR inputs, made the first frame SSR is on
+        Target m_OitAccumulation, m_OitRevealage;         // made the first frame with OIT glass
+        ComPtr<ID3D11Texture2D> m_Depth;
+        ComPtr<ID3D11DepthStencilView> m_Dsv, m_ReadOnlyDsv;
+        ComPtr<ID3D11ShaderResourceView> m_DepthSrv;
+        unsigned m_BloomWidth = 1, m_BloomHeight = 1;
+        unsigned m_TaaWrite = 0;
+        Target m_Meter;
+        ComPtr<ID3D11Texture2D> m_MeterReadback;
+        bool m_MeterPending = false;
+        float m_MeterDeltaTime = 0;
         std::array<ComPtr<ID3D11ShaderResourceView>, 3> m_Baked;
         // Shadow map caches (same rules as D3D12): a cascade / the rain cover / the local slices are re-rendered only
         // when the casters or their matrices changed.

@@ -1,7 +1,9 @@
-// D3D11 raster backend, core passes (V4 D3D11 plan step 3c): the same scene (a box on a floor, a half-emissive
-// textured face, sun shadows, a shadowed spot light) rendered by D3D12Pipeline and D3D11Pipeline with the passes
-// both have (no SSAO, SSR, TAA, fog, bloom or auto exposure) must give the same image; the D3D11 image must show
-// the sun shadow and the emission map on its own.
+// D3D11 raster backend (V4 D3D11 plan step 3c / 3d): the same scene rendered by D3D12Pipeline and D3D11Pipeline
+// must give the same image, case by case:
+//   core    - a box on a floor, a half-emissive textured face, sun shadows, a shadowed spot light; no screen passes.
+//   screen  - + SSAO / GTAO, SSR, TAA, fog, bloom, OIT glass, an alpha-blended box, a projected decal, a toon outline.
+//   sorted  - + sorted glass (no OIT), volumetric half-resolution fog, rain.
+// The D3D11 debug layer must stay silent; an auto exposure run on D3D11 must adapt without errors.
 #include "Engine/renderer/D3D11/D3D11Pipeline.h"
 #include "Engine/renderer/D3D11/D3D11Context.h"
 #include "Engine/renderer/D3D12/D3D12Pipeline.h"
@@ -29,8 +31,12 @@ namespace
     void Check(HRESULT result, const char* what) { if (FAILED(result)) throw std::runtime_error(what); }
     void Need(bool ok, const std::string& message) { if (!ok) throw std::runtime_error(message); }
 
+    enum class Case { Core, Screen, Sorted, Exposure };
+    const char* Name(Case c) { return c == Case::Core ? "core" : c == Case::Screen ? "screen" : c == Case::Sorted ? "sorted" : "exposure"; }
+
     // A box on a floor: the box's front face is emissive on its left half (albedo texture red / grey halves).
-    Scene MakeScene(const GraphicsDevice& device, GraphicsContext& context)
+    // Screen cases add a glass box, an alpha-blended box, a toon box with an outline and a decal on the floor.
+    Scene MakeScene(const GraphicsDevice& device, GraphicsContext& context, Case c)
     {
         auto cube = std::make_shared<Mesh>(device, context, std::vector<MeshVertex>(CubeMesh::Vertices.begin(), CubeMesh::Vertices.end()),
             std::vector<std::uint16_t>(CubeMesh::Indices.begin(), CubeMesh::Indices.end()));
@@ -45,7 +51,7 @@ namespace
         floor.transform.position = {0, -0.55f, 0};
         floor.transform.scale = {8, 0.1f, 8};
         floor.material.baseColor = {0.7f, 0.7f, 0.7f, 1};
-        floor.material.roughness = 0.8f;
+        floor.material.roughness = c == Case::Core ? 0.8f : 0.15f; // glossy floor for SSR
         scene.Add(floor);
         SceneObject box;
         box.mesh = cube;
@@ -54,6 +60,42 @@ namespace
         box.material.emissiveColor = {2, 2, 2};
         box.material.emissiveTexture = emission;
         scene.Add(box);
+        if (c != Case::Core)
+        {
+            SceneObject glass;
+            glass.mesh = cube;
+            glass.transform.position = {-0.9f, -0.15f, -0.9f};
+            glass.transform.scale = {0.6f, 0.7f, 0.6f};
+            glass.material.baseColor = {0.8f, 0.95f, 0.9f, 0.3f};
+            glass.material.roughness = 0.05f;
+            glass.material.glass = true;
+            scene.Add(glass);
+            SceneObject second = glass;
+            second.transform.position = {-0.4f, -0.2f, -1.6f};
+            second.transform.scale = {0.4f, 0.5f, 0.4f};
+            second.material.baseColor = {1.0f, 0.6f, 0.5f, 0.4f};
+            scene.Add(second);
+            SceneObject blended;
+            blended.mesh = cube;
+            blended.transform.position = {1.0f, -0.2f, -0.8f};
+            blended.transform.scale = {0.5f, 0.6f, 0.5f};
+            blended.material.baseColor = {0.9f, 0.8f, 0.2f, 0.5f};
+            blended.material.alphaBlend = true;
+            scene.Add(blended);
+            SceneObject toon;
+            toon.mesh = cube;
+            toon.transform.position = {1.1f, -0.25f, 0.9f};
+            toon.transform.scale = {0.5f, 0.5f, 0.5f};
+            toon.material.baseColor = {0.9f, 0.5f, 0.6f, 1};
+            toon.material.characterType = 4;
+            toon.material.outline = 0.03f;
+            scene.Add(toon);
+            ProjectedDecal decal;
+            DirectX::XMStoreFloat4x4(&decal.world, DirectX::XMMatrixScaling(1.2f, 0.4f, 1.2f) * DirectX::XMMatrixTranslation(0.2f, -0.5f, -1.4f));
+            decal.color = {1, 1, 1, 0.9f};
+            decal.albedoTexture = emission;
+            scene.SetProjectedDecals({decal});
+        }
         Light spot;
         spot.position = {-1.5f, 1.5f, -1.5f};
         spot.range = 8;
@@ -63,20 +105,35 @@ namespace
         return scene;
     }
 
-    template <class Pipeline> void Configure(Pipeline& pipeline)
+    template <class Pipeline> void Configure(Pipeline& pipeline, Case c)
     {
         pipeline.SetTaaEnabled(false); pipeline.SetBloomEnabled(false); pipeline.SetFogEnabled(false);
         pipeline.SetAutoExposureEnabled(false); pipeline.SetSsaoEnabled(false); pipeline.SetGtaoEnabled(false); pipeline.SetSsrEnabled(false);
         pipeline.SetExposureEV(0);
+        if (c == Case::Core) return;
+        if (c == Case::Exposure) { pipeline.SetAutoExposureEnabled(true); pipeline.SetExposureDeltaTime(0.5f); return; }
+        pipeline.SetSsaoEnabled(true); pipeline.SetGtaoEnabled(true); pipeline.SetSsrEnabled(true);
+        pipeline.SetTaaEnabled(true); pipeline.SetBloomEnabled(true);
+        pipeline.SetFogEnabled(true); pipeline.SetFogDensity(0.06f);
+        if (c == Case::Sorted)
+        {
+            pipeline.SetOrderIndependentTransparency(false);
+            pipeline.SetHalfFog(true); pipeline.SetVolumetricEnabled(true);
+            WeatherState weather;
+            weather.rain = 0.6f; weather.wetness = 0.5f; weather.time = 1.25f; weather.light = {1, 1, 1};
+            pipeline.SetWeather(weather);
+        }
     }
 
-    std::vector<unsigned char> RenderD3D12(const Camera& camera)
+    constexpr int Frames = 4;
+
+    std::vector<unsigned char> RenderD3D12(const Camera& camera, Case c)
     {
         D3D12Device device;
         D3D12CommandContext context(device);
-        Scene scene = MakeScene(device, context);
+        Scene scene = MakeScene(device, context, c);
         D3D12Pipeline pipeline(device, Size, Size);
-        Configure(pipeline);
+        Configure(pipeline, c);
         D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC desc{}; desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; desc.Width = desc.Height = Size; desc.DepthOrArraySize = desc.MipLevels = 1;
         desc.SampleDesc.Count = 1; desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
@@ -88,7 +145,7 @@ namespace
         D3D12_RENDER_TARGET_VIEW_DESC view{}; view.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB; view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
         device.GetDevice()->CreateRenderTargetView(target.Get(), &view, rtv);
         const float clear[4] = {0, 0, 0, 1};
-        for (int frame = 0; frame < 3; ++frame)
+        for (int frame = 0; frame < Frames; ++frame)
             context.RenderScene(target.Get(), rtv, clear, pipeline, scene, camera.GetViewProjection(1), camera.GetPosition());
         context.WaitForGpu();
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{}; UINT64 bytes = 0;
@@ -119,19 +176,24 @@ namespace
         return pixels;
     }
 
-    std::vector<unsigned char> RenderD3D11(const Camera& camera, unsigned& draws)
+    std::vector<unsigned char> RenderD3D11(const Camera& camera, Case c, unsigned& draws, float* exposure = nullptr)
     {
         D3D11Device device(true);
         D3D11Context context(device);
-        Scene scene = MakeScene(device, context);
+        Scene scene = MakeScene(device, context, c);
         D3D11Pipeline pipeline(device, Size, Size);
-        Configure(pipeline);
+        Configure(pipeline, c);
         D3D11_TEXTURE2D_DESC desc{}; desc.Width = desc.Height = Size; desc.MipLevels = desc.ArraySize = 1; desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
         desc.SampleDesc.Count = 1; desc.BindFlags = D3D11_BIND_RENDER_TARGET;
         ComPtr<ID3D11Texture2D> target; Check(device.GetDevice()->CreateTexture2D(&desc, nullptr, &target), "D3D11 target");
         ComPtr<ID3D11RenderTargetView> rtv; Check(device.GetDevice()->CreateRenderTargetView(target.Get(), nullptr, &rtv), "D3D11 RTV");
-        for (int frame = 0; frame < 3; ++frame)
+        const int frames = c == Case::Exposure ? 24 : Frames;
+        for (int frame = 0; frame < frames; ++frame)
+        {
             pipeline.DrawScene(rtv.Get(), scene, camera.GetViewProjection(1), camera.GetPosition());
+            if (c == Case::Exposure) device.GetContext()->Flush();
+        }
+        if (exposure) *exposure = pipeline.GetExposureEV();
         draws = pipeline.GetDrawCount();
         desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         ComPtr<ID3D11Texture2D> staging; Check(device.GetDevice()->CreateTexture2D(&desc, nullptr, &staging), "D3D11 staging");
@@ -161,23 +223,30 @@ namespace
         for (unsigned y = y0; y < y1; ++y) for (unsigned x = x0; x < x1; ++x) { sum += pixels[(y * Size + x) * 4 + channel]; ++n; }
         return sum / n;
     }
-}
 
-int main()
-{
-    try
+    // Green contrast of an image: darkest against brightest 8 x 8 block.
+    double Contrast(const std::vector<unsigned char>& image)
     {
-        std::cout.setf(std::ios::unitbuf);
-        Camera camera;
-        camera.LookAt({1.2f, 2.2f, -3.2f}, {0, -0.2f, 0});
-        const auto reference = RenderD3D12(camera);
+        double lo = 255, hi = 0;
+        for (unsigned y = 8; y + 8 < Size; y += 8)
+            for (unsigned x = 8; x + 8 < Size; x += 8)
+            {
+                const double g = Mean(image, x - 4, y - 4, x + 4, y + 4, 1);
+                lo = std::min(lo, g); hi = std::max(hi, g);
+            }
+        return hi - lo;
+    }
+
+    void Compare(const Camera& camera, Case c)
+    {
+        const auto reference = RenderD3D12(camera, c);
         unsigned draws = 0;
-        const auto image = RenderD3D11(camera, draws);
+        const auto image = RenderD3D11(camera, c, draws);
         // E999_D3D11_DUMP=<folder>: raw RGBA (Size x Size) of both images for inspection.
         if (const char* dump = std::getenv("E999_D3D11_DUMP"))
-            for (const auto& [name, pixels] : {std::pair{"d3d12.rgba", &reference}, std::pair{"d3d11.rgba", &image}})
+            for (const auto& [backend, pixels] : {std::pair{"d3d12", &reference}, std::pair{"d3d11", &image}})
             {
-                std::ofstream file(std::filesystem::path(dump) / name, std::ios::binary);
+                std::ofstream file(std::filesystem::path(dump) / (std::string(backend) + "_" + Name(c) + ".rgba"), std::ios::binary);
                 file.write(reinterpret_cast<const char*>(pixels->data()), static_cast<std::streamsize>(pixels->size()));
             }
         double difference = 0, peak = 0;
@@ -190,20 +259,32 @@ int main()
             if (d > 24) ++large;
         }
         difference /= Size * Size * 3;
-        // Contrast of the D3D11 image: shadowed floor against lit floor, the emissive half against the plain half.
-        double lo = 255, hi = 0;
-        for (unsigned y = 8; y + 8 < Size; y += 8)
-            for (unsigned x = 8; x + 8 < Size; x += 8)
-            {
-                const double g = Mean(image, x - 4, y - 4, x + 4, y + 4, 1);
-                lo = std::min(lo, g); hi = std::max(hi, g);
-            }
-        std::cout << "D3D11 vs D3D12 raster: mean difference " << difference << "/255, peak " << peak << ", pixels over 24: " << large
-                  << ", D3D11 green range " << lo << ".." << hi << ", draws " << draws << '\n';
-        Need(draws >= 2, "D3D11 drew too few objects");
-        Need(hi - lo > 60, "D3D11 image has no contrast (shadows / lighting missing)");
-        Need(difference < 2.0, "D3D11 image differs from D3D12");
-        Need(large < Size * Size * 3 / 200, "D3D11 image has large local differences from D3D12");
+        const double contrast = Contrast(image);
+        std::cout << "D3D11 vs D3D12 raster (" << Name(c) << "): mean difference " << difference << "/255, peak " << peak
+                  << ", pixels over 24: " << large << ", D3D11 green contrast " << contrast << ", draws " << draws << '\n';
+        const std::string where = std::string(" (") + Name(c) + ")";
+        Need(draws >= 2, "D3D11 drew too few objects" + where);
+        Need(contrast > 60, "D3D11 image has no contrast (shadows / lighting missing)" + where);
+        Need(difference < 2.0, "D3D11 image differs from D3D12" + where);
+        Need(large < Size * Size * 3 / 200, "D3D11 image has large local differences from D3D12" + where);
+    }
+}
+
+int main()
+{
+    try
+    {
+        std::cout.setf(std::ios::unitbuf);
+        Camera camera;
+        camera.LookAt({1.2f, 2.2f, -3.2f}, {0, -0.2f, 0});
+        for (const Case c : {Case::Core, Case::Screen, Case::Sorted}) Compare(camera, c);
+        // Auto exposure: the meter is read back without stalls and moves the exposure away from EV 0.
+        unsigned draws = 0;
+        float exposure = 0;
+        const auto image = RenderD3D11(camera, Case::Exposure, draws, &exposure);
+        std::cout << "D3D11 auto exposure: EV " << exposure << ", green contrast " << Contrast(image) << '\n';
+        Need(std::isfinite(exposure) && std::abs(exposure) > 0.05f, "D3D11 auto exposure did not adapt");
+        Need(Contrast(image) > 30, "D3D11 auto exposure image has no contrast");
         std::cout << "D3D11RenderTests passed\n";
         return 0;
     }

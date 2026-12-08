@@ -214,6 +214,9 @@ namespace e999
         // Hash of everything that changes a shadow depth map (meshes, transforms, alpha masks, wind, skinned poses):
         // a cached cascade or local slice is re-rendered only when it or the map's matrix changed.
         std::uint64_t ShadowCasterSignature(const RasterPlan& f) const;
+        // Auto exposure from the 64 x 64 log2 luminance meter (MeterPS): the mean of the middle 80% of the finite
+        // samples sets the target EV, approached faster when darkening. samples is reordered.
+        void AdaptExposure(float* samples, std::size_t count, float deltaTime);
         std::vector<std::array<float,MaxMorphTargets>> m_PreviousMorphs, m_CurrentMorphs;
         std::vector<const void*> m_PreviousMeshes;
         std::vector<std::array<DirectX::XMFLOAT4X4,256>> m_PreviousBones;

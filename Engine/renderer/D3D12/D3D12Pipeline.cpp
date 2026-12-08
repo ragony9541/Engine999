@@ -829,15 +829,7 @@ namespace e999
             }
         D3D12_RANGE written{0, 0};
         m_MeterReadback->Unmap(0, &written);
-        if (!m_AutoExposure || count < 10) return;
-        const size_t first = count / 10, last = count * 9 / 10;
-        std::nth_element(samples.begin(),samples.begin()+first,samples.begin()+count);
-        std::nth_element(samples.begin()+first,samples.begin()+last,samples.begin()+count);
-        float sum = 0;
-        for (size_t i = first; i < last; ++i) sum += samples[i];
-        const float target = std::clamp(std::log2(0.18f) - sum / static_cast<float>(last - first), -6.0f, 6.0f);
-        const float speed = target < m_ExposureEV ? 3.0f : 1.0f;
-        m_ExposureEV += (target - m_ExposureEV) * (1.0f - std::exp(-speed * m_MeterDeltaTime));
+        AdaptExposure(samples.data(), count, m_MeterDeltaTime);
     }
 
     void D3D12Pipeline::EnsureOitTargets()

@@ -562,4 +562,17 @@ namespace e999
             }
         }
         return casterSignature;
+    }
+
+    void RasterRenderer::AdaptExposure(float* samples, std::size_t count, float deltaTime)
+    {
+        if (!m_AutoExposure || count < 10) return;
+        const std::size_t first = count / 10, last = count * 9 / 10;
+        std::nth_element(samples, samples + first, samples + count);
+        std::nth_element(samples + first, samples + last, samples + count);
+        float sum = 0;
+        for (std::size_t i = first; i < last; ++i) sum += samples[i];
+        const float target = std::clamp(std::log2(0.18f) - sum / static_cast<float>(last - first), -6.0f, 6.0f);
+        const float speed = target < m_ExposureEV ? 3.0f : 1.0f;
+        m_ExposureEV += (target - m_ExposureEV) * (1.0f - std::exp(-speed * deltaTime));
     }}
