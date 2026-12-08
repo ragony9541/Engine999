@@ -65,21 +65,26 @@ inline AutoQualityFields ReduceQuality(const AutoQualityFields& user,int level,b
 //  1 Mid         other discrete GPUs with >= 6 GiB (RTX 20/30, Radeon, Arc)   RT 1, raster 0
 //  2 Low         discrete GPUs with less than 6 GiB (GTX 16, RTX 3050 4 GB)    RT 3, raster 1
 //  3 Integrated  shared-memory GPUs (Intel / AMD integrated graphics) or < 2 GiB   RT 5, raster 2
+//  4 Legacy      no D3D12 feature level 12_0 (Kepler, Haswell / Broadwell graphics, GCN 1.0, TeraScale): the D3D11
+//                raster renderer (no RT, CPU-issued draws)                         raster 3
 // RT without DLSS Super Resolution starts at level 1 or lower.
-struct HardwareProfile { std::uint64_t dedicatedBytes=0; bool uma=false, ada=false; };
+// d3d12: the GPU has a D3D12 feature level 12_0 device (false = it runs the D3D11 renderer because it must).
+struct HardwareProfile { std::uint64_t dedicatedBytes=0; bool uma=false, ada=false, d3d12=true; };
 inline int HardwareTier(const HardwareProfile& h){
  constexpr std::uint64_t GiB=1ull<<30;
+ if(!h.d3d12)return 4;
  if(h.uma||h.dedicatedBytes<2*GiB)return 3;
  if(h.dedicatedBytes<6*GiB)return 2;
  if(!h.ada||h.dedicatedBytes<10*GiB)return 1;
  return 0;}
-inline const char* HardwareTierName(int tier){static const char* names[]{"high","mid","low","integrated"};return names[std::clamp(tier,0,3)];}
+constexpr int HardwareTiers=5;
+inline const char* HardwareTierName(int tier){static const char* names[]{"high","mid","low","integrated","legacy"};return names[std::clamp(tier,0,HardwareTiers-1)];}
 inline int StartLevel(int tier,bool rt,bool dlss){
- tier=std::clamp(tier,0,3);
- if(rt){static constexpr int levels[]{0,1,3,5};return std::max(levels[tier],dlss?0:1);}
- static constexpr int levels[]{0,0,1,2};return levels[tier];}
+ tier=std::clamp(tier,0,HardwareTiers-1);
+ if(rt){static constexpr int levels[]{0,1,3,5,5};return std::max(levels[tier],dlss?0:1);}
+ static constexpr int levels[]{0,0,1,2,3};return levels[tier];}
 // Editor preview (no game running): only the render scale moves, the scene's settings are never touched.
-inline int PreviewStartLevel(int tier){static constexpr int levels[]{0,0,1,2};return levels[std::clamp(tier,0,3)];}
+inline int PreviewStartLevel(int tier){static constexpr int levels[]{0,0,1,2,3};return levels[std::clamp(tier,0,HardwareTiers-1)];}
 inline float PreviewScale(int level){static constexpr float scales[]{1.f,.85f,.7f,.6f,.5f,.5f};return scales[std::clamp(level,0,5)];}
 class AutoQuality {
 public:

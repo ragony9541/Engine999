@@ -90,10 +90,11 @@ class StudioGraphics
    hdr_paper_white:200.0,hdr_peak:1000.0,dlss:true,dlss_quality: :quality,transformer_model:true,dlss_model: :auto,frame_generation:false,frame_multiplier:2}.freeze
   # graphics.preset = :auto: the preset for this PC's hardware tier (Engine/core/AutoQuality.h, published by the
   # engine as E999_HARDWARE_TIER): RTX 40 / 50 -> :ultra (RT), RTX 20 / 30 and other discrete GPUs -> :high,
-  # under 6 GiB -> :medium, integrated graphics -> :low. It also turns graphics.auto_quality on.
-  AUTO_PRESETS=%i[ultra high medium low].freeze
+  # under 6 GiB -> :medium, integrated graphics and GPUs without D3D12 feature level 12_0 (D3D11 renderer) -> :low.
+  # It also turns graphics.auto_quality on.
+  AUTO_PRESETS=%i[ultra high medium low low].freeze
   def self.auto_preset
-    tier=ENV.fetch('E999_HARDWARE_TIER','1');AUTO_PRESETS.fetch(tier.match?(/\A[0-3]\z/) ? tier.to_i : 1)
+    tier=ENV.fetch('E999_HARDWARE_TIER','1');AUTO_PRESETS.fetch(tier.match?(/\A[0-4]\z/) ? tier.to_i : 1)
   end
   attr_reader :preset
   def preset=(name)

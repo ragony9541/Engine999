@@ -11,9 +11,11 @@ graphics.preset = :auto   # 권장. GPU에 맞춰 :ultra / :high / :medium / :lo
 | `:ultra` | RT | 경로 추적 GI, ReSTIR DI/GI, DLSS Quality + Ray Reconstruction | RTX 40 / 50 (전용 메모리 10 GiB 이상) |
 | `:high` | Raster | 모든 Raster 효과 + 미리 구운 조명 | RTX 20 / 30, Radeon, Arc 등 6 GiB 이상 |
 | `:medium` | Raster | SSR·AO 샘플 축소, 절반 해상도 안개 | 전용 메모리 6 GiB 미만 |
-| `:low` | Raster | SSR·GTAO·bloom·투과·로컬 그림자 끔 | 내장 그래픽 (2 GiB 미만) |
+| `:low` | Raster | SSR·GTAO·bloom·투과·로컬 그림자 끔 | 내장 그래픽 (2 GiB 미만), D3D12 feature level 12_0이 없는 GPU (legacy) |
 
 모든 preset은 먼저 아래 목록의 값(**Engine999 표준 그래픽**, Worker.rb `STANDARD_RASTER` / `STANDARD_RT`)을 적용하고, 그 위에 자기 품질 값을 씁니다. 그래서 스크립트에 아래 줄이 하나도 없어도 화면은 이 표준 값으로 나옵니다. RT를 고른 PC가 DXR 1.1을 지원하지 않으면 Raster로 실행합니다.
+
+D3D12 feature level 12_0이 없는 GPU(Kepler GTX 600 / 700, Haswell·Broadwell 내장 그래픽, Radeon HD 7000 GCN 1.0 등)에서는 엔진과 에디터가 자동으로 **D3D11 renderer**로 실행합니다. 같은 Raster 화면(같은 shader, 같은 효과)이고, RT·DLSS·NVIDIA Flow·GPU cloth·light baking은 꺼집니다(이미 구워 둔 조명은 씁니다). hardware tier는 legacy가 되어 `:auto`는 `:low`, `auto_quality`는 Raster 3단계에서 시작합니다.
 
 `:ultra` 측정 (2026-11-30, RTX 5090, NVIDIA Zero Day 맵 528만 삼각형·발광체 다수, 4K, DLSS Quality + RR, Frame Generation 끔): 정지 24.9ms(약 40 fps), 이동 18.0ms(약 56 fps). 정지 화면 깜빡임 평균 0.24/255. 같은 장면에서 다른 조합은 이득이 없었습니다: DLAA 52ms, ReSTIR PT 62ms에 이동 오차 2배, bounces 4는 +4ms에 이동 오차 증가, bounces 2는 13ms지만 깜빡임 증가, ReGIR·OMM은 차이 없음, SER는 89ms. 다른 장면·GPU의 성능을 보장하는 수치는 아닙니다.
 
@@ -22,7 +24,8 @@ graphics.preset = :auto   # 권장. GPU에 맞춰 :ultra / :high / :medium / :lo
 권장하지 않습니다. 기본 그래픽은 여러 GPU에 맞춰 둔 값이고, 세부 값을 바꾸면 `auto_quality`는 그 값보다 품질을 올리지 않습니다. 그래도 필요하면 아래에서 바꿀 줄만 복사해 `configure_graphics`의 `graphics.preset` 줄 **아래**에 붙이세요. preset 줄보다 위에 있으면 preset이 덮어씁니다.
 
 - 에디터 Graphics 패널의 **Advanced (not recommended)** 를 펼쳐 바꿔도 같은 줄이 Engine.rb에 써집니다.
-- 테스트용: 환경 변수 `E999_FORCE_HARDWARE_TIER=0..3`(0 high, 1 mid, 2 low, 3 integrated)을 두고 에디터나 게임을 켜면, 다른 사양의 PC에서 `:auto`와 `auto_quality`가 무엇을 고르는지 볼 수 있습니다.
+- 테스트용: 환경 변수 `E999_FORCE_HARDWARE_TIER=0..4`(0 high, 1 mid, 2 low, 3 integrated, 4 legacy)을 두고 에디터나 게임을 켜면, 다른 사양의 PC에서 `:auto`와 `auto_quality`가 무엇을 고르는지 볼 수 있습니다.
+- 테스트용: `E999_GRAPHICS_API=d3d11`은 D3D12 GPU에서도 D3D11 renderer로 실행합니다(hardware tier는 GPU 그대로). `E999_GRAPHICS_API=d3d12`는 D3D11로 넘어가지 않고 D3D12 오류를 그대로 보여 줍니다.
 - 기존 프로젝트의 스크립트는 자동으로 바뀌지 않습니다. 옛 템플릿처럼 모든 줄이 적힌 스크립트는 그대로 동작합니다.
 
 ## 전체 옵션 (표준 값)
@@ -40,7 +43,7 @@ def configure_graphics
   graphics.preserve_aspect = true # 창에 맞출 때 화면 비율 유지.
   graphics.vsync = false # true면 수직 동기화.
   graphics.gpu_profiling = false # true면 GPU 패스 시간 수집 (분석용).
-  graphics.auto_quality = true # GPU 사양(hardware tier high/mid/low/integrated)에 맞는 단계에서 시작. 에디터 미리보기는 해상도만 100~50% 조절. Run에서는 GPU가 target_fps를 못 맞추면 품질을 한 단계씩 낮추고, 여유가 6초 이어지면 다시 올림(이 스크립트 값보다 높아지지 않음). RT: DLSS 단계(DLSS 없으면 렌더 해상도 85/70/50%) → bounces 2·ReSTIR PT 끔 → bounces 1·ReSTIR GI 끔. Raster: SSR/AO 샘플 축소 → 해상도 85% → SSR·산란 끔 → 70% → 60%·AO 끔. RT 시작 단계: high 0, mid(RTX 20/30·타사) 1, low(6 GiB 미만) 3, integrated 5. Raster: 0/0/1/2. CPU가 느린 경우(GPU 여유)는 낮추지 않음. false = 항상 아래 값 그대로.
+  graphics.auto_quality = true # GPU 사양(hardware tier high/mid/low/integrated)에 맞는 단계에서 시작. 에디터 미리보기는 해상도만 100~50% 조절. Run에서는 GPU가 target_fps를 못 맞추면 품질을 한 단계씩 낮추고, 여유가 6초 이어지면 다시 올림(이 스크립트 값보다 높아지지 않음). RT: DLSS 단계(DLSS 없으면 렌더 해상도 85/70/50%) → bounces 2·ReSTIR PT 끔 → bounces 1·ReSTIR GI 끔. Raster: SSR/AO 샘플 축소 → 해상도 85% → SSR·산란 끔 → 70% → 60%·AO 끔. RT 시작 단계: high 0, mid(RTX 20/30·타사) 1, low(6 GiB 미만) 3, integrated 5. Raster: 0/0/1/2, legacy(D3D12 FL 12_0 없음, D3D11 renderer) 3. CPU가 느린 경우(GPU 여유)는 낮추지 않음. false = 항상 아래 값 그대로.
   graphics.target_fps = 60 # 20..240. auto_quality가 맞추려는 프레임 수. vsync를 켰다면 모니터 주사율 이하로.
 
   # ==================== Raster ====================

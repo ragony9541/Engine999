@@ -529,12 +529,12 @@ end
 
 그래픽 품질은 엔진이 정합니다(Unity의 Quality 설정처럼 바꿀 수는 있지만, 직접 바꾸지 않는 것을 권장합니다). 새 프로젝트의 `configure_graphics`에는 `graphics.preset = :auto` 한 줄과 장면 분위기 몇 줄(물리 하늘·시각·태양 방향·위도·연무·구름·노출)만 있습니다.
 
-- `:auto`(권장)는 이 PC의 GPU로 프리셋을 고릅니다: RTX 40/50(10 GiB 이상) `:ultra`, RTX 20/30·Radeon·Arc 등 `:high`, 전용 메모리 6 GiB 미만 `:medium`, 내장 그래픽 `:low`. `graphics.auto_quality`도 켭니다. 게임을 받은 사람의 PC에서 다시 고르므로, 같은 게임이 PC마다 알맞은 품질로 실행됩니다.
+- `:auto`(권장)는 이 PC의 GPU로 프리셋을 고릅니다: RTX 40/50(10 GiB 이상) `:ultra`, RTX 20/30·Radeon·Arc 등 `:high`, 전용 메모리 6 GiB 미만 `:medium`, 내장 그래픽과 D3D12 feature level 12_0이 없는 GPU(D3D11 renderer로 실행) `:low`. `graphics.auto_quality`도 켭니다. 게임을 받은 사람의 PC에서 다시 고르므로, 같은 게임이 PC마다 알맞은 품질로 실행됩니다.
 - 모든 프리셋은 먼저 **Engine999 표준 그래픽**(옛 템플릿에 줄마다 적혀 있던 값: 물리 하늘, RT 자동 노출과 약한 색 보정, 안개, 블룸 등)을 적용하고 그 위에 품질 값을 씁니다. 그래서 다른 줄이 없어도 화면이 완성되어 있습니다.
 - 장면 분위기 줄 `graphics.sky / time_of_day / sun_azimuth / latitude / sky_haze / clouds`는 Raster와 RT에 함께 적용됩니다. 노출은 렌더러마다 다르므로 `graphics.raster.exposure`와 `graphics.rt.exposure`가 따로 있습니다.
 - 세부 옵션(약 140개)은 `Docs/GraphicsReference.md`에 표준 값·범위·켜는 법과 함께 있습니다. 바꿀 줄만 복사해 preset 줄 **아래**에 붙이면 우선합니다(위에 두면 preset이 덮어씀). auto_quality는 그 값보다 품질을 올리지 않습니다.
 - 예전 프로젝트처럼 모든 옵션이 한 줄씩 적힌 스크립트도 그대로 동작합니다. 기존 `Engine.rb`는 자동으로 바뀌지 않습니다.
-- 다른 사양의 PC를 흉내 내려면 환경 변수 `E999_FORCE_HARDWARE_TIER=0..3`(0 high, 1 mid, 2 low, 3 integrated)을 두고 에디터를 켜세요.
+- 다른 사양의 PC를 흉내 내려면 환경 변수 `E999_FORCE_HARDWARE_TIER=0..4`(0 high, 1 mid, 2 low, 3 integrated, 4 legacy)을 두고 에디터를 켜세요. D3D11 renderer를 보려면 `E999_GRAPHICS_API=d3d11`을 두세요.
 
 | 프리셋 | 렌더러 | 조명 | 내용 |
 |---|---|---|---|
@@ -626,10 +626,11 @@ Engine.rb의 직접적인 그래픽 설정을 저장하면 미리보기가 다�
 | mid | 그 밖의 외장 GPU, 6 GiB 이상 (RTX 20 / 30, Radeon, Arc, RTX 4060) | 1 | 0 |
 | low | 외장 GPU, 6 GiB 미만 (GTX 16, RTX 3050 4 GB) | 3 | 1 |
 | integrated | Intel / AMD 내장 그래픽 또는 2 GiB 미만 | 5 | 2 |
+| legacy | D3D12 feature level 12_0이 없는 GPU (Kepler GTX 600 / 700, Haswell·Broadwell 내장, GCN 1.0). D3D11 renderer로 실행 | - | 3 |
 
 - DLSS가 없는 GPU의 RT는 최소 1단계에서 시작합니다.
 - CPU가 병목일 때(GPU 시간이 프레임 시간보다 한참 짧을 때)는 화질을 낮춰도 빨라지지 않으므로 낮추지 않습니다.
-- 에디터 미리보기에서는 장면 설정은 그대로 두고 미리보기 렌더 해상도만 조절합니다(100/85/70/60/50%). 미리보기 시작 단계는 high·mid 0, low 1, integrated 2입니다.
+- 에디터 미리보기에서는 장면 설정은 그대로 두고 미리보기 렌더 해상도만 조절합니다(100/85/70/60/50%). 미리보기 시작 단계는 high·mid 0, low 1, integrated 2, legacy 3입니다.
 - Performance 패널에 hardware tier, 현재 단계, render scale이 표시되고, 세션 로그 처음에 `Hardware tier: …` 줄이 남습니다.
 - 기존 프로젝트는 이 줄이 없으면 꺼진 상태(false)로 동작합니다.
 

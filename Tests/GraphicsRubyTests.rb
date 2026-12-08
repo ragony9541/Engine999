@@ -44,7 +44,7 @@ run_script=lambda do |script|
 end
 # :auto follows the hardware tier the engine publishes. A 5090 (tier 0) gets exactly the former full RT template,
 # a mid-tier PC the former template's Raster profile (high preset), weaker PCs medium / low.
-{'0'=>:ultra,'1'=>:high,'2'=>:medium,'3'=>:low,'x'=>:high}.each do |tier,name|
+{'0'=>:ultra,'1'=>:high,'2'=>:medium,'3'=>:low,'4'=>:low,'5'=>:high,'x'=>:high}.each do |tier,name|
   ENV['E999_HARDWARE_TIER']=tier;need(StudioGraphics.auto_preset==name,"Tier #{tier} did not pick #{name}")
 end
 [['0',true],['1',false]].each do |tier,rt|

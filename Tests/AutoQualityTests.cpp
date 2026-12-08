@@ -51,6 +51,8 @@ int main(){try{
  Need(HardwareTier({11*GiB,false,false})==1&&HardwareTier({24*GiB,false,false})==1&&HardwareTier({8*GiB,false,true})==1,"mid tier");
  Need(HardwareTier({4*GiB,false,false})==2,"low tier");
  Need(HardwareTier({512ull<<20,true,false})==3&&HardwareTier({4*GiB,true,false})==3&&HardwareTier({1*GiB,false,false})==3,"integrated tier");
+ Need(HardwareTier({8*GiB,false,false,false})==4&&HardwareTier({512ull<<20,true,false,false})==4&&std::string(HardwareTierName(4))=="legacy","legacy tier (no D3D12 feature level 12_0)");
+ Need(StartLevel(4,false,false)==3&&PreviewStartLevel(4)==3&&StartLevel(4,true,true)==5,"legacy start levels");
  Need(StartLevel(0,true,true)==0&&StartLevel(0,true,false)==1&&StartLevel(1,true,true)==1&&StartLevel(2,true,true)==3&&StartLevel(3,true,true)==5,"RT start levels");
  Need(StartLevel(0,false,true)==0&&StartLevel(1,false,false)==0&&StartLevel(2,false,false)==1&&StartLevel(3,false,false)==2,"raster start levels");
  Need(PreviewStartLevel(3)==2&&PreviewScale(0)==1&&PreviewScale(2)==.7f&&PreviewScale(9)==.5f,"preview scale");

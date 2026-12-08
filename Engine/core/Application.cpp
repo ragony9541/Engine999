@@ -260,8 +260,9 @@ namespace e999
         // graphics.auto_quality (Run only): user = the script's values for the fields the controller lowers,
         // written = what the controller last stored in control (a different value later means the script changed it).
         // Opacity micromap caps mark Ada and newer (RTX 40 / 50); RTX 20 / 30 and other vendors lack them.
-        // E999_FORCE_HARDWARE_TIER=0..3 tries another class of PC (Ruby's :auto preset reads the same override).
-        const int hardwareTier=ForcedHardwareTier()>=0?ForcedHardwareTier():HardwareTier({device.Adapter().dedicatedBytes,device.Adapter().uma,dx12&&D3D12Omm::Supported(dx12->GetDevice())});
+        // E999_FORCE_HARDWARE_TIER=0..4 tries another class of PC (Ruby's :auto preset reads the same override).
+        // D3D11 because the GPU has no D3D12 feature level 12_0 is the legacy tier; D3D11 forced by E999_GRAPHICS_API keeps the GPU's tier.
+        const int hardwareTier=ForcedHardwareTier()>=0?ForcedHardwareTier():HardwareTier({device.Adapter().dedicatedBytes,device.Adapter().uma,dx12&&D3D12Omm::Supported(dx12->GetDevice()),dx12||GraphicsApiForcedD3D11()});
         /* graphics.dlss_model = :auto (3): DLSS 4.5 on Ada or newer (RTX 40 / 50, FP8), DLSS 4 transformer K on RTX 20 / 30. */
         const bool modernGpu=ForcedHardwareTier()>=0?ForcedHardwareTier()==0:dx12&&D3D12Omm::Supported(dx12->GetDevice());
         auto dlssModelFor=[modernGpu](unsigned model)->unsigned{return model==3?(modernGpu?0u:2u):model;};

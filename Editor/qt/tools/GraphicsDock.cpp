@@ -78,7 +78,7 @@ QDockWidget* CreateGraphicsDock(QWidget* parent,ProjectDocument& project,EngineC
   catch(const std::exception& error){report(QString("Graphics: ")+error.what());}};
  auto* preset=new QComboBox(host);preset->setObjectName("graphicsPreset");preset->addItems({"Auto (recommended)","Ultra (RT, real-time lighting)","High (raster, baked lighting)","Medium","Low"});
  auto* apply=new QPushButton("Apply",host);apply->setObjectName("graphicsApplyPreset");auto* presetRow=new QHBoxLayout;presetRow->addWidget(preset,1);presetRow->addWidget(apply);form->addRow("Quality",presetRow);
- {static const char* tiers[]{"RTX 40 / 50 class (high)","mid-range discrete GPU (mid)","GPU under 6 GiB (low)","integrated graphics"};static const char* picks[]{"Ultra","High","Medium","Low"};const int tier=ProbeHardwareTier();
+ {static const char* tiers[]{"RTX 40 / 50 class (high)","mid-range discrete GPU (mid)","GPU under 6 GiB (low)","integrated graphics","GPU without D3D12 (legacy, D3D11 renderer)"};static const char* picks[]{"Ultra","High","Medium","Low","Low"};const int tier=ProbeHardwareTier();
   auto* detected=new QLabel(QString("This PC: %1. Auto uses %2 and lowers quality when the frame rate drops.").arg(tiers[tier],picks[tier]),host);detected->setObjectName("graphicsDetected");detected->setWordWrap(true);form->addRow(detected);}
  QObject::connect(apply,&QPushButton::clicked,dock,[preset,edit]{const QString names[]={"auto","ultra","high","medium","low"};const auto name=names[std::clamp(preset->currentIndex(),0,4)];
   edit([name](QString source){return WritePreset(source,name);},"Quality :"+name+" written to Engine.rb"+(name=="auto"?QString(" (option lines below the preset line still override it)."):QString("."))) ;});
