@@ -1622,7 +1622,8 @@ namespace e999
             UINT64 bound = 0;
             for (const auto& object : frameObjects)
                 bound += std::max<UINT64>(1, object.mesh ? object.mesh->GetClusters().size() : 0);
-            commandLimit = bound * 4;
+            // Four camera passes, four sun cascades, the rain cover map and the local shadow slices.
+            commandLimit = bound * (9 + shadowPasses);
             // Each command slot: the 96-byte command in the first part, its 32-byte screen bounds (occlusion cull) in the second.
             const UINT64 bytes = std::max<UINT64>(commandLimit, 64) * (sizeof(DrawCommand) + 32);
             if (m_OcclusionCull) m_OcclusionCull->Reserve(commandLimit, frameObjects.size());
@@ -1652,7 +1653,7 @@ namespace e999
         // Returns false when indirect drawing is off (the caller records per-draw calls).
         // Screen box (pixels) and nearest depth of a local box for the GPU occlusion cull; y of the second value = 1
         // keeps the draw (deforming meshes, boxes crossing the near plane).
-        const auto screenBox = [&](const XMFLOAT3& low, const XMFLOAT3& high, CXMMATRIX toClip, bool keep, XMFLOAT4* out)
+        const auto screenBox = [&](const XMFLOAT3& low, const XMFLOAT3& high, CXMMATRIX toClip, bool keep, UINT width, UINT height, XMFLOAT4* out)
         {
             out[0] = {}; out[1] = {0, 1, 0, 0};
             if (keep) return;
@@ -1662,7 +1663,7 @@ namespace e999
                 XMFLOAT4 p;
                 XMStoreFloat4(&p, XMVector4Transform(XMVectorSet(corner&1 ? high.x : low.x, corner&2 ? high.y : low.y, corner&4 ? high.z : low.z, 1), toClip));
                 if (!(p.w > 1e-4f)) return;
-                const float x = (p.x/p.w*.5f+.5f)*m_Width, y = (-p.y/p.w*.5f+.5f)*m_Height, z = p.z/p.w;
+                const float x = (p.x/p.w*.5f+.5f)*width, y = (-p.y/p.w*.5f+.5f)*height, z = p.z/p.w;
                 x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); nearest = std::min(nearest, z);
             }
             if (!(nearest >= 0) || !std::isfinite(x0 + x1 + y0 + y1)) return;
@@ -1671,12 +1672,15 @@ namespace e999
         // cull (GPU occlusion cull, D3D12OcclusionCull): CullOpaque tests the commands against the finished depth
         // prepass (tiles built by the caller); CullPrepass draws the prepass in two phases, objects the opaque pass saw
         // last frame first, then betweenPhases() (depth tiles of what is drawn), then the others that pass the test.
-        enum : unsigned { CullNone, CullOpaque, CullPrepass };
+        // CullShadow tests against the tiles of a shadow map slice (ShadowSize texels square), without a record.
+        enum : unsigned { CullNone, CullOpaque, CullPrepass, CullShadow };
+        // meshes (optional): the mesh to draw per object instead of object.mesh (shadow LODs), filled by stateFor.
         const auto drawIndirect = [&](CXMMATRIX cameraViewProjection, const auto& stateFor, unsigned cull = CullNone,
-            const std::function<void()>& betweenPhases = {}) -> bool
+            const std::function<void()>& betweenPhases = {}, const std::vector<const Mesh*>* meshes = nullptr) -> bool
         {
             if (!m_DrawSignature) return false;
             const bool gpuCull = cull != CullNone && m_OcclusionCull;
+            const UINT boxWidth = cull == CullShadow ? ShadowSize : m_Width, boxHeight = cull == CullShadow ? ShadowSize : m_Height;
             struct Batch { ID3D12PipelineState* state; UINT64 reflection; std::vector<DrawCommand> commands; std::vector<XMFLOAT4> bounds; };
             constexpr size_t chunk = 256;
             const size_t objectCount = frameObjects.size();
@@ -1692,6 +1696,7 @@ namespace e999
                     const auto& object = frameObjects[i];
                     if (!object.mesh)
                         throw std::invalid_argument("Scene object requires a mesh.");
+                    const Mesh* mesh = meshes && (*meshes)[i] ? (*meshes)[i] : object.mesh.get();
                     const auto objectWorld = XMLoadFloat4x4(&frameWorlds[i]);
                     const auto objectToClip = objectWorld*cameraViewProjection;
                     if (!visible(object, i, objectToClip)) { ++culled[id]; continue; }
@@ -1706,30 +1711,30 @@ namespace e999
                         if (candidate.state == state && candidate.reflection == reflection) { batch = &candidate; break; }
                     if (!batch) { batches.push_back({state, reflection, {}}); batch = &batches.back(); }
                     const bool clothDraw = m_ClothViews[i].SizeInBytes != 0;
-                    command.vertices[0] = object.mesh->GetVertexView();
-                    command.vertices[1] = clothDraw ? m_ClothPreviousViews[i] : object.mesh->GetMorphView();
-                    command.vertices[2] = clothDraw ? m_ClothViews[i] : object.mesh->GetVertexView();
-                    command.indices = clothDraw && m_ClothIndexViews[i].SizeInBytes ? m_ClothIndexViews[i] : object.mesh->GetIndexView();
+                    command.vertices[0] = mesh->GetVertexView();
+                    command.vertices[1] = clothDraw ? m_ClothPreviousViews[i] : mesh->GetMorphView();
+                    command.vertices[2] = clothDraw ? m_ClothViews[i] : mesh->GetVertexView();
+                    command.indices = clothDraw && m_ClothIndexViews[i].SizeInBytes ? m_ClothIndexViews[i] : mesh->GetIndexView();
                     command.draw.InstanceCount = 1;
-                    const auto& clusters = object.mesh->GetClusters();
+                    const auto& clusters = mesh->GetClusters();
                     const float windStrength = m_WindEnabled ? object.material.windStrength : 0.0f;
                     // Meshes whose drawn shape leaves their bind-pose box are never occlusion culled.
                     const bool keep = object.skeleton || clothDraw || object.particles || windStrength > 0
-                        || object.mesh->GetMorphView().StrideInBytes != 0;
+                        || mesh->GetMorphView().StrideInBytes != 0;
                     const auto push = [&](const XMFLOAT3& low, const XMFLOAT3& high)
                     {
                         batch->commands.push_back(command);
                         if (!gpuCull) return;
                         XMFLOAT4 box[2];
-                        screenBox(low, high, objectToClip, keep, box);
+                        screenBox(low, high, objectToClip, keep, boxWidth, boxHeight, box);
                         const UINT objectIndex = static_cast<UINT>(i); // the cull's per-object visibility record
                         std::memcpy(&box[1].z, &objectIndex, sizeof(objectIndex));
                         batch->bounds.insert(batch->bounds.end(), box, box + 2);
                     };
                     if (clusters.empty() || object.skeleton || clothDraw || !m_FrustumCulling)
                     {
-                        command.draw.IndexCountPerInstance = object.mesh->GetIndexCount();
-                        push(object.mesh->GetMinimum(), object.mesh->GetMaximum());
+                        command.draw.IndexCountPerInstance = mesh->GetIndexCount();
+                        push(mesh->GetMinimum(), mesh->GetMaximum());
                         continue;
                     }
                     // Large static meshes: only the visible clusters, consecutive ones merged.
@@ -1744,7 +1749,7 @@ namespace e999
                     };
                     for (const auto& cluster : clusters)
                     {
-                        if (!object.mesh->IsClusterVisible(cluster, objectToClip, windStrength)) continue;
+                        if (!mesh->IsClusterVisible(cluster, objectToClip, windStrength)) continue;
                         if (count && first + count == cluster.firstIndex)
                         {
                             count += cluster.indexCount;
@@ -1793,7 +1798,7 @@ namespace e999
                     std::memcpy(m_DrawCommandData + boundsBase + commandCursor*32, batch.bounds.data(), batch.bounds.size()*sizeof(XMFLOAT4));
                     m_OcclusionCull->Cull(list, m_DrawCommands->GetGPUVirtualAddress(), m_DrawCommands->GetGPUVirtualAddress() + boundsBase,
                         commandCursor, static_cast<UINT>(batch.commands.size()), cullSlot++,
-                        cull == CullPrepass ? CullMode::Previous : CullMode::Test);
+                        cull == CullPrepass ? CullMode::Previous : cull == CullShadow ? CullMode::Shadow : CullMode::Test);
                     culledBatch[b] = true;
                 }
                 commandCursor += batch.commands.size();
@@ -2040,25 +2045,84 @@ namespace e999
             if (material.AlphaTested()) return material.doubleSided ? m_DoubleSidedShadowState.Get() : m_ShadowState.Get();
             return material.doubleSided ? m_ShadowOpaqueDoubleSidedState.Get() : m_ShadowOpaqueState.Get();
         };
+        // One shadow depth map: GPU-driven like the camera passes (worker threads cull and write the draws). Orthographic
+        // maps (cascades, rain cover) skip casters smaller than a texel there and draw the others with the automatic LOD
+        // that fits the map's texels. With the GPU occlusion cull they draw in two phases: the large casters (floors,
+        // roofs, walls), then the tiles of that depth, then the rest tested against it on the GPU (a caster hidden behind
+        // depth already written adds nothing to the map, so the map is unchanged). Skinned, cloth and particle casters
+        // are drawn in the first phase without a size test.
+        constexpr float ShadowCasterMinimumTexels = 1.0f, ShadowOccluderTexels = 256.0f;
+        const auto drawShadowCasters = [&](const XMFLOAT4X4& matrix, bool orthographic, bool rainCover, int slice)
+        {
+            const auto lightViewProjection = XMLoadFloat4x4(&matrix);
+            std::vector<const Mesh*> meshes(frameObjects.size());
+            const bool occlusion = orthographic && slice >= 0 && m_OcclusionCulling && m_OcclusionCull && m_DrawSignature;
+            unsigned phase = 0; // 0: every caster, 1: large casters, 2: the others
+            const auto stateFor = [&](size_t i) -> ID3D12PipelineState*
+            {
+                const auto& object = frameObjects[i];
+                if (object.hidden || object.material.glass || (rainCover ? object.particles != nullptr : !object.castsShadow)) return nullptr;
+                if (orthographic && !object.skeleton && !object.cloth && !object.particles)
+                {
+                    const auto lo = object.mesh->GetMinimum(), hi = object.mesh->GetMaximum();
+                    const auto toClip = XMLoadFloat4x4(&frameWorlds[i]) * lightViewProjection;
+                    float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
+                    for (unsigned corner = 0; corner < 8; ++corner)
+                    {
+                        XMFLOAT4 p;
+                        XMStoreFloat4(&p, XMVector4Transform(XMVectorSet(corner&1 ? hi.x : lo.x, corner&2 ? hi.y : lo.y, corner&4 ? hi.z : lo.z, 1), toClip));
+                        x0 = std::min(x0, p.x); x1 = std::max(x1, p.x); y0 = std::min(y0, p.y); y1 = std::max(y1, p.y);
+                    }
+                    const float texels = std::max(x1 - x0, y1 - y0) * .5f * ShadowSize;
+                    if (texels < ShadowCasterMinimumTexels) return nullptr;
+                    if ((phase == 1 && texels < ShadowOccluderTexels) || (phase == 2 && texels >= ShadowOccluderTexels)) return nullptr;
+                    // Shadow LOD: the coarsest automatic LOD whose error stays under the camera bound in texels of this map.
+                    if (m_LodEnabled && !m_ProbeCapture)
+                        for (const auto& lod : object.lods)
+                            if (texels < lod.maximumPixelDiameter) meshes[i] = lod.mesh.get();
+                }
+                else if (phase == 2) return nullptr;
+                return shadowState(object);
+            };
+            if (occlusion)
+            {
+                phase = 1;
+                drawIndirect(lightViewProjection, stateFor, CullNone, {}, &meshes);
+                // Tiles of what phase 1 wrote: this slice readable by compute meanwhile (the others stay depth targets).
+                D3D12_RESOURCE_BARRIER read{};
+                read.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                read.Transition.pResource = m_ShadowMap.Get();
+                read.Transition.Subresource = static_cast<UINT>(slice);
+                read.Transition.StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+                read.Transition.StateAfter = D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                list->ResourceBarrier(1, &read);
+                m_OcclusionCull->BuildTiles(list, m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart(), ShadowSize, ShadowSize, slice);
+                std::swap(read.Transition.StateBefore, read.Transition.StateAfter);
+                list->ResourceBarrier(1, &read);
+                phase = 2;
+                drawIndirect(lightViewProjection, stateFor, CullShadow, {}, &meshes);
+                return;
+            }
+            if (drawIndirect(lightViewProjection, stateFor, CullNone, {}, &meshes)) return;
+            auto materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+            materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
+            resetBindings();
+            for (size_t i = 0; i < frameObjects.size(); ++i)
+                if (auto* state = stateFor(i)) drawObject(frameObjects[i], lightViewProjection, state, materialHandle);
+        };
         cpuMark(1);
         const bool sunShadows = m_SunIntensity > 0 || m_CascadeDebug;
+        // E999_SHADOW_NO_CACHE (development): re-render every cascade each frame, the cost of a moving camera.
+        static const bool shadowNoCache = std::getenv("E999_SHADOW_NO_CACHE") != nullptr;
         for (UINT cascade = 0; cascade < (sunShadows ? 4u : 0u); ++cascade)
         {
-            const bool cached = m_CascadeCacheValid[cascade] && m_CascadeSignature[cascade]==casterSignature
+            const bool cached = !shadowNoCache && m_CascadeCacheValid[cascade] && m_CascadeSignature[cascade]==casterSignature
                 && std::memcmp(&m_CascadeMatrices[cascade], &cascades[cascade], sizeof(XMFLOAT4X4))==0;
             if (!cached)
             {
                 list->ClearDepthStencilView(shadowDsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
                 list->OMSetRenderTargets(0, nullptr, FALSE, &shadowDsv);
-                auto shadowMaterialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
-                shadowMaterialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
-                resetBindings();
-                for (const auto& object : frameObjects)
-                {
-                    if (object.castsShadow && !object.hidden && !object.material.glass)
-                        drawObject(object, XMLoadFloat4x4(&cascades[cascade]), shadowState(object), shadowMaterialHandle);
-                    shadowMaterialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
-                }
+                drawShadowCasters(cascades[cascade], true, false, static_cast<int>(cascade));
                 m_CascadeMatrices[cascade] = cascades[cascade];
                 m_CascadeSignature[cascade] = casterSignature;
                 m_CascadeCacheValid[cascade] = true;
@@ -2077,15 +2141,7 @@ namespace e999
                 rainDsv.ptr += 4 * m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
                 list->ClearDepthStencilView(rainDsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
                 list->OMSetRenderTargets(0, nullptr, FALSE, &rainDsv);
-                auto materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
-                materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
-                resetBindings();
-                for (const auto& object : frameObjects)
-                {
-                    if (!object.hidden && !object.material.glass && !object.particles)
-                        drawObject(object, XMLoadFloat4x4(&m_RainMatrix), shadowState(object), materialHandle);
-                    materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
-                }
+                drawShadowCasters(m_RainMatrix, true, true, 4);
                 m_RainRendered = m_RainMatrix; m_RainSignature = casterSignature; m_RainCacheValid = true;
             }
         }
@@ -2116,15 +2172,7 @@ namespace e999
             {
                 list->ClearDepthStencilView(localDsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
                 list->OMSetRenderTargets(0, nullptr, FALSE, &localDsv);
-                auto materialHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
-                materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6;
-                resetBindings();
-                for (const auto& object : frameObjects)
-                {
-                    if (object.castsShadow && !object.hidden && !object.material.glass)
-                        drawObject(object, XMLoadFloat4x4(&lightConstants.matrices[slice]), shadowState(object), materialHandle);
-                    materialHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * MaterialDescriptors;
-                }
+                drawShadowCasters(lightConstants.matrices[slice], false, false, -1);
                 localDsv.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
             }
             list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);

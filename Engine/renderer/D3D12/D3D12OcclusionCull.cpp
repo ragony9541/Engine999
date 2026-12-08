@@ -40,13 +40,16 @@ namespace e999
     {
         D3D12_DESCRIPTOR_RANGE depthRange{};
         depthRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; depthRange.NumDescriptors = 1;
-        D3D12_ROOT_PARAMETER parameters[8]{};
+        D3D12_DESCRIPTOR_RANGE arrayRange = depthRange; arrayRange.RegisterSpace = 1; // HiZArrayCS: t0, space1
+        D3D12_ROOT_PARAMETER parameters[9]{};
         parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; parameters[0].Constants.Num32BitValues = 10;
         parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         parameters[1].DescriptorTable.NumDescriptorRanges = 1; parameters[1].DescriptorTable.pDescriptorRanges = &depthRange;
         for (UINT i = 0; i < 2; ++i) { parameters[2+i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; parameters[2+i].Descriptor.ShaderRegister = 1+i; }
         for (UINT i = 0; i < 4; ++i) { parameters[4+i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; parameters[4+i].Descriptor.ShaderRegister = i; }
-        D3D12_ROOT_SIGNATURE_DESC root{}; root.NumParameters = 8; root.pParameters = parameters;
+        parameters[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        parameters[8].DescriptorTable.NumDescriptorRanges = 1; parameters[8].DescriptorTable.pDescriptorRanges = &arrayRange;
+        D3D12_ROOT_SIGNATURE_DESC root{}; root.NumParameters = 9; root.pParameters = parameters;
         Microsoft::WRL::ComPtr<ID3DBlob> serialized, errors;
         Check(D3D12SerializeRootSignature(&root, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), errors.GetAddressOf()),
             "Occlusion root signature serialization failed.");
@@ -62,6 +65,7 @@ namespace e999
         };
         create("ClearCS", m_Clear);
         create("HiZCS", m_Tiles);
+        create("HiZArrayCS", m_TilesArray);
         create("CullCS", m_Cull);
         m_Counts = Buffer(device, MaxBatches * 4, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
     }
@@ -126,7 +130,7 @@ namespace e999
         UavBarrier(list);
     }
 
-    void D3D12OcclusionCull::BuildTiles(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE sceneDepth, unsigned width, unsigned height)
+    void D3D12OcclusionCull::BuildTiles(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE sceneDepth, unsigned width, unsigned height, int slice)
     {
         if (!m_Commands || !m_ObjectFrames) Reserve(64, 64);
         m_Width = width; m_Height = height;
@@ -139,12 +143,12 @@ namespace e999
             m_TileCapacity = tileBytes;
         }
         Begin(list);
-        const unsigned constants[10] = {0, 0, 0, m_TilesX, m_TilesY, width, height, MaxBatches, 0, m_Frame};
+        const unsigned constants[10] = {slice >= 0 ? unsigned(slice) : 0u, 0, 0, m_TilesX, m_TilesY, width, height, MaxBatches, 0, m_Frame};
         Bind(list, constants);
-        list->SetComputeRootDescriptorTable(1, sceneDepth);
+        list->SetComputeRootDescriptorTable(slice >= 0 ? 8 : 1, sceneDepth);
         list->SetComputeRootShaderResourceView(2, m_Commands->GetGPUVirtualAddress()); // unused
         list->SetComputeRootShaderResourceView(3, m_Commands->GetGPUVirtualAddress()); // unused
-        list->SetPipelineState(m_Tiles.Get());
+        list->SetPipelineState(slice >= 0 ? m_TilesArray.Get() : m_Tiles.Get());
         list->Dispatch((m_TilesX + 7) / 8, (m_TilesY + 7) / 8, 1);
         UavBarrier(list);
     }

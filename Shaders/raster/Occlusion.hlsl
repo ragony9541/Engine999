@@ -19,6 +19,7 @@ static const uint MaxTiles = 48; // boxes wider or taller than this many tiles a
 static const uint ModeTest = 0;      // opaque pass: depth test, records visible objects
 static const uint ModePrevious = 1;  // prepass phase 1: objects visible last frame and deforming meshes
 static const uint ModeRest = 2;      // prepass phase 2: the others, depth test
+static const uint ModeShadow = 3;    // shadow map phase 2: depth test against the map's large casters, no record
 
 cbuffer CullConstants : register(b0)
 {
@@ -33,6 +34,7 @@ cbuffer CullConstants : register(b0)
 };
 
 Texture2D<float> sceneDepth : register(t0);
+Texture2DArray<float> shadowDepth : register(t0, space1); // HiZArrayCS: the sun shadow array, slice = commandOffset
 ByteAddressBuffer commands : register(t1);
 // 2 per command: asfloat (x0, y0, x1, y1) pixels; (asfloat near z, always visible, object index, 0).
 StructuredBuffer<uint4> bounds : register(t2);
@@ -59,6 +61,22 @@ void HiZCS(uint3 id : SV_DispatchThreadID)
     for (uint y = origin.y; y < last.y; ++y)
         for (uint x = origin.x; x < last.x; ++x)
             farthest = max(farthest, sceneDepth.Load(int3(x, y, 0)));
+    tiles[id.y * tilesX + id.x] = farthest;
+}
+
+// HiZArrayCS: the same over one slice of a depth array (shadow maps).
+[numthreads(8, 8, 1)]
+void HiZArrayCS(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x == 0 && id.y == 0)
+        for (uint slot = 0; slot < countSlots; ++slot) counts.Store(slot * 4, 0);
+    if (id.x >= tilesX || id.y >= tilesY) return;
+    const uint2 origin = id.xy * TileSize;
+    const uint2 last = min(origin + TileSize, uint2(width, height));
+    float farthest = 0;
+    for (uint y = origin.y; y < last.y; ++y)
+        for (uint x = origin.x; x < last.x; ++x)
+            farthest = max(farthest, shadowDepth.Load(int4(x, y, commandOffset, 0)));
     tiles[id.y * tilesX + id.x] = farthest;
 }
 
@@ -92,6 +110,7 @@ void CullCS(uint3 id : SV_DispatchThreadID)
         if (keep || objectFrames.Load(info.z * 4) == frame - 1) return; // drawn in phase 1
         visible = DepthVisible(box, asfloat(info.x));
     }
+    else if (mode == ModeShadow) visible = keep || DepthVisible(box, asfloat(info.x));
     else
     {
         visible = keep || DepthVisible(box, asfloat(info.x));

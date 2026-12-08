@@ -729,6 +729,7 @@ if(E999_FXC)
     "Display:PSOverlay:ps_5_1"
     "Occlusion:ClearCS:cs_5_1"
     "Occlusion:HiZCS:cs_5_1"
+    "Occlusion:HiZArrayCS:cs_5_1"
     "Occlusion:CullCS:cs_5_1"
  )
  set(raster_outputs)
