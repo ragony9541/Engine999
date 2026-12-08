@@ -10,6 +10,7 @@
 #include <array>
 #include <memory>
 #include <chrono>
+#include <functional>
 #include "Engine/renderer/resources/EnvironmentMap.h"
 #include "Engine/renderer/FluidPass.h"
 #include "Engine/renderer/scene/BakedLighting.h"
@@ -20,6 +21,7 @@ namespace e999
     class Scene;
     class Texture;
     class Mesh;
+    struct SceneObject;
     class D3D12Pipeline
     {
     public:
@@ -137,6 +139,32 @@ namespace e999
         );
 
     private:
+        // DrawScene by pass (D3D12RasterFrame.h; D3D12RasterPrepare / Shadows / Camera / Post / Draw.cpp).
+        struct RasterFrame;
+        void PrepareFrame(RasterFrame& f);
+        void RecordShadows(RasterFrame& f);
+        void RecordCameraPasses(RasterFrame& f);
+        bool RecordPost(RasterFrame& f); // false: a reflection probe capture ended the frame
+        void FinishFrame(RasterFrame& f);
+        void CpuMark(RasterFrame& f, size_t stage);
+        void Mark(RasterFrame& f, UINT index);
+        static void Transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after);
+        void ResetBindings(RasterFrame& f);
+        bool Visible(RasterFrame& f, const SceneObject& object, size_t objectIndex, DirectX::CXMMATRIX objectToClip);
+        bool ObjectProbeOf(const SceneObject& object) const;
+        D3D12_GPU_DESCRIPTOR_HANDLE ReflectionTable(RasterFrame& f, const SceneObject& object);
+        UINT64 WriteConstants(RasterFrame& f, const SceneObject& object, size_t objectIndex, const DirectX::XMMATRIX& objectWorld,
+            const DirectX::XMMATRIX& objectToClip);
+        UINT64 ObjectConstants(RasterFrame& f, const SceneObject& object, size_t objectIndex, const DirectX::XMMATRIX& objectWorld,
+            const DirectX::XMMATRIX& objectToClip);
+        void DrawObject(RasterFrame& f, const SceneObject& object, DirectX::CXMMATRIX cameraViewProjection,
+            ID3D12PipelineState* state = nullptr, D3D12_GPU_DESCRIPTOR_HANDLE materialTable = {});
+        void ScreenBox(const DirectX::XMFLOAT3& low, const DirectX::XMFLOAT3& high, DirectX::CXMMATRIX toClip, bool keep,
+            UINT width, UINT height, DirectX::XMFLOAT4* out) const;
+        bool DrawIndirect(RasterFrame& f, DirectX::CXMMATRIX cameraViewProjection,
+            const std::function<ID3D12PipelineState*(size_t)>& stateFor, unsigned cull = 0,
+            const std::function<void()>& betweenPhases = {}, const std::vector<const Mesh*>* meshes = nullptr);
+        void CopySceneDepth(RasterFrame& f);
         struct DynamicProbe;
         std::shared_ptr<DynamicProbe> m_DynamicProbe;
         bool m_DynamicProbeEnabled = false;
