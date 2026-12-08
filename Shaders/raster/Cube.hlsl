@@ -26,6 +26,21 @@ SamplerComparisonState shadowSampler : register(s0);
 // (sRGB, multiplies the emissive colour, flag 4096), occlusion (red, strength mapSettings.x, flag 8192),
 // C-9 height (red, white = high, flag 16384; depth mapSettings.y), coat RG, sheen RGBA, anisotropy RGB
 // (characterPadding[1].w flags), detail and wrinkle normal maps.
+#ifdef E999_D3D11
+// D3D11 (SM 5.0, no register spaces or unbounded tables): each draw binds its 12 maps at t24..t35.
+Texture2D<float4> albedoTexture : register(t24);
+Texture2D<float4> normalTexture : register(t25);
+Texture2D<float4> roughnessTexture : register(t26);
+Texture2D<float4> metallicTexture : register(t27);
+Texture2D<float4> emissiveTexture : register(t28);
+Texture2D<float4> occlusionTexture : register(t29);
+Texture2D<float4> heightTexture : register(t30);
+Texture2D<float4> coatTexture : register(t31);
+Texture2D<float4> sheenTexture : register(t32);
+Texture2D<float4> anisotropyTexture : register(t33);
+Texture2D<float4> detailTexture : register(t34);
+Texture2D<float4> wrinkleTexture : register(t35);
+#else
 Texture2D<float4> materialMaps[] : register(t0, space2);
 uint MaterialSlot(uint slot) { return asuint(characterPadding[3].w) + slot; }
 #define albedoTexture materialMaps[MaterialSlot(0)]
@@ -40,6 +55,7 @@ uint MaterialSlot(uint slot) { return asuint(characterPadding[3].w) + slot; }
 #define anisotropyTexture materialMaps[MaterialSlot(9)]
 #define detailTexture materialMaps[MaterialSlot(10)]
 #define wrinkleTexture materialMaps[MaterialSlot(11)]
+#endif
 // Baked lighting (high preset): order-1 SH irradiance / pi per channel, (a, bx, by, bz).
 Texture3D<float4> bakedRed : register(t18);
 Texture3D<float4> bakedGreen : register(t19);
@@ -629,6 +645,41 @@ cbuffer TexturedDecals : register(b3)
 };
 // Fixed registers chosen by a switch (no dynamic resource indexing: GPU-based validation of an indexed
 // array made every PSO far slower). Decals 0..15 can carry maps (2i albedo, 2i+1 normal).
+#ifdef E999_D3D11
+// D3D11: the decal map table moves to t36..t67.
+Texture2D decalMap0 : register(t36);
+Texture2D decalMap1 : register(t37);
+Texture2D decalMap2 : register(t38);
+Texture2D decalMap3 : register(t39);
+Texture2D decalMap4 : register(t40);
+Texture2D decalMap5 : register(t41);
+Texture2D decalMap6 : register(t42);
+Texture2D decalMap7 : register(t43);
+Texture2D decalMap8 : register(t44);
+Texture2D decalMap9 : register(t45);
+Texture2D decalMap10 : register(t46);
+Texture2D decalMap11 : register(t47);
+Texture2D decalMap12 : register(t48);
+Texture2D decalMap13 : register(t49);
+Texture2D decalMap14 : register(t50);
+Texture2D decalMap15 : register(t51);
+Texture2D decalMap16 : register(t52);
+Texture2D decalMap17 : register(t53);
+Texture2D decalMap18 : register(t54);
+Texture2D decalMap19 : register(t55);
+Texture2D decalMap20 : register(t56);
+Texture2D decalMap21 : register(t57);
+Texture2D decalMap22 : register(t58);
+Texture2D decalMap23 : register(t59);
+Texture2D decalMap24 : register(t60);
+Texture2D decalMap25 : register(t61);
+Texture2D decalMap26 : register(t62);
+Texture2D decalMap27 : register(t63);
+Texture2D decalMap28 : register(t64);
+Texture2D decalMap29 : register(t65);
+Texture2D decalMap30 : register(t66);
+Texture2D decalMap31 : register(t67);
+#else
 Texture2D decalMap0 : register(t0, space1);
 Texture2D decalMap1 : register(t1, space1);
 Texture2D decalMap2 : register(t2, space1);
@@ -661,6 +712,7 @@ Texture2D decalMap28 : register(t28, space1);
 Texture2D decalMap29 : register(t29, space1);
 Texture2D decalMap30 : register(t30, space1);
 Texture2D decalMap31 : register(t31, space1);
+#endif
 float4 SampleDecalMap(uint slot, float2 uv, float2 dx, float2 dy)
 {
     [branch] switch (slot)

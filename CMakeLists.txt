@@ -183,6 +183,9 @@ add_library(EngineRuntime STATIC
     Engine/renderer/D3D12/D3D12Pipeline.h
     Engine/renderer/raster/RasterRenderer.cpp
     Engine/renderer/raster/RasterRenderer.h
+    Engine/renderer/raster/RasterShader.h
+    Engine/renderer/D3D11/D3D11Device.cpp
+    Engine/renderer/D3D11/D3D11Device.h
     Engine/renderer/GraphicsDevice.h
     Engine/renderer/D3D12/RasterShader.h
     Engine/renderer/resources/CubeMesh.cpp
@@ -228,7 +231,7 @@ add_library(EngineRuntime STATIC
 )
 
 add_executable(Engine Engine/core/Engine.cpp)
-target_link_libraries(EngineRuntime PUBLIC xaudio2 user32 gdi32 d3d12 dxgi d3dcompiler windowscodecs ole32 dbghelp dxguid)
+target_link_libraries(EngineRuntime PUBLIC xaudio2 user32 gdi32 d3d12 d3d11 dxgi d3dcompiler windowscodecs ole32 dbghelp dxguid)
 # Experimental RTX Neural Shading model loader (RTXNS FP16 Disney network) for the RT renderer.
 target_sources(EngineRuntime PRIVATE Engine/assets/NeuralBrdfAsset.h Engine/assets/NeuralBrdfAsset.cpp)
 target_link_libraries(EngineRuntime PRIVATE DirectXTex d3d11)
@@ -756,6 +759,16 @@ if(E999_FXC)
    COMMAND "${E999_FXC}" /nologo /Ges /O3 /enable_unbounded_descriptor_tables ${debug_flag} /T ${profile} /E ${entry} /Fo "${output}" "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/raster/${shader}.hlsl"
    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/raster/${shader}.hlsl" VERBATIM)
   list(APPEND raster_outputs "${output}")
+  # D3D11 backend (V4): the same entry as SM 5.0 with E999_D3D11 (no register spaces); Occlusion is D3D12-only GPU culling.
+  if(NOT shader STREQUAL "Occlusion")
+   string(REPLACE "_5_1" "_5_0" profile11 "${profile}")
+   set(output11 "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Shaders/${shader}_${entry}_${profile11}.cso")
+   add_custom_command(OUTPUT "${output11}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Shaders"
+    COMMAND "${E999_FXC}" /nologo /Ges /O3 /D E999_D3D11=1 ${debug_flag} /T ${profile11} /E ${entry} /Fo "${output11}" "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/raster/${shader}.hlsl"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/raster/${shader}.hlsl" VERBATIM)
+   list(APPEND raster_outputs "${output11}")
+  endif()
  endforeach()
  add_custom_target(RasterShaders ALL DEPENDS ${raster_outputs})
  add_dependencies(RasterShaders CubeShader)
@@ -1625,6 +1638,13 @@ add_dependencies(GpuCompatibilityReport DxrShaders StudioAssets)
 if(TARGET nvflow)
     add_dependencies(GpuCompatibilityReport nvflow nvflowext)
 endif()
+add_executable(D3D11BackendTests Tests/D3D11BackendTests.cpp)
+target_link_libraries(D3D11BackendTests PRIVATE EngineRuntime d3dcompiler)
+if(TARGET RasterShaders)
+ add_dependencies(D3D11BackendTests RasterShaders)
+endif()
+add_test(NAME D3D11BackendTests COMMAND D3D11BackendTests)
+set_tests_properties(D3D11BackendTests PROPERTIES TIMEOUT 300 LABELS gpu RUN_SERIAL TRUE)
 add_executable(RasterMaterialMapsTests Tests/RasterMaterialMapsTests.cpp)
 target_link_libraries(RasterMaterialMapsTests PRIVATE EngineRuntime d3dcompiler)
 add_dependencies(RasterMaterialMapsTests CubeShader DxrShaders)
