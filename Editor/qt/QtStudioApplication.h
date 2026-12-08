@@ -50,7 +50,7 @@ private:
  EngineControls m_Control,m_PreviewCandidate;ProjectDocument m_Project,m_RuntimeProject;AuthoringSession m_Empty;
  RubyRunner m_Ruby,m_PreviewRuby;HWND m_Engine=nullptr;QWidget* m_Container=nullptr;
  bool m_Test=false,m_Error=false,m_Closing=false,m_Reload=false,m_Playing=false,m_PreviewKnown=false;
- std::unique_ptr<D3D12Device> m_RenderDevice;std::shared_ptr<AuthoredResidentAssets> m_Resident; // after the device: released first
+ std::unique_ptr<GraphicsDevice> m_RenderDevice;std::shared_ptr<AuthoredResidentAssets> m_Resident; // after the device: released first
  unsigned m_PreviewRenderer=0;RendererMode m_ProjectPreviewRenderer=RendererMode::Raster;bool m_ProjectRendererReady=false;std::filesystem::path m_AutoBakeFile;
  unsigned m_Phase=0;ULONGLONG m_Start=0,m_PreviewPoll=0,m_TestChange=0;double m_LastSimulation=0;
  QByteArray m_ProjectDisk;ULONGLONG m_NoticeUntil=0;

@@ -5,9 +5,9 @@
 #include "Engine/authoring/AuthoringSession.h"
 #include <functional>
 namespace e999 {
-class D3D12Device;struct AuthoredResidentAssets;
+class GraphicsDevice;struct AuthoredResidentAssets;
 struct ApplicationHost {
- D3D12Device* renderDevice=nullptr; // Borrowed from editor across preview/play sessions.
+ GraphicsDevice* renderDevice=nullptr; // Borrowed from editor across preview/play sessions.
  std::shared_ptr<AuthoredResidentAssets> residentAssets; // Models / textures kept between sessions on renderDevice (editor).
  HWND viewportParent=nullptr;
  Window* window=nullptr; // Borrowed so a standalone game keeps its window across scene switches.

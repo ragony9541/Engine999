@@ -6,8 +6,12 @@
 //   deformed - core + a simulated cloth box, a particle cloud and a static reflection probe over a glossy floor.
 //   dynamic  - core + a dynamic reflection probe (GPU-filtered cube) over a glossy floor.
 // The D3D11 debug layer must stay silent; an auto exposure run on D3D11 must adapt without errors.
+// Display (3e): the D3D11 display scaler upscales the scene target with the editor overlay on top, and the game UI
+// composites over the result, as Engine.exe presents a D3D11 frame.
 #include "Engine/renderer/D3D11/D3D11Pipeline.h"
 #include "Engine/renderer/D3D11/D3D11Context.h"
+#include "Engine/renderer/D3D11/D3D11DisplayScaler.h"
+#include "Engine/gameplay/GameUiRenderer.h"
 #include "Engine/renderer/D3D12/D3D12Pipeline.h"
 #include "Engine/renderer/D3D12/D3D12CommandContext.h"
 #include "Engine/renderer/resources/CubeMesh.h"
@@ -17,6 +21,7 @@
 #include "Engine/renderer/scene/Camera.h"
 #include "Engine/world/Scene.h"
 
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -301,6 +306,44 @@ namespace
         return hi - lo;
     }
 
+    void DisplayPath()
+    {
+        D3D11Device device(true);
+        constexpr UINT width = 128, height = 64;
+        D3D11DisplayScaler scaler(device);
+        scaler.Resize(64, 32, width, height);
+        const float color[4] = {0.2f, 0.5f, 0.8f, 1};
+        device.GetContext()->ClearRenderTargetView(scaler.Source(), color);
+        ViewportOverlay overlay;
+        overlay.width = overlay.height = 8;
+        overlay.rgba.resize(8 * 8 * 4);
+        for (size_t i = 0; i < overlay.rgba.size(); i += 4) { overlay.rgba[i] = 255; overlay.rgba[i + 3] = 255; }
+        scaler.SetOverlay(overlay);
+        D3D11_TEXTURE2D_DESC desc{}; desc.Width = width; desc.Height = height; desc.MipLevels = desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; desc.SampleDesc.Count = 1; desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        ComPtr<ID3D11Texture2D> back; Check(device.GetDevice()->CreateTexture2D(&desc, nullptr, &back), "D3D11 back buffer");
+        ComPtr<ID3D11RenderTargetView> backView; Check(device.GetDevice()->CreateRenderTargetView(back.Get(), nullptr, &backView), "D3D11 back view");
+        scaler.Present(back.Get());
+        // Right half of the 1280 x 720 UI canvas: a green panel.
+        GameUiRenderer ui(device);
+        GameUiNode panel; panel.kind = "panel"; panel.rect = {640, 0, 640, 720}; panel.color = {0, 1, 0, 1};
+        ui.Prepare({{"panel", panel}}, width, height, {}, {});
+        ui.Composite(backView.Get(), false);
+        desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> staging; Check(device.GetDevice()->CreateTexture2D(&desc, nullptr, &staging), "D3D11 staging");
+        device.GetContext()->CopyResource(staging.Get(), back.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{}; Check(device.GetContext()->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "D3D11 map");
+        auto pixel = [&](unsigned x, unsigned y) { const auto* p = static_cast<unsigned char*>(mapped.pData) + y * mapped.RowPitch + x * 4; return std::array<int, 3>{p[0], p[1], p[2]}; };
+        const auto scene = pixel(40, 40), corner = pixel(2, 2), ui_ = pixel(100, 32);
+        device.GetContext()->Unmap(staging.Get(), 0);
+        std::cout << "D3D11 display: scene " << scene[0] << "," << scene[1] << "," << scene[2] << " overlay " << corner[0] << "," << corner[1] << "," << corner[2]
+                  << " ui " << ui_[0] << "," << ui_[1] << "," << ui_[2] << '\n';
+        // sRGB of the linear clear colour: 124, 188, 231.
+        Need(std::abs(scene[0] - 124) <= 3 && std::abs(scene[1] - 188) <= 3 && std::abs(scene[2] - 231) <= 3, "D3D11 display scaler lost the scene colour");
+        Need(corner[0] > 240 && corner[1] < 16 && corner[2] < 16, "D3D11 display scaler lost the editor overlay");
+        Need(ui_[0] < 16 && ui_[1] > 240 && ui_[2] < 16, "D3D11 game UI did not composite");
+    }
+
     void Compare(const Camera& camera, Case c)
     {
         const auto reference = RenderD3D12(camera, c);
@@ -341,6 +384,7 @@ int main()
         std::cout.setf(std::ios::unitbuf);
         Camera camera;
         camera.LookAt({1.2f, 2.2f, -3.2f}, {0, -0.2f, 0});
+        DisplayPath();
         for (const Case c : {Case::Core, Case::Screen, Case::Sorted, Case::Deformed, Case::Dynamic}) Compare(camera, c);
         // Auto exposure: the meter is read back without stalls and moves the exposure away from EV 0.
         unsigned draws = 0;

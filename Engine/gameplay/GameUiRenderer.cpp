@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "GameUiRenderer.h"
+#include "Engine/renderer/D3D11/D3D11Device.h"
 #include <d3d11on12.h>
 #include <d2d1_3.h>
 #include <dwrite_3.h>
@@ -9,6 +10,7 @@
 #include <d3dcompiler.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 #include <tuple>
 using Microsoft::WRL::ComPtr;
@@ -37,6 +39,9 @@ struct GameUiRenderer::Impl{
  ComPtr<ID3D12Resource> layer,hudless;ComPtr<ID3D11Resource> wrapped;ComPtr<ID2D1Bitmap1> target;UINT width=0,height=0;
  std::map<std::string,GameUiNode> drawn;bool visible=false;std::uint64_t draws=0;D3D12_RESOURCE_STATES hudlessState=D3D12_RESOURCE_STATE_COMMON;
  ComPtr<ID3D12RootSignature> root12;ComPtr<ID3D12PipelineState> pso,psoHdr;float paperScale=2.5f;ComPtr<ID3D12DescriptorHeap> srvHeap,rtvHeap;
+ // D3D11 backend (on12 null): the layer is a D3D11 texture drawn and composited on the immediate context.
+ ComPtr<ID3D11Texture2D> layer11;ComPtr<ID3D11ShaderResourceView> layerView11;ComPtr<ID3D11VertexShader> vs11;ComPtr<ID3D11PixelShader> ps11,psHdr11;
+ ComPtr<ID3D11BlendState> blend11;ComPtr<ID3D11RasterizerState> raster11;ComPtr<ID3D11DepthStencilState> depth11;ComPtr<ID3D11Buffer> constants11;
  struct Box{std::string id;bool button;unsigned order;D2D1_RECT_F rect;};std::vector<Box> boxes;
  IDWriteTextFormat* Format(const std::string& family,float size,unsigned align,bool wrap){
   auto name=family.empty()?std::wstring(L"Segoe UI"):Wide(family);auto key=std::make_tuple(name,size,align,wrap);auto found=formats.find(key);if(found!=formats.end())return found->second.Get();
@@ -51,7 +56,11 @@ struct GameUiRenderer::Impl{
   ComPtr<IWICFormatConverter> converter;Check(wic->CreateFormatConverter(&converter),"UI image converter");Check(converter->Initialize(frame.Get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeMedianCut),"UI image conversion");
   ComPtr<ID2D1Bitmap1> bitmap;Check(d2d->CreateBitmapFromWicBitmap(converter.Get(),nullptr,&bitmap),"UI image upload");if(images.size()>256)images.clear();return images.emplace(path,bitmap).first->second.Get();}
  void Resize(UINT w,UINT h){
-  target.Reset();wrapped.Reset();layer.Reset();hudless.Reset();width=w;height=h;hudlessState=D3D12_RESOURCE_STATE_COMMON;context->Flush();
+  target.Reset();wrapped.Reset();layer.Reset();hudless.Reset();layer11.Reset();layerView11.Reset();width=w;height=h;hudlessState=D3D12_RESOURCE_STATE_COMMON;context->Flush();
+  if(!on12){D3D11_TEXTURE2D_DESC desc{};desc.Width=w;desc.Height=h;desc.MipLevels=desc.ArraySize=1;desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;desc.SampleDesc.Count=1;desc.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+   Check(d11->CreateTexture2D(&desc,nullptr,&layer11),"UI layer allocation");Check(d11->CreateShaderResourceView(layer11.Get(),nullptr,&layerView11),"UI layer view");wrapped=layer11;
+   ComPtr<IDXGISurface> surface;Check(layer11.As(&surface),"UI surface");auto properties=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET|D2D1_BITMAP_OPTIONS_CANNOT_DRAW,D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED));Check(d2d->CreateBitmapFromDxgiSurface(surface.Get(),&properties,&target),"UI target");
+   drawn.clear();return;}
   D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;desc.Width=w;desc.Height=h;desc.DepthOrArraySize=desc.MipLevels=1;desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;desc.SampleDesc.Count=1;desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
   Check(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,nullptr,IID_PPV_ARGS(&layer)),"UI layer allocation");layer->SetName(L"Game UI layer");
   D3D11_RESOURCE_FLAGS flags{D3D11_BIND_RENDER_TARGET};Check(on12->CreateWrappedResource(layer.Get(),&flags,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,IID_PPV_ARGS(&wrapped)),"UI layer wrap");
@@ -61,7 +70,7 @@ struct GameUiRenderer::Impl{
  void Draw(const std::map<std::string,GameUiNode>& nodes){
   const float scale=std::min(width/CanvasWidth,height/CanvasHeight),ox=(width-CanvasWidth*scale)*.5f,oy=(height-CanvasHeight*scale)*.5f;
   std::vector<std::pair<std::string,const GameUiNode*>> order;for(auto& pair:nodes)if(pair.second.visible)order.push_back({pair.first,&pair.second});std::stable_sort(order.begin(),order.end(),[](auto& a,auto& b){return a.second->order<b.second->order;});
-  boxes.clear();ID3D11Resource* resources[]={wrapped.Get()};on12->AcquireWrappedResources(resources,1);d2d->SetTarget(target.Get());d2d->BeginDraw();d2d->Clear(D2D1::ColorF(0,0,0,0));d2d->SetTransform(D2D1::Matrix3x2F::Scale(scale,scale)*D2D1::Matrix3x2F::Translation(ox,oy));d2d->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+  boxes.clear();ID3D11Resource* resources[]={wrapped.Get()};if(on12)on12->AcquireWrappedResources(resources,1);d2d->SetTarget(target.Get());d2d->BeginDraw();d2d->Clear(D2D1::ColorF(0,0,0,0));d2d->SetTransform(D2D1::Matrix3x2F::Scale(scale,scale)*D2D1::Matrix3x2F::Translation(ox,oy));d2d->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
   ComPtr<ID2D1SolidColorBrush> brush;Check(d2d->CreateSolidColorBrush(D2D1::ColorF(0,0,0,0),&brush),"UI brush");
   for(auto& [id,node]:order){const auto& r=node->rect;const D2D1_RECT_F rect=D2D1::RectF(r[0],r[1],r[0]+r[2],r[1]+r[3]);
    boxes.push_back({id,node->kind=="button"||node->kind=="input",node->order,D2D1::RectF(ox+rect.left*scale,oy+rect.top*scale,ox+rect.right*scale,oy+rect.bottom*scale)});
@@ -71,7 +80,7 @@ struct GameUiRenderer::Impl{
    if(!node->text.empty()&&node->textColor[3]>0){const float size=node->fontSize>0?node->fontSize:std::max(12.f,r[3]*.45f);const auto text=Wide(node->text);const bool wrap=text.find(L'\n')!=std::wstring::npos;
     auto* format=Format(node->font,size,node->align,wrap);brush->SetColor(Color(node->textColor));auto inner=rect;inner.left+=8;inner.right-=8;d2d->DrawText(text.c_str(),UINT32(text.size()),format,inner,brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP|D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);}
   }
-  const HRESULT result=d2d->EndDraw();d2d->SetTarget(nullptr);on12->ReleaseWrappedResources(resources,1);context->Flush();Check(result,"UI draw");++draws;}
+  const HRESULT result=d2d->EndDraw();d2d->SetTarget(nullptr);if(on12){on12->ReleaseWrappedResources(resources,1);context->Flush();}Check(result,"UI draw");++draws;}
 };
 GameUiRenderer::GameUiRenderer(const D3D12Device& device,ID3D12CommandQueue* queue):m_Impl(std::make_unique<Impl>()){
  auto& m=*m_Impl;m.device=device.GetDevice();IUnknown* queues[]={queue};
@@ -92,6 +101,28 @@ GameUiRenderer::GameUiRenderer(const D3D12Device& device,ID3D12CommandQueue* que
  Check(m.device->CreateGraphicsPipelineState(&pso,IID_PPV_ARGS(&m.pso)),"UI pipeline");
  ComPtr<ID3DBlob> hdr;Check(D3DCompile(CompositeShader,strlen(CompositeShader),"GameUi",nullptr,nullptr,"PixelHdr","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&hdr,&errors),"UI HDR pixel shader");pso.PS={hdr->GetBufferPointer(),hdr->GetBufferSize()};pso.RTVFormats[0]=DXGI_FORMAT_R16G16B16A16_FLOAT;Check(m.device->CreateGraphicsPipelineState(&pso,IID_PPV_ARGS(&m.psoHdr)),"UI HDR pipeline");
 }
+GameUiRenderer::GameUiRenderer(const D3D11Device& device):m_Impl(std::make_unique<Impl>()){
+ auto& m=*m_Impl;m.d11=device.GetDevice();m.context=device.GetContext();
+ D2D1_FACTORY_OPTIONS options{};Check(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,__uuidof(ID2D1Factory3),&options,reinterpret_cast<void**>(m.d2dFactory.GetAddressOf())),"Direct2D factory");
+ ComPtr<IDXGIDevice> dxgi;Check(m.d11.As(&dxgi),"DXGI device");Check(m.d2dFactory->CreateDevice(dxgi.Get(),&m.d2dDevice),"Direct2D device");Check(m.d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE,&m.d2d),"Direct2D context");
+ Check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory5),reinterpret_cast<IUnknown**>(m.dwrite.GetAddressOf())),"DirectWrite factory");
+ Check(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&m.wic)),"WIC factory");
+ ComPtr<ID3DBlob> vs,ps,hdr,errors;Check(D3DCompile(CompositeShader,strlen(CompositeShader),"GameUi",nullptr,nullptr,"Vertex","vs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&vs,&errors),"UI vertex shader");
+ Check(D3DCompile(CompositeShader,strlen(CompositeShader),"GameUi",nullptr,nullptr,"Pixel","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&ps,&errors),"UI pixel shader");
+ Check(D3DCompile(CompositeShader,strlen(CompositeShader),"GameUi",nullptr,nullptr,"PixelHdr","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&hdr,&errors),"UI HDR pixel shader");
+ Check(m.d11->CreateVertexShader(vs->GetBufferPointer(),vs->GetBufferSize(),nullptr,&m.vs11),"UI vertex shader");Check(m.d11->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,&m.ps11),"UI pixel shader");Check(m.d11->CreatePixelShader(hdr->GetBufferPointer(),hdr->GetBufferSize(),nullptr,&m.psHdr11),"UI HDR pixel shader");
+ D3D11_BLEND_DESC blend{};auto& rt=blend.RenderTarget[0];rt.BlendEnable=TRUE;rt.SrcBlend=D3D11_BLEND_ONE;rt.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;rt.BlendOp=D3D11_BLEND_OP_ADD;rt.SrcBlendAlpha=D3D11_BLEND_ONE;rt.DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;rt.BlendOpAlpha=D3D11_BLEND_OP_ADD;rt.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;Check(m.d11->CreateBlendState(&blend,&m.blend11),"UI blend");
+ D3D11_RASTERIZER_DESC raster{};raster.FillMode=D3D11_FILL_SOLID;raster.CullMode=D3D11_CULL_NONE;raster.DepthClipEnable=TRUE;Check(m.d11->CreateRasterizerState(&raster,&m.raster11),"UI rasterizer");
+ D3D11_DEPTH_STENCIL_DESC depth{};depth.DepthEnable=FALSE;depth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;depth.DepthFunc=D3D11_COMPARISON_ALWAYS;Check(m.d11->CreateDepthStencilState(&depth,&m.depth11),"UI depth");
+ D3D11_BUFFER_DESC constants{16,D3D11_USAGE_DYNAMIC,D3D11_BIND_CONSTANT_BUFFER,D3D11_CPU_ACCESS_WRITE,0,0};Check(m.d11->CreateBuffer(&constants,nullptr,&m.constants11),"UI constants");
+}
+void GameUiRenderer::Composite(ID3D11RenderTargetView* targetView,bool hdr){
+ auto& m=*m_Impl;if(!m.visible||!m.layer11||!targetView)return;auto* c=m.context.Get();
+ D3D11_MAPPED_SUBRESOURCE mapped{};Check(c->Map(m.constants11.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped),"UI constants map");const float values[4]{m.paperScale,0,0,0};std::memcpy(mapped.pData,values,sizeof(values));c->Unmap(m.constants11.Get(),0);
+ const float factor[4]{};D3D11_VIEWPORT viewport{0,0,float(m.width),float(m.height),0,1};c->OMSetRenderTargets(1,&targetView,nullptr);c->OMSetBlendState(m.blend11.Get(),factor,0xFFFFFFFF);c->OMSetDepthStencilState(m.depth11.Get(),0);c->RSSetState(m.raster11.Get());c->RSSetViewports(1,&viewport);
+ c->IASetInputLayout(nullptr);c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);c->VSSetShader(m.vs11.Get(),nullptr,0);c->PSSetShader(hdr?m.psHdr11.Get():m.ps11.Get(),nullptr,0);
+ ID3D11ShaderResourceView* view=m.layerView11.Get();c->PSSetShaderResources(0,1,&view);ID3D11Buffer* buffer=m.constants11.Get();c->PSSetConstantBuffers(0,1,&buffer);c->Draw(3,0);
+ ID3D11ShaderResourceView* none=nullptr;c->PSSetShaderResources(0,1,&none);ID3D11RenderTargetView* noTarget=nullptr;c->OMSetRenderTargets(1,&noTarget,nullptr);c->OMSetBlendState(nullptr,factor,0xFFFFFFFF);}
 GameUiRenderer::~GameUiRenderer(){if(m_Impl&&m_Impl->context){m_Impl->target.Reset();m_Impl->wrapped.Reset();m_Impl->context->Flush();}}
 void GameUiRenderer::Prepare(const std::map<std::string,GameUiNode>& nodes,UINT width,UINT height,const std::filesystem::path& assetRoot,const std::vector<std::string>& fonts){
  auto& m=*m_Impl;bool any=false;for(auto& pair:nodes)any|=pair.second.visible;m.visible=any&&width&&height;if(!m.visible){m.boxes.clear();m.drawn.clear();return;}
@@ -103,7 +134,7 @@ void GameUiRenderer::Prepare(const std::map<std::string,GameUiNode>& nodes,UINT 
  if(width!=m.width||height!=m.height)m.Resize(width,height);
  if(nodes==m.drawn)return;m.Draw(nodes);m.drawn=nodes;
 }
-bool GameUiRenderer::Visible()const{return m_Impl->visible&&m_Impl->layer;}
+bool GameUiRenderer::Visible()const{return m_Impl->visible&&(m_Impl->layer||m_Impl->layer11);}
 void GameUiRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* back,bool keepHudless){
  auto& m=*m_Impl;if(!Visible())return;const auto desc=back->GetDesc();if(desc.Width!=m.width||desc.Height!=m.height)return;
  D3D12_RESOURCE_BARRIER barriers[2]{};auto transition=[&](D3D12_RESOURCE_BARRIER& b,ID3D12Resource* r,D3D12_RESOURCE_STATES from,D3D12_RESOURCE_STATES to){b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;b.Transition={r,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,from,to};};
