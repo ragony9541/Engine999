@@ -14,14 +14,18 @@
 #include <wrl/client.h>
 #include <memory>
 #include <string>
+#include "Engine/renderer/GraphicsDevice.h"
 
 namespace e999
 {
     class D3D12Dlss;
-    class D3D12Device
+    class D3D12Device : public GraphicsDevice
     {
     public:
-        explicit D3D12Device(bool enableDlss=false);~D3D12Device();
+        explicit D3D12Device(bool enableDlss=false);~D3D12Device() override;
+        GraphicsBackend Backend() const override { return GraphicsBackend::D3D12; }
+        // A renderer interface's device, which must be this backend's.
+        static const D3D12Device& From(const GraphicsDevice& device);
         // Experimental RTX Neural Shading: the device comes from the bundled DirectX Agility 1.721.3-preview
         // runtime (bin/D3D12Preview) with experimental shader models (Windows Developer Mode required).
         // DLSS is not used on such a device. Falls back to the normal runtime; NeuralMessage says why.

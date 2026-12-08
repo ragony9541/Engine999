@@ -33,26 +33,6 @@
 
 namespace e999
 {
-    void D3D12Pipeline::CpuMark(RasterFrame& f, size_t stage)
-    {
-        using namespace DirectX;
-        // E999_FRAME_PROFILE: CPU time of the recording stages, printed every 2 s.
-        static const bool cpuProfile = std::getenv("E999_FRAME_PROFILE") != nullptr;
-        static std::array<double,6> cpuSum{}; static unsigned cpuFrames = 0; static auto cpuStart = std::chrono::steady_clock::now();
-        auto& cpuLast = f.cpuLast;
-        if (!cpuProfile) return;
-        const auto now = std::chrono::steady_clock::now();
-        cpuSum[stage] += std::chrono::duration<double,std::milli>(now-cpuLast).count(); cpuLast = now;
-        if (stage != cpuSum.size()-1) return;
-        ++cpuFrames;
-        if (now-cpuStart < std::chrono::seconds(2)) return;
-        static const char* names[] = {"lod+occlusion","setup","shadows","camera","post","history"};
-        std::cout << "[raster cpu] " << cpuFrames << " frames:";
-        for (size_t i=0;i<cpuSum.size();++i) std::cout << ' ' << names[i] << ' ' << cpuSum[i]/cpuFrames;
-        std::cout << " ms, draws " << m_DrawCount << ", lod objects " << m_LodCount << std::endl;
-        cpuSum = {}; cpuFrames = 0; cpuStart = now;
-    }
-
     void D3D12Pipeline::Mark(RasterFrame& f, UINT index)
     {
         using namespace DirectX;

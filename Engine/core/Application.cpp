@@ -255,7 +255,9 @@ namespace e999
             return std::pair<UINT,UINT>{std::clamp(UINT(w*autoScale+.5f),64u,7680u),std::clamp(UINT(h*autoScale+.5f),64u,4320u)};};
         const auto initialSize=requestedSize(UINT(backBufferDescription.Width),backBufferDescription.Height);UINT renderWidth=initialSize.first,renderHeight=initialSize.second;
         D3D12DisplayScaler display(device);display.Resize(renderWidth,renderHeight,static_cast<UINT>(backBufferDescription.Width),backBufferDescription.Height);
-        std::unique_ptr<D3D12Pipeline> pipeline;
+        // Raster renderer behind the API-neutral interface; d3d12Raster() is for the D3D12-only hooks (frame recording, Flow fluids).
+        std::unique_ptr<RasterRenderer> pipeline;
+        const auto d3d12Raster=[&]()->D3D12Pipeline&{return static_cast<D3D12Pipeline&>(*pipeline);};
         mark("display resources");
         std::unique_ptr<D3D12RtRenderer> rtRenderer;
         // NVIDIA Flow smoke/fire for script emitters (Run only); created on the first emitter.
@@ -314,7 +316,7 @@ namespace e999
         auto initializeRaster=[&]{if(pipeline)return;
         // Raster shaders and pipeline states are built on a worker thread behind the loading screen (the first launch
         // after a driver or engine update compiles every PSO; the window used to sit frozen without a message).
-        {auto job=std::async(std::launch::async,[&]{return std::make_unique<D3D12Pipeline>(device,renderWidth,renderHeight);});pipeline=waitWithLoadingScreen(job,"Preparing raster shaders...");}
+        {auto job=std::async(std::launch::async,[&]()->std::unique_ptr<RasterRenderer>{return std::make_unique<D3D12Pipeline>(device,renderWidth,renderHeight);});pipeline=waitWithLoadingScreen(job,"Preparing raster shaders...");}
         pipeline->SetExposureEV(-0.3f);
         pipeline->SetSceneLighting(0.25f,0.0f);
         if(!host.authoring && !host.previewOnly) pipeline->CaptureReflectionProbe(device,gallery,{0,2,0},{-8,0,-7},{8,7,9});
@@ -417,7 +419,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
               if(age<.6f)envelope=std::max(envelope,.12f*(1-age/.6f)); // faint afterglow between flickers
               weather.lightning={strike.azimuth,strike.seed,strike.bolt?envelope:0.f,envelope*strike.strength};}}
             if(rt&&rtRenderer)rtRenderer->SetWeather(weather);if(!rt&&pipeline)pipeline->SetWeather(weather);};
-        std::string rasterSkyKey;const D3D12Pipeline* rasterSkyPipeline=nullptr;auto rasterSkyTime=std::chrono::steady_clock::now()-std::chrono::seconds(10);
+        std::string rasterSkyKey;const RasterRenderer* rasterSkyPipeline=nullptr;auto rasterSkyTime=std::chrono::steady_clock::now()-std::chrono::seconds(10);
         auto updateRasterSky=[&]{
             std::ostringstream key;key<<control.rtSky<<'|'<<control.hdri<<'|'<<control.hdriMap<<'|'<<control.hdriIntensity<<'|'<<control.hdriRotation;
             if(control.rtSky){const auto now=skySettings();key<<'|'<<now.timeOfDay<<'|'<<now.dayOfYear<<'|'<<now.moon<<'|'<<now.stars<<'|'<<control.rtSunAzimuth<<'|'<<control.rtLatitude<<'|'<<control.rtSkyHaze<<'|'<<control.rtClouds;}
@@ -744,7 +746,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             {
                 // Fluids: Run only, while the active profile enables them; emitters come from scripts.
                 const bool wantFluid=host.authoring&&!host.previewOnly&&control.fluid&&!fluidFailed&&(fluid||!host.authoring->fluidEmitters.empty());
-                if(!wantFluid&&fluid){commandContext.WaitForGpu();if(pipeline)pipeline->SetFluidPass({});if(rtRenderer){rtRenderer->SetFluidPass({});rtRenderer->SetFluidPrepass({});rtRenderer->SetFluidVolume(nullptr,nullptr,control.fluidCellSize);}fluid.reset();}
+                if(!wantFluid&&fluid){commandContext.WaitForGpu();if(pipeline)d3d12Raster().SetFluidPass({});if(rtRenderer){rtRenderer->SetFluidPass({});rtRenderer->SetFluidPrepass({});rtRenderer->SetFluidVolume(nullptr,nullptr,control.fluidCellSize);}fluid.reset();}
                 if(wantFluid&&!fluid){
                     try{std::string reason;if(!FluidSimulation::Available(&reason))throw std::runtime_error(reason);fluid=std::make_unique<FluidSimulation>(device.GetDevice(),commandContext.Queue());}
                     catch(const std::exception& error){fluidFailed=true;status.message=std::string("NVIDIA Flow fluids unavailable and disabled: ")+error.what();}
@@ -770,7 +772,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                     fluid->SetFrame(camera.GetView(),camera.GetProjection(aspect),deltaTime);
                     FluidPass pass=[simulation=fluid.get()](ID3D12GraphicsCommandList* list,const FluidPassTarget& target){simulation->Record(list,target);};
                     // Raster composites Flow's ray march; RT path-traces the resampled volume (shadows, fire light).
-                    if(pipeline)pipeline->SetFluidPass(rtMode?FluidPass{}:pass);
+                    if(pipeline)d3d12Raster().SetFluidPass(rtMode?FluidPass{}:pass);
                     if(rtRenderer){rtRenderer->SetFluidPass({});rtRenderer->SetFluidPrepass([simulation=fluid.get()](ID3D12GraphicsCommandList* list){simulation->RecordVolume(list);});rtRenderer->SetFluidVolume(fluid->VolumeTexture(),fluid->VolumeBounds(),fluid->CellSize(),fluid->EmissionScale());}
                 }
                 status.fluidEmitters=fluid?fluid->EmitterCount():0;status.fluidBlocks=fluid?fluid->ActiveBlocks():0;status.fluidColliders=fluid?fluid->ColliderCount():0;
@@ -795,7 +797,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             else commandContext.RenderScene(
                 display.Source(),
                 display.Rtv(),
-                clearColor, *pipeline, activeScene, viewProjection, camera.GetPosition(), true,&display,swapChain.GetCurrentBackBuffer()
+                clearColor, d3d12Raster(), activeScene, viewProjection, camera.GetPosition(), true,&display,swapChain.GetCurrentBackBuffer()
             );
             if(fluid)fluid->Submitted();
             profile.commands+=commandContext.GetLastCpuRecordMilliseconds();profile.Mark(7);

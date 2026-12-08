@@ -58,8 +58,9 @@ namespace e999
         }
     }
 
-    void D3D12Pipeline::SetBakedLighting(const D3D12Device& device, const BakedLighting* lighting)
+    void D3D12Pipeline::SetBakedLighting(const GraphicsDevice& graphicsDevice, const BakedLighting* lighting)
     {
+        const auto& device = D3D12Device::From(graphicsDevice);
         m_TextureDescriptorsReady = false; ResetTaaHistory();
         if (!lighting) { m_BakedEnabled = false; for (auto& texture : m_Baked) texture.Reset(); return; }
         lighting->Validate();
@@ -82,29 +83,10 @@ namespace e999
             context.WaitForGpu();
         }
         m_BakedMinimum = lighting->minimum; m_BakedMaximum = lighting->maximum; m_BakedCells[0] = lighting->nx; m_BakedCells[1] = lighting->ny; m_BakedCells[2] = lighting->nz; m_BakedEnabled = true;
-    }    void D3D12Pipeline::SetSun(const DirectX::XMFLOAT3& direction, const DirectX::XMFLOAT3& color)
-    {
-        const float length = std::sqrt(direction.x*direction.x + direction.y*direction.y + direction.z*direction.z);
-        if (!std::isfinite(length) || length < 1e-6f || !std::isfinite(color.x) || !std::isfinite(color.y) || !std::isfinite(color.z) || color.x < 0 || color.y < 0 || color.z < 0)
-            throw std::invalid_argument("Invalid raster sun direction or colour.");
-        const DirectX::XMFLOAT3 unit{direction.x/length, direction.y/length, direction.z/length};
-        if (unit.x == m_SunDirection.x && unit.y == m_SunDirection.y && unit.z == m_SunDirection.z && color.x == m_SunColor.x && color.y == m_SunColor.y && color.z == m_SunColor.z) return;
-        m_SunDirection = unit; m_SunColor = color; ResetTaaHistory();
     }
-    void D3D12Pipeline::SetSceneLighting(float environment, float sun)
-    {
-        if (!std::isfinite(environment) || !std::isfinite(sun) || environment < 0 || sun < 0)
-            throw std::invalid_argument("Invalid scene light intensity.");
-        m_EnvironmentIntensity=environment;
-        m_SunIntensity=sun;
-        ResetTaaHistory();
-    }
-
     D3D12Pipeline::D3D12Pipeline(const D3D12Device& device, UINT width, UINT height, const EnvironmentMap* sharedEnvironment)
-        : m_Environment(sharedEnvironment ? *sharedEnvironment : EnvironmentMap(device)), m_Device(device.GetDevice()), m_Width(width), m_Height(height)
+        : RasterRenderer(width, height), m_Environment(sharedEnvironment ? *sharedEnvironment : EnvironmentMap(device)), m_Device(device.GetDevice())
     {
-        if (width == 0 || height == 0)
-            throw std::invalid_argument("Invalid pipeline dimensions.");
 
         wchar_t executable[32768]{};
         const DWORD length = GetModuleFileNameW(nullptr, executable, 32768);
@@ -791,15 +773,6 @@ namespace e999
         Log::Info("HDR and half-resolution Bloom ready.");
     }
 
-    void D3D12Pipeline::SetGpuProfiling(bool enabled)
-    {
-        m_GpuProfiling = enabled;
-        m_ProfileFrames = 0;
-        m_GpuAccumulated.fill(0);
-        m_GpuTimes.fill(0);
-        m_ProfileStart = std::chrono::steady_clock::now();
-    }
-
     void D3D12Pipeline::CompleteGpuProfile()
     {
         if (!m_ProfilePending) return;
@@ -837,47 +810,6 @@ namespace e999
         m_ProfileStart = now;
     }
 
-    void D3D12Pipeline::SetFogDensity(float density)
-    {
-        if (!std::isfinite(density)) return;
-        m_FogDensity = std::clamp(density,0.0f,0.3f);
-        ResetTaaHistory();
-    }
-
-    void D3D12Pipeline::SetFogHeight(float height, float falloff)
-    {
-        if (!std::isfinite(height) || !std::isfinite(falloff)) return;
-        m_FogHeight = height;
-        m_FogFalloff = std::clamp(falloff,0.0f,4.0f);
-        ResetTaaHistory();
-    }
-
-    void D3D12Pipeline::SetFogDistance(float start, float transition)
-    {
-        if (!std::isfinite(start) || !std::isfinite(transition)) return;
-        m_FogStart = std::clamp(start,0.0f,200.0f);
-        m_FogTransition = std::clamp(transition,0.0f,200.0f);
-        ResetTaaHistory();
-    }
-
-    void D3D12Pipeline::SetFogColor(const DirectX::XMFLOAT3& color)
-    {
-        if (!std::isfinite(color.x) || !std::isfinite(color.y) || !std::isfinite(color.z)) return;
-        m_FogColor = {std::clamp(color.x,0.0f,16.0f),std::clamp(color.y,0.0f,16.0f),std::clamp(color.z,0.0f,16.0f)};
-        ResetTaaHistory();
-    }
-
-    void D3D12Pipeline::AdvanceWind(float seconds)
-    {
-        if (m_WindEnabled && std::isfinite(seconds))
-            m_WindTime = std::fmod(m_WindTime + std::clamp(seconds,0.0f,0.1f), 62.83185307179586);
-    }
-
-    void D3D12Pipeline::SetExposureDeltaTime(float seconds)
-    {
-        if (!std::isfinite(seconds)) throw std::invalid_argument("Exposure delta time must be finite.");
-        m_ExposureDeltaTime = std::clamp(seconds, 0.0f, 0.1f);
-    }
 
     void D3D12Pipeline::CompleteExposure()
     {
@@ -908,36 +840,6 @@ namespace e999
         m_ExposureEV += (target - m_ExposureEV) * (1.0f - std::exp(-speed * m_MeterDeltaTime));
     }
 
-    void D3D12Pipeline::SetBloomStrength(float value)
-    {
-        if (!std::isfinite(value)) throw std::invalid_argument("Bloom strength must be finite.");
-        m_BloomStrength = std::clamp(value, 0.0f, 2.0f);
-    }
-
-    void D3D12Pipeline::SetExposureEV(float value)
-    {
-        if (!std::isfinite(value)) throw std::invalid_argument("Exposure must be finite.");
-        m_ExposureEV = std::clamp(value, -10.0f, 10.0f);
-        m_AutoExposure = false;
-    }
-
-    void D3D12Pipeline::SetExposureCompensation(float ev)
-    {
-        if (!std::isfinite(ev)) throw std::invalid_argument("Exposure compensation must be finite.");
-        m_ExposureCompensation=std::clamp(ev,-5.f,5.f);
-    }
-    void D3D12Pipeline::SetColorGrade(float temperature,float tint,float saturation,float contrast)
-    {
-        if (!std::isfinite(temperature) || !std::isfinite(tint) || !std::isfinite(saturation) || !std::isfinite(contrast))
-            throw std::invalid_argument("Color grade must be finite.");
-        m_ColorGrade={std::clamp(temperature,-1.f,1.f),std::clamp(tint,-1.f,1.f),std::clamp(saturation,0.f,2.f),std::clamp(contrast,.5f,2.f)};
-    }
-    void D3D12Pipeline::SetFilters(float vignette,float grain,float chromaticAberration,float sharpen)
-    {
-        if (!std::isfinite(vignette) || !std::isfinite(grain) || !std::isfinite(chromaticAberration) || !std::isfinite(sharpen))
-            throw std::invalid_argument("Raster filters must be finite.");
-        m_Filters={std::clamp(vignette,0.f,1.f),std::clamp(grain,0.f,1.f),std::clamp(chromaticAberration,0.f,1.f),std::clamp(sharpen,0.f,1.f)};
-    }
     void D3D12Pipeline::EnsureOitTargets()
     {
         if (m_OitAccumulation) return;

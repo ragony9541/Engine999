@@ -42,8 +42,9 @@ void D3D12Pipeline::ConfigureDynamicProbe(const DirectX::XMFLOAT3& position,
     m_DynamicProbe=std::move(probe); m_DynamicProbeUpdates=0;
 }
 
-void D3D12Pipeline::UpdateDynamicProbe(const D3D12Device& device,const Scene& scene,bool asynchronous)
+void D3D12Pipeline::UpdateDynamicProbe(const GraphicsDevice& graphicsDevice,const Scene& scene,bool asynchronous)
 {
+    const auto& device=D3D12Device::From(graphicsDevice);
     if (!m_DynamicProbeEnabled || !m_DynamicProbe) return;
     if(asynchronous && m_DynamicProbeFrameBudget>0)
     {
@@ -247,9 +248,10 @@ void D3D12Pipeline::UpdateDynamicProbe(const D3D12Device& device,const Scene& sc
     }
 }
 
-void D3D12Pipeline::CaptureReflectionProbe(const D3D12Device& device, const Scene& scene,
+void D3D12Pipeline::CaptureReflectionProbe(const GraphicsDevice& graphicsDevice, const Scene& scene,
     const DirectX::XMFLOAT3& position, const DirectX::XMFLOAT3& minimum, const DirectX::XMFLOAT3& maximum, int probeIndex)
 {
+    const auto& device=D3D12Device::From(graphicsDevice);
     using namespace DirectX;
     using Microsoft::WRL::ComPtr;
     const auto check=[](HRESULT hr) { if (FAILED(hr)) throw std::runtime_error("Reflection probe capture failed."); };

@@ -18,6 +18,11 @@ namespace e999
         return {info.CurrentUsage,info.Budget};
     }
     D3D12Device::~D3D12Device(){crash::RegisterDevice(nullptr);if(m_Dlss)m_Dlss->Shutdown();}
+    const D3D12Device& D3D12Device::From(const GraphicsDevice& device)
+    {
+        if(device.Backend()!=GraphicsBackend::D3D12)throw std::invalid_argument("A D3D12 renderer was given a device of another graphics API.");
+        return static_cast<const D3D12Device&>(device);
+    }
     D3D12Device::D3D12Device(bool enableDlss):D3D12Device(enableDlss,false,false){}
 
     // Agility SDK 1.721.3-preview (SM 6.10 linear algebra / cooperative vectors) from

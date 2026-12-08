@@ -181,6 +181,9 @@ add_library(EngineRuntime STATIC
     Engine/renderer/D3D12/D3D12RasterCamera.cpp
     Engine/renderer/D3D12/D3D12RasterPost.cpp
     Engine/renderer/D3D12/D3D12Pipeline.h
+    Engine/renderer/raster/RasterRenderer.cpp
+    Engine/renderer/raster/RasterRenderer.h
+    Engine/renderer/GraphicsDevice.h
     Engine/renderer/D3D12/RasterShader.h
     Engine/renderer/resources/CubeMesh.cpp
     Engine/renderer/resources/CubeMesh.h
