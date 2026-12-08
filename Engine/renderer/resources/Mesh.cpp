@@ -42,28 +42,56 @@ namespace e999
 
     Mesh::Mesh(const D3D12Device& device, D3D12CommandContext& context,
         const std::vector<MeshVertex>& vertices, const std::vector<std::uint16_t>& indices)
-        : m_VertexBuffer(device, context, vertices.data(), VertexBytes(vertices, indices), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
-        m_IndexBuffer(device, context, indices.data(), static_cast<UINT>(indices.size() * sizeof(std::uint16_t)), D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+        : m_VertexBuffer(std::make_shared<const D3D12Buffer>(device, context, vertices.data(), VertexBytes(vertices, indices), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)),
+        m_IndexBuffer(std::make_shared<const D3D12Buffer>(device, context, indices.data(), static_cast<UINT>(indices.size() * sizeof(std::uint16_t)), D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)),
         m_IndexCount(static_cast<UINT>(indices.size()))
     {
         ComputeBounds(vertices);BuildClusters(vertices,indices);SetMorphs(device,context,{});
     }
 
     Mesh::Mesh(const D3D12Device& device, D3D12CommandContext& context,
-        const std::vector<MeshVertex>& vertices, const std::vector<std::uint32_t>& indices)
-        : m_VertexBuffer(device, context, vertices.data(), VertexBytes(vertices, indices), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
-        m_IndexBuffer(device, context, indices.data(), static_cast<UINT>(indices.size() * sizeof(std::uint32_t)), D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
-        m_IndexCount(static_cast<UINT>(indices.size())), m_IndexFormat(DXGI_FORMAT_R32_UINT)
+        const std::vector<MeshVertex>& vertices, const std::vector<std::uint32_t>& indices,
+        const std::vector<std::vector<std::uint32_t>>& lodIndices)
+        : m_IndexCount(static_cast<UINT>(indices.size())), m_IndexFormat(DXGI_FORMAT_R32_UINT)
     {
+        constexpr auto indexState = D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        m_VertexBuffer = std::make_shared<const D3D12Buffer>(device, context, vertices.data(), VertexBytes(vertices, indices), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if (lodIndices.empty())
+            m_IndexBuffer = std::make_shared<const D3D12Buffer>(device, context, indices.data(), static_cast<UINT>(indices.size() * sizeof(std::uint32_t)), indexState);
+        else
+        {
+            // LOD index lists follow the mesh's own indices in one buffer (one resource per mesh, not per level).
+            std::vector<std::uint32_t> joined(indices);
+            for (const auto& lod : lodIndices)
+            {
+                if (lod.empty() || lod.size() % 3 || *std::max_element(lod.begin(), lod.end()) >= vertices.size())
+                    throw std::invalid_argument("LOD indices out of range.");
+                joined.insert(joined.end(), lod.begin(), lod.end());
+            }
+            if (joined.size() > UINT_MAX / sizeof(std::uint32_t)) throw std::invalid_argument("Mesh is too large.");
+            m_IndexBuffer = std::make_shared<const D3D12Buffer>(device, context, joined.data(), static_cast<UINT>(joined.size() * sizeof(std::uint32_t)), indexState);
+        }
         ComputeBounds(vertices);BuildClusters(vertices,indices);SetMorphs(device,context,{});
     }
-    template<class Index> void Mesh::BuildClusters(const std::vector<MeshVertex>& vertices, const std::vector<Index>& indices)
+    Mesh::Mesh(const Mesh& base, const std::vector<MeshVertex>& vertices, const std::vector<std::uint32_t>& indices, UINT firstIndex)
+        : m_Min(base.m_Min), m_Max(base.m_Max), m_MorphBuffer(base.m_MorphBuffer), m_HasMorphs(base.m_HasMorphs),
+        m_VertexBuffer(base.m_VertexBuffer), m_IndexBuffer(base.m_IndexBuffer), m_IndexOffset(firstIndex * UINT(sizeof(std::uint32_t))),
+        m_IndexCount(static_cast<UINT>(indices.size())), m_IndexFormat(DXGI_FORMAT_R32_UINT)
+    {
+        if (base.m_IndexFormat != DXGI_FORMAT_R32_UINT || base.m_IndexOffset || indices.empty() || indices.size() % 3
+            || vertices.size() * sizeof(MeshVertex) != base.m_VertexBuffer->GetSizeInBytes()
+            || (UINT64(firstIndex) + indices.size()) * sizeof(std::uint32_t) > base.m_IndexBuffer->GetSizeInBytes())
+            throw std::invalid_argument("LOD must lie in the base mesh's index buffer.");
+        // As many clusters as the base (the simplified triangles keep the base's spatial order).
+        const size_t triangles = indices.size() / 3, clusters = base.m_Clusters.size();
+        BuildClusters(vertices,indices,clusters ? static_cast<UINT>(std::max<size_t>(256,(triangles+clusters-1)/clusters)) : ClusterTriangles);
+    }    template<class Index> void Mesh::BuildClusters(const std::vector<MeshVertex>& vertices, const std::vector<Index>& indices, UINT clusterTriangles)
     {
         const size_t triangles=indices.size()/3;
-        if (triangles<2*ClusterTriangles) return;
-        for (size_t first=0;first<triangles;first+=ClusterTriangles)
+        if (triangles<2*clusterTriangles) return;
+        for (size_t first=0;first<triangles;first+=clusterTriangles)
         {
-            const size_t count=std::min<size_t>(ClusterTriangles,triangles-first);
+            const size_t count=std::min<size_t>(clusterTriangles,triangles-first);
             Cluster cluster{static_cast<UINT>(first*3),static_cast<UINT>(count*3),{FLT_MAX,FLT_MAX,FLT_MAX},{-FLT_MAX,-FLT_MAX,-FLT_MAX}};
             for (size_t i=first*3;i<(first+count)*3;++i)
             {
@@ -154,11 +182,11 @@ namespace e999
 
     D3D12_VERTEX_BUFFER_VIEW Mesh::GetVertexView() const
     {
-        return { m_VertexBuffer.GetGpuAddress(), m_VertexBuffer.GetSizeInBytes(), sizeof(MeshVertex) };
+        return { m_VertexBuffer->GetGpuAddress(), m_VertexBuffer->GetSizeInBytes(), sizeof(MeshVertex) };
     }
 
     D3D12_INDEX_BUFFER_VIEW Mesh::GetIndexView() const
     {
-        return { m_IndexBuffer.GetGpuAddress(), m_IndexBuffer.GetSizeInBytes(), m_IndexFormat };
+        return { m_IndexBuffer->GetGpuAddress() + m_IndexOffset, m_IndexCount * (m_IndexFormat == DXGI_FORMAT_R32_UINT ? 4u : 2u), m_IndexFormat };
     }
 }

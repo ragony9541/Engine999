@@ -1,6 +1,8 @@
 #include "ModelLoader.h"
 #include "E999File.h"
 #include "HairCurves.h"
+#include "AutoLod.h"
+#include <cstddef>
 #include "Engine/renderer/resources/Mesh.h"
 #include "Engine/renderer/resources/Texture.h"
 #include "Engine/renderer/resources/TextureStreamer.h"
@@ -92,7 +94,7 @@ namespace e999
         // One GPU submission per 256 MiB instead of one wait per buffer (thousands of meshes in a level).
         const auto meshStart=std::chrono::steady_clock::now();
         // Vertex conversion and triangle ordering run on every core; GPU buffers are then created in order.
-        std::vector<std::vector<MeshVertex>> converted(asset.meshes.size());std::vector<std::vector<std::uint32_t>> reordered(asset.meshes.size());
+        std::vector<std::vector<MeshVertex>> converted(asset.meshes.size());std::vector<std::vector<AutoLodLevel>> autoLods(asset.meshes.size());std::vector<std::vector<MeshLod>> meshLods(asset.meshes.size());std::vector<std::vector<std::uint32_t>> reordered(asset.meshes.size());
         ParallelChunks(asset.meshes.size(),16,[&](size_t begin,size_t end,size_t){for(size_t m=begin;m<end;++m){
             const auto& source=asset.meshes[m];auto& vertices=converted[m];vertices.reserve(source.vertices.size());
             for (const auto& input : source.vertices)
@@ -107,14 +109,19 @@ namespace e999
             // Large static meshes: spatially ordered triangles for per-cluster raster culling (same triangles for RT).
             const bool staticMesh=!skeleton&&source.morphs.empty()&&nativeCurves.endpoints.empty();
             if(staticMesh&&source.indices.size()/3>=2*Mesh::ClusterTriangles){reordered[m]=source.indices;SpatialTriangleOrder(vertices,reordered[m]);}
+            // Automatic raster LODs (index lists over the same vertices) for static meshes.
+            if(staticMesh&&!vertices.empty()){const auto& indices=reordered[m].empty()?source.indices:reordered[m];
+                autoLods[m]=BuildAutoLods(vertices.data(),vertices.size(),sizeof(MeshVertex),offsetof(MeshVertex,position),offsetof(MeshVertex,normal),indices);}
         }});
+        LoadTiming("convert+lod",meshStart,meshes.size());
         {D3D12CommandContext::UploadBatch batch(context);
         for (size_t m=0;m<asset.meshes.size();++m)
         {
             const auto& source=asset.meshes[m];auto vertices=std::move(converted[m]);const auto& ordered=reordered[m];
             const bool staticMesh=!skeleton&&source.morphs.empty()&&nativeCurves.endpoints.empty();
             const auto& indices=ordered.empty()?source.indices:ordered;
-            auto mesh=std::make_shared<Mesh>(device,context,vertices,indices);if(skeleton){auto bounds=vertices;for(size_t i=0;i<bounds.size();++i){auto position=SkinPosition(source.vertices[i],*skeleton);std::copy(position.begin(),position.end(),bounds[i].position);}mesh->SetBounds(bounds);}if(!source.morphs.empty()){std::vector<MorphVertex> morphVertices(vertices.size());for(size_t i=0;i<vertices.size();++i)for(size_t j=0;j<source.morphs.size();++j){std::copy(source.morphs[j].positions[i].begin(),source.morphs[j].positions[i].end(),morphVertices[i].position[j]);std::copy(source.morphs[j].normals[i].begin(),source.morphs[j].normals[i].end(),morphVertices[i].normal[j]);}mesh->SetMorphs(device,context,morphVertices);}
+            std::vector<std::vector<std::uint32_t>> lodIndices;for(auto& level:autoLods[m])lodIndices.push_back(std::move(level.indices));
+            auto mesh=std::make_shared<Mesh>(device,context,vertices,indices,lodIndices);if(skeleton){auto bounds=vertices;for(size_t i=0;i<bounds.size();++i){auto position=SkinPosition(source.vertices[i],*skeleton);std::copy(position.begin(),position.end(),bounds[i].position);}mesh->SetBounds(bounds);}if(!source.morphs.empty()){std::vector<MorphVertex> morphVertices(vertices.size());for(size_t i=0;i<vertices.size();++i)for(size_t j=0;j<source.morphs.size();++j){std::copy(source.morphs[j].positions[i].begin(),source.morphs[j].positions[i].end(),morphVertices[i].position[j]);std::copy(source.morphs[j].normals[i].begin(),source.morphs[j].normals[i].end(),morphVertices[i].normal[j]);}mesh->SetMorphs(device,context,morphVertices);}
             if(!nativeCurves.endpoints.empty()){
                 std::vector<MeshVertex> endpoints(nativeCurves.endpoints.size());
                 for(std::size_t segment=0;segment<endpoints.size()/2;++segment){const auto& a=nativeCurves.endpoints[segment*2];const auto& b=nativeCurves.endpoints[segment*2+1];float length=0;for(unsigned axis=0;axis<3;++axis)length+=(b.position[axis]-a.position[axis])*(b.position[axis]-a.position[axis]);length=std::sqrt(length);
@@ -122,6 +129,9 @@ namespace e999
                 }
                 mesh->SetNativeCurveVertices(device,context,endpoints);
             }
+            for(size_t level=0,first=indices.size();level<lodIndices.size();first+=lodIndices[level++].size())
+                meshLods[m].push_back({std::make_shared<Mesh>(*mesh,vertices,lodIndices[level],static_cast<UINT>(first)),autoLods[m][level].maximumPixelDiameter});
+            autoLods[m].clear();autoLods[m].shrink_to_fit();
             // Static meshes large enough for RT cluster LOD keep a CPU copy (built on demand by the RT scene).
             if(staticMesh&&indices.size()/3>=Mesh::LodMinimumTriangles)mesh->SetSourceData(std::make_shared<std::vector<MeshVertex>>(std::move(vertices)),std::make_shared<std::vector<std::uint32_t>>(indices));
             meshes.push_back(mesh);
@@ -230,6 +240,8 @@ namespace e999
             SceneObject object;object.skeleton=skeleton;
             object.mesh = meshes.at(source.mesh);auto& meshSource=asset.meshes.at(source.mesh);object.morphNode=meshSource.morphNode;for(size_t i=0;i<meshSource.morphs.size();++i){object.morphNames[i]=meshSource.morphs[i].name;object.morphDefaults[i]=meshSource.morphs[i].weight;}
             object.material = materials.at(source.material);
+            // Alpha-tested and see-through surfaces keep full detail (simplified cut-out edges shimmer).
+            if(!object.skeleton&&!object.material.alphaMasked&&!object.material.Transparent())object.lods=meshLods.at(source.mesh);
             object.transform.position = { source.position[0], source.position[1], source.position[2] };
             object.transform.rotation = { source.rotation[0], source.rotation[1], source.rotation[2] };
             object.transform.scale = { source.scale[0], source.scale[1], source.scale[2] };

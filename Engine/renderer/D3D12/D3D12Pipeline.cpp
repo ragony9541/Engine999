@@ -1205,12 +1205,17 @@ namespace e999
             static const char* names[] = {"lod+occlusion","setup","shadows","camera","post","history"};
             std::cout << "[raster cpu] " << cpuFrames << " frames:";
             for (size_t i=0;i<cpuSum.size();++i) std::cout << ' ' << names[i] << ' ' << cpuSum[i]/cpuFrames;
-            std::cout << " ms, draws " << m_DrawCount << std::endl;
+            std::cout << " ms, draws " << m_DrawCount << ", lod objects " << m_LodCount << std::endl;
             cpuSum = {}; cpuFrames = 0; cpuStart = now;
         };
         const auto& sceneObjects = scene.GetObjects();
-        // Copied only when a LOD replaces a mesh this frame (thousands of objects otherwise copy per frame).
-        std::vector<SceneObject> lodObjects;
+        // A selected LOD replaces the object's mesh for this frame only, in place (copying the objects cost
+        // ~13 ms per frame for 9000 parts); the originals come back when Render leaves, also on an exception.
+        struct LodSwap
+        {
+            std::vector<std::pair<SceneObject*, std::shared_ptr<const Mesh>>> originals;
+            ~LodSwap() { for (auto& [object, mesh] : originals) object->mesh = std::move(mesh); }
+        } lodSwap;
         m_LodCount = m_OcclusionCulled = 0;
         if (m_PreviousScene != &scene) m_LodHistory.clear();
         m_LodHistory.resize(sceneObjects.size());
@@ -1231,9 +1236,16 @@ namespace e999
                 if (diameter<threshold) selected=j+1;
             }
             m_LodHistory[i]=selected;
-            if (selected) { if (lodObjects.empty()) lodObjects=sceneObjects; lodObjects[i].mesh=object.lods[selected-1].mesh; ++m_LodCount; }
+            if (selected)
+            {
+                // The scene's objects are not const objects (Scene owns them); only this frame sees the swap.
+                auto& target = const_cast<SceneObject&>(object);
+                lodSwap.originals.emplace_back(&target, target.mesh);
+                target.mesh = object.lods[selected-1].mesh;
+                ++m_LodCount;
+            }
         }
-        const auto& frameObjects = lodObjects.empty() ? sceneObjects : lodObjects;
+        const auto& frameObjects = sceneObjects;
         VisibilityTiles occlusion;
         std::vector<bool> hidden(frameObjects.size());
         if (m_OcclusionCulling && !m_ProbeCapture)

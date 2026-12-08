@@ -104,7 +104,7 @@ def configure_graphics
   graphics.raster.transparency = true # 투명 패스.
   graphics.raster.transmission = true # 투과 재질.
   graphics.raster.wind = true # 바람 변형.
-  graphics.raster.lod = true # 거리별 LOD.
+  graphics.raster.lod = true # 거리별 LOD. 직접 만든 LOD가 없는 정적 메시(삼각형 256개 이상, 알파 테스트·투명 제외)는 불러올 때 자동 LOD(최대 3단계, 매번 절반)를 만들고, 화면 오차가 0.75 픽셀 이하일 때만 바꿉니다. 정점은 원본과 공유하고 index만 늘어납니다.
   graphics.raster.culling = true # 보이지 않는 물체 제거. 박스 occluder(CPU)와, depth prepass(SSAO 또는 SSR 켜짐)가 있으면 GPU에서 거릅니다: prepass는 두 단계(지난 프레임에 보인 물체 먼저, 나머지는 그 depth로 검사), opaque는 완성된 prepass depth로 검사합니다(화면 변화 없음).
   # 아래 항목은 내장 갤러리 시연용. 사용자 씬의 개별 조명/재질은 Inspector에서 설정합니다.	
   graphics.raster.normal_maps = true # 갤러리 노멀맵.

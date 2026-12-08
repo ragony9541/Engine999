@@ -231,7 +231,7 @@ if(NOT EXISTS "${E999_MESHOPT_ROOT}/src/meshoptimizer.h" OR NOT EXISTS "${E999_C
  message(FATAL_ERROR "meshoptimizer 1.1 and RTXMG cluster_lod headers are required (out/deps).")
 endif()
 file(GLOB cluster_meshopt_sources CONFIGURE_DEPENDS "${E999_MESHOPT_ROOT}/src/*.cpp")
-add_library(RtClusterBaker STATIC Engine/assets/ClusterLod.cpp ${cluster_meshopt_sources})
+add_library(RtClusterBaker STATIC Engine/assets/ClusterLod.cpp Engine/assets/AutoLod.cpp ${cluster_meshopt_sources})
 target_compile_features(RtClusterBaker PUBLIC cxx_std_17)
 target_include_directories(RtClusterBaker PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${E999_MESHOPT_ROOT}/src" "${E999_CLUSTER_LOD_HEADERS}")
 # Project collaboration (server + sync client); no engine dependencies so the server stays small.
