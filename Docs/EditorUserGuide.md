@@ -70,6 +70,8 @@ File 메뉴에서 아래 항목을 고르고 이름과 위치를 정하면 새 �
 | New advanced gameplay test project… | 이동·전투·적·대화·아이템·퀘스트 |
 | New standalone RT / DLSS 4.5 test project… | 독립 RT·DLSS·조명과 반사 |
 
+**File → New project…**의 **2D platformer** 템플릿은 pixel art 횡스크롤 예제입니다. A/D와 Space로 움직이고 점프하면서 coin을 모아 깃발까지 가면 됩니다.
+
 예제의 키는 해당 예제 Ruby 코드에서 정의합니다. 모든 게임에 공통으로 강제되는 조작키가 아닙니다.
 
 ## 2. 화면과 패널
@@ -395,6 +397,26 @@ Refresh instance는 루트 배치 변환을 유지하지만 자식의 로컬 수
 
 실행 중 바뀐 장면은 편집 원본을 바꾸지 않습니다. Stop하면 원래 편집 장면으로 돌아옵니다. 내보내기는 시작 장면과 같은 폴더의 추가 장면도 포함합니다.
 
+### 2D 장면
+
+**Scene → 2D scene**을 켜면 그 장면은 2D 전용 경로로 그려집니다.
+
+- 화면은 정사영 카메라로 그립니다. 배경은 **Scene → 2D background colour...**에서 정한 단색입니다.
+- RT, 하늘, 그림자, 구운 조명은 쓰지 않습니다.
+- 물리는 X/Y 평면에서만 움직입니다.
+
+- **Scene → Add → Sprite**(장면 오른쪽 클릭 메뉴의 **2D**에도 있음): 이미지 한 장이나 스프라이트 시트를 놓습니다.
+  - Inspector에서 이미지를 고르고 **Fit image aspect**를 누르면 이미지 비율에 맞춰집니다.
+  - **Sheet frames**(열 × 행)와 **Frame**, 애니메이션(첫 프레임, 개수, fps, Loop), 뒤집기, **Pixel art**(또렷한 점), 투명도, **Layer / Order**(그리기 순서)를 정합니다.
+- **Scene → Add → Tilemap**: 칸 단위 지형입니다.
+  - **New tilemap...**으로 `Assets/Tilemaps`에 `.e999tilemap`을 만들고 타일셋 이미지를 지정합니다.
+  - **Paint tiles**를 켜고 타일 번호를 고른 뒤 뷰포트를 클릭하면 그 칸이 칠해집니다. -1은 지우기입니다.
+  - 칠한 내용은 바로 파일에 저장되고 Ctrl+Z로 되돌리지 못하니, 큰 수정 전에는 파일을 복사해 두세요.
+  - 충돌하게 하려면 Tilemap에 **Static** 몸체를 주세요. 파일의 `solid` 줄에 있는 타일만 막힙니다.
+- **카메라**: 카메라를 넣으면 z = -10에 놓입니다. **Camera size**는 화면 높이의 절반을 월드 단위로 정합니다. 16픽셀 = 1 단위로 맞추는 것이 기본입니다.
+- **편집 화면 이동**: 오른쪽이나 가운데 버튼으로 드래그하면 화면이 움직이고, 휠로 확대/축소합니다.
+
+스크립트 API(`sprite`, `tilemap`, `camera.size`)는 `Docs/ScriptGuide.md`의 "2D 게임"에 있습니다.
 ## 12. Ruby 코드 작성과 연결
 
 스크립트 문법과 게임을 만드는 순서는 `ScriptGuide.md`에 정리되어 있습니다. 처음이라면 그 문서부터 보세요.
