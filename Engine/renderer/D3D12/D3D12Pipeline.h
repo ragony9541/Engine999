@@ -117,6 +117,15 @@ namespace e999
         bool m_HybridGeometry = false; // this frame's hit tables are valid
         void WriteHybridObjects(const Scene& scene);
         void BindHybridGeometry(ID3D12GraphicsCommandList* list) const;
+        // Ray traced GI: half-resolution RGBA16F history pair (m_HybridGi[0..1], ping-pong) and the filtered result ([2]);
+        // descriptors m_GiDescriptor.. = {gi0, filtered, gi1, filtered} so one 2-wide table (t42, t43) serves every pass.
+        // The hit material buffer starts with a 256-byte HybridFrame constant block (b4, root parameter 18).
+        std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 3> m_HybridGiTargets; Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_HybridGiRtv;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> m_HybridGiState, m_HybridGiBlurState;
+        UINT m_GiDescriptor = 0, m_GiCurrent = 0; bool m_GiFrame = false, m_GiHistoryValid = false; DirectX::XMFLOAT4X4 m_GiPreviousViewProjection{};
+        bool EnsureHybridGi();
+        void RecordHybridGi(ID3D12GraphicsCommandList* list);
+        void BindHybridGi(ID3D12GraphicsCommandList* list) const;
         unsigned m_PostFrame=0;DirectX::XMFLOAT4X4 m_RainRendered{};bool m_RainCacheValid=false;std::uint64_t m_RainSignature=0;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_PrecipitationState;
         Microsoft::WRL::ComPtr<ID3D12Resource> m_OitAccumulation, m_OitRevealage;
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_OitRtv, m_OitSrv;

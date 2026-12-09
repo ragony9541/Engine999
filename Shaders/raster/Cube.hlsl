@@ -134,6 +134,40 @@ cbuffer Lighting : register(b2)
 // in the shadow maps, which then hold nothing else, and a shadow is the product of both. Shadow rays use instance
 // mask 2 (casts shadows); AO and reflection rays mask 1 (visible).
 RaytracingAccelerationStructure hybridScene : register(t40);
+// hybridOptions.x = shadows (1) + GI (2).
+bool HybridShadowsOn() { return frac(hybridOptions.x * 0.5) >= 0.25; }
+bool HybridGiOn() { return hybridOptions.x >= 1.5; }
+// Ray traced GI: last frame's view-projection (reprojection), x = history valid; GI history / input (t42) and the
+// filtered result the camera pass reads (t43), half resolution, rgb = irradiance / pi, a = view depth.
+cbuffer HybridFrame : register(b4)
+{
+    row_major float4x4 hybridPreviousViewProjection;
+    float4 giOptions;
+};
+Texture2D<float4> giInput : register(t42);
+Texture2D<float4> giFiltered : register(t43);
+// The filtered GI at a full-resolution pixel: bilinear over the four nearest half-resolution texels, weighted by view depth
+// so silhouettes do not take light from the surface behind them.
+float3 HybridGiAt(float4 svPosition)
+{
+    uint width, height;
+    giFiltered.GetDimensions(width, height);
+    const float2 c = svPosition.xy * 0.5 - 0.75;
+    const int2 base = int2(floor(c));
+    const float2 f = c - base;
+    float3 sum = 0;
+    float weightSum = 0;
+    [unroll] for (int y = 0; y < 2; ++y)
+    [unroll] for (int x = 0; x < 2; ++x)
+    {
+        const float4 s = giFiltered.Load(int3(clamp(base + int2(x, y), int2(0, 0), int2(width, height) - 1), 0));
+        const float bilinear = (x ? f.x : 1 - f.x) * (y ? f.y : 1 - f.y);
+        const float weight = bilinear * (exp(-abs(s.a - svPosition.w) / (0.03 * svPosition.w + 0.01)) + 1e-4);
+        sum += s.rgb * weight;
+        weightSum += weight;
+    }
+    return sum / max(weightSum, 1e-8);
+}
 // Interleaved gradient noise, turned each frame (TAA averages the jitter).
 float HybridNoise(float2 pixel, float salt)
 {
@@ -336,7 +370,7 @@ float LocalShadowVisibility(LocalLight light, float3 position, float3 normal, bo
     float visibility = SampleLocalShadow(light,position,normal,false,softShadow);
 #ifdef E999_HYBRID
     // Ray to a point on the light's 8 cm emitter (the same radius as the shading's highlight broadening).
-    [branch] if (hybridOptions.x > 0 && light.outerType.w >= 0.5 && visibility > 0)
+    [branch] if (HybridShadowsOn() && light.outerType.w >= 0.5 && visibility > 0)
     {
         const float3 seed = position * 61.7;
         const float2 xi = float2(frac(sin(dot(seed, float3(12.9898, 78.233, 37.719)) + hybridOptions.w * 0.618) * 43758.5453),
@@ -960,7 +994,7 @@ float SunShadow(float3 position, PixelInput input)
 {
     float visibility = ShadowVisibility(position);
 #ifdef E999_HYBRID
-    [branch] if (hybridOptions.x > 0 && visibility > 0)
+    [branch] if (HybridShadowsOn() && visibility > 0)
     {
         const float2 xi = float2(HybridNoise(input.position.xy, 0), HybridNoise(input.position.xy, 7.3));
         // 0.53 degree sun disc, widened 2x so contact hardening reads at a distance (TAA averages the jitter).
@@ -1654,6 +1688,17 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool fastPass, out Reflect
     if (baked) { float3 bakedReflection; BakedIrradiance(input.worldPosition, reflected, bakedReflection);
         const float3 panorama = irradianceMap.SampleLevel(environmentSampler, reflected, 0).rgb * cascadeOptions.y;
         radiance *= min(bakedReflection / max(panorama, 1e-4), 16); irradiance = bakedLight; diffuseScale = 1; }
+#ifdef E999_HYBRID
+    // Hybrid ray traced GI (opaque camera pass): the filtered one-bounce irradiance replaces the sky / baked light;
+    // reflections are dimmed by GI against the sky light along the normal (rooms the panorama does not see into).
+    [branch] if (HybridGiOn() && !fastPass && glassSettings.w != 1)
+    {
+        const float3 gi = HybridGiAt(input.position);
+        const float3 sky = baked ? irradiance : irradiance * cascadeOptions.y;
+        if (!baked) radiance *= min(dot(gi, float3(0.2126, 0.7152, 0.0722)) / max(dot(sky, float3(0.2126, 0.7152, 0.0722)), 1e-4), 1);
+        irradiance = gi; diffuseScale = 1;
+    }
+#endif
     // Toon: flat sky light (mostly from above, so shadowed sides stay one shade) scaled by the shade setting.
     if(characterType==4){if(!baked)irradiance=lerp(irradiance,irradianceMap.SampleLevel(environmentSampler,float3(0,1,0),0).rgb,.7);irradiance*=(.4+1.2*characterSettings.y)*lerp(1,saturate(color.rgb*1.3+.15),.5);radiance*=.3;} // saturated anime shadow colour
     reflection.base = radiance;
@@ -1753,6 +1798,24 @@ float3 HybridHitLight(HybridSurface s, float3 direction)
         if (HybridHit(origin, sunLight.xyz, 5000, 2, true) < 0)
             result += EvaluateCharacter(s.albedo, s.roughness, s.metallic, n, v, sunLight.xyz, 0.04, 0, 0) * 3.0 * cascadeOptions.z * sunTint.rgb;
     }
+    // Local lights with a ray traced shadow (unshadowed bounce light would leak through walls into the GI).
+    [loop] for (uint i = 0; i < (uint)lightCount.x; ++i)
+    {
+        const LocalLight light = localLights[i];
+        const float3 delta = light.positionRange.xyz - s.position;
+        const float distanceSquared = dot(delta, delta);
+        if (light.colorIntensity.w <= 0 || distanceSquared >= light.positionRange.w * light.positionRange.w) continue;
+        const float distanceToLight = sqrt(distanceSquared);
+        const float3 direction = delta / max(distanceToLight, 0.0001);
+        if (dot(n, direction) <= 0) continue;
+        const float rangeFade = saturate(1 - pow(distanceToLight / light.positionRange.w, 4));
+        float attenuation = rangeFade * rangeFade / max(distanceSquared, 0.04);
+        if (light.outerType.y > 0.5) attenuation *= smoothstep(light.outerType.x, light.directionInner.w, dot(-direction, light.directionInner.xyz));
+        [branch] if (attenuation <= 0) continue;
+        const float3 origin = s.position + n * (0.02 + 0.0015 * length(s.position - skyCameraPosition.xyz));
+        if (HybridHit(origin, direction, max(distanceToLight - 0.1, 0.01), 2, true) >= 0) continue;
+        result += EvaluateCharacter(s.albedo, max(s.roughness, 0.3), s.metallic, n, v, direction, 0.04, 0, 0) * light.colorIntensity.rgb * light.colorIntensity.w * attenuation;
+    }
     return result;
 }
 float4 HybridReflection(float3 position, float3 normal, float3 ray, float roughness, float facing)
@@ -1785,6 +1848,85 @@ float4 HybridReflection(float3 position, float3 normal, float3 ray, float roughn
     return float4(HybridHitLight(surfaceHit, ray), fade);
 }
 #endif
+// Ray traced diffuse GI (hybrid tier), half resolution: one cosine-weighted ray per pixel, the hit lit by HybridHitLight
+// (its sky or baked light stands in for further bounces), sky irradiance on a miss; blended 1:9 with last frame's
+// reprojected result where the view depth agrees. HybridGiBlurPS then filters it by depth and normal.
+float4 HybridGiPS(SkyInput input) : SV_TARGET
+{
+#ifdef E999_HYBRID
+    uint width, height;
+    sceneDepth.GetDimensions(width, height);
+    const int2 halfPixel = int2(input.position.xy);
+    const int2 pixel = min(halfPixel * 2 + 1, int2(width, height) - 1);
+    const float4 geometry = LoadGeometry(int3(pixel, 0));
+    if (geometry.w <= 0) return 0;
+    const float2 ndc = (float2(pixel) + 0.5) / float2(width, height) * float2(2, -2) + float2(-1, 1);
+    const float4 h = mul(float4(ndc, sceneDepth.Load(int3(pixel, 0)), 1), inverseViewProjection);
+    const float3 p = h.xyz / h.w;
+    float3 n = DecodeGeometryNormal(geometry.xy);
+    if (dot(n, skyCameraPosition.xyz - p) < 0) n = -n;
+    const float u = HybridNoise(float2(halfPixel), 11.3), v = HybridNoise(float2(halfPixel).yx, 23.9);
+    const float3 t = normalize(cross(n, abs(n.y) < 0.99 ? float3(0, 1, 0) : float3(1, 0, 0))), b = cross(n, t);
+    const float r = sqrt(u), a = 6.2831853 * v;
+    const float3 direction = normalize(t * (r * cos(a)) + b * (r * sin(a)) + n * sqrt(max(1 - u, 0)));
+    float3 radiance;
+    float hit; HybridSurface s;
+    if (HybridTraceSurface(HybridOrigin(p, n, skyCameraPosition.xyz), direction, 100, 1, hit, s)) radiance = HybridHitLight(s, direction);
+    else radiance = irradianceMap.SampleLevel(environmentSampler, direction, 0).rgb * cascadeOptions.y;
+    // Fireflies (a sunlit hit seen through a small gap) would ring for many frames in the history.
+    const float luminance = dot(radiance, float3(0.2126, 0.7152, 0.0722));
+    radiance *= min(1, 8 / max(luminance, 1e-4));
+    float3 history = radiance;
+    float weight = 1;
+    [branch] if (giOptions.x > 0.5)
+    {
+        const float4 previous = mul(float4(p, 1), hybridPreviousViewProjection);
+        if (previous.w > 0)
+        {
+            const float2 uv = previous.xy / previous.w * float2(0.5, -0.5) + 0.5;
+            if (all(uv > 0) && all(uv < 1))
+            {
+                const float4 last = giInput.SampleLevel(environmentSampler, uv, 0);
+                if (abs(last.a - previous.w) < 0.05 * previous.w + 0.02) { history = last.rgb; weight = 0.1; }
+            }
+        }
+    }
+    return float4(lerp(history, radiance, weight), geometry.z);
+#else
+    return 0;
+#endif
+}
+float4 HybridGiBlurPS(SkyInput input) : SV_TARGET
+{
+#ifdef E999_HYBRID
+    const int2 pixel = int2(input.position.xy);
+    uint fullWidth, fullHeight;
+    aoGeometry.GetDimensions(fullWidth, fullHeight);
+    const int2 fullLimit = int2(fullWidth, fullHeight) - 1;
+    const float4 center = LoadGeometry(int3(min(pixel * 2 + 1, fullLimit), 0));
+    if (center.w <= 0) return 0;
+    uint width, height;
+    giInput.GetDimensions(width, height);
+    const float3 normal = DecodeGeometryNormal(center.xy);
+    float3 sum = 0;
+    float weightSum = 0;
+    // 5 x 5 taps two texels apart (a 9 x 9 footprint), weighted by distance, view depth and normal.
+    [unroll] for (int y = -2; y <= 2; ++y)
+    [unroll] for (int x = -2; x <= 2; ++x)
+    {
+        const int2 q = clamp(pixel + int2(x, y) * 2, int2(0, 0), int2(width, height) - 1);
+        const float4 neighbor = LoadGeometry(int3(min(q * 2 + 1, fullLimit), 0));
+        float normalWeight = saturate(dot(normal, DecodeGeometryNormal(neighbor.xy)));
+        normalWeight *= normalWeight; normalWeight *= normalWeight; normalWeight *= normalWeight;
+        const float weight = exp(-0.25 * (x * x + y * y)) * exp(-abs(neighbor.z - center.z) / (0.02 * center.z + 0.02)) * normalWeight * (neighbor.w > 0 ? 1 : 0);
+        sum += giInput.Load(int3(q, 0)).rgb * weight;
+        weightSum += weight;
+    }
+    return float4(sum / max(weightSum, 1e-5), center.z);
+#else
+    return 0;
+#endif
+}
 // Screen-space reflections as one full-screen pass over the opaque pass's inputs (t21..t23) and the copied scene
 // colour / depth: the same trace and blend the per-object reflection pass did, base + a * (hit - base reflection) * weight.
 Texture2D<float4> reflectionInput : register(t21);

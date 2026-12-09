@@ -190,7 +190,7 @@ namespace e999
         // Hybrid tier (graphics.raster.hybrid): ray traced sun / local light shadows, AO (radius metres, replaces the
         // screen-space kernel while AO is on) and reflections (replace the SSR march while SSR is on). Used only by a
         // backend whose hybrid shaders and acceleration structure are ready (HybridActive); others ignore it.
-        void SetHybrid(bool shadows, float aoRadius, bool reflections) { if (shadows != m_HybridShadows || aoRadius != m_HybridAoRadius || reflections != m_HybridReflections) ResetTaaHistory(); m_HybridShadows = shadows; m_HybridAoRadius = std::max(aoRadius, 0.f); m_HybridReflections = reflections; }
+        void SetHybrid(bool shadows, float aoRadius, bool reflections, bool gi = false) { if (shadows != m_HybridShadows || aoRadius != m_HybridAoRadius || reflections != m_HybridReflections || gi != m_HybridGi) ResetTaaHistory(); m_HybridShadows = shadows; m_HybridAoRadius = std::max(aoRadius, 0.f); m_HybridReflections = reflections; m_HybridGi = gi; }
         virtual bool HybridActive() const { return false; }
 
         static constexpr unsigned ShadowSize = 4096;
@@ -238,7 +238,7 @@ namespace e999
         std::vector<const void*> m_PreviousMeshes;
         std::vector<std::array<DirectX::XMFLOAT4X4,256>> m_PreviousBones;
 
-        bool m_HybridShadows = false, m_HybridReflections = false;
+        bool m_HybridShadows = false, m_HybridReflections = false, m_HybridGi = false;
         float m_HybridAoRadius = 0;
         unsigned m_HybridSerial = 0;
         bool m_DynamicProbeEnabled = false;

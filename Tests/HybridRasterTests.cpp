@@ -36,7 +36,7 @@ namespace
     void Check(HRESULT result, const char* what) { if (FAILED(result)) throw std::runtime_error(what); }
     void Need(bool ok, const std::string& message) { if (!ok) throw std::runtime_error(message); }
 
-    struct Options { bool hybrid = false, rays = false, ao = false, glossy = false, above = false; };
+    struct Options { bool hybrid = false, rays = false, ao = false, glossy = false, above = false, gi = false; };
     // Towards the sun: shadows fall to -X / +Z, to the right of the box from the camera.
     const DirectX::XMFLOAT3 SunDirection{0.44f, 0.88f, -0.176f};
 
@@ -98,7 +98,7 @@ namespace
         // Weak sky light so shadows read clearly; the AO images are sky light only (AO darkens ambient light).
         if (options.ao) pipeline.SetSceneLighting(1.0f, 0.0f); else pipeline.SetSceneLighting(0.15f, 1.5f);
         pipeline.SetSsaoEnabled(options.ao); pipeline.SetGtaoEnabled(options.ao); pipeline.SetSsrEnabled(options.glossy);
-        pipeline.SetHybrid(options.rays, options.rays && options.ao ? 1.f : 0.f, options.rays && options.glossy);
+        pipeline.SetHybrid(options.rays, options.rays && options.ao ? 1.f : 0.f, options.rays && options.glossy, options.rays && options.gi);
         D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC desc{}; desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; desc.Width = desc.Height = Size; desc.DepthOrArraySize = desc.MipLevels = 1;
         desc.SampleDesc.Count = 1; desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
@@ -279,6 +279,26 @@ int main()
         const double ssrRed = redExcess(ssrAbove), rtRed = redExcess(rtAbove);
         std::cout << "red bar above the view in the floor: SSR " << ssrRed << ", RT hit shading " << rtRed << " (red minus green)\n";
         Need(rtRed > ssrRed + 5, "hybrid: reflections of objects off screen are missing (hit shading)");
+        // Ray traced GI: the floor beside the box's sunlit red face takes red bounce light; open floor keeps its level.
+        Options giOptions; giOptions.hybrid = giOptions.rays = giOptions.gi = true;
+        const Image withGi = Render(camera, giOptions);
+        if (const char* folder = std::getenv("E999_HYBRID_SAVE")) SavePng(std::filesystem::path(folder) / "hybrid_gi.png", withGi.pixels);
+        auto redOver = [&](const Image& image, DirectX::XMFLOAT3 p)
+        {
+            const auto vp = camera.GetViewProjection(1);
+            DirectX::XMFLOAT3 ndc;
+            DirectX::XMStoreFloat3(&ndc, DirectX::XMVector3TransformCoord(DirectX::XMLoadFloat3(&p), DirectX::XMLoadFloat4x4(&vp)));
+            const int cx = int((ndc.x * .5f + .5f) * Size), cy = int((.5f - ndc.y * .5f) * Size);
+            double sum = 0;
+            for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) { const auto* q = image.pixels.data() + ((cy + y) * Size + (cx + x)) * 4; sum += double(q[0]) - double(q[1]); }
+            return sum / 25;
+        };
+        const DirectX::XMFLOAT3 besideBox{0.65f, -0.5f, 0.3f};
+        const double redPlain = redOver(hybrid, besideBox), redGi = redOver(withGi, besideBox);
+        const double openPlain = Luminance(hybrid, camera, lit), openGi = Luminance(withGi, camera, lit);
+        std::cout << "GI: red bounce beside the box " << redPlain << " -> " << redGi << ", open floor " << openPlain << " -> " << openGi << '\n';
+        Need(redGi > redPlain + 1.5, "hybrid GI: no colour bleeding from the sunlit red box");
+        Need(openGi > 0.8 * openPlain && openGi < 1.25 * openPlain, "hybrid GI: open floor level changed too much");
         std::cout << "HybridRasterTests passed\n";
         return 0;
     }

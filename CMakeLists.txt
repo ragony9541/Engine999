@@ -729,6 +729,8 @@ if(E999_FXC)
     "Cube:SsaoPS:ps_5_1"
     "Cube:SsaoBlurPS:ps_5_1"
     "Cube:SsaoDebugPS:ps_5_1"
+    "Cube:HybridGiPS:ps_5_1"
+    "Cube:HybridGiBlurPS:ps_5_1"
     "Cube:PrepassVS:vs_5_1"
     "Cube:MotionPS:ps_5_1"
     "Cube:ShadowVS:vs_5_1"

@@ -106,7 +106,7 @@ namespace e999
         list->SetGraphicsRootDescriptorTable(5,aoDepthHandle);
         reuseDepth=m_DepthPrepassReuse && (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled);
         bool opaqueCull = false;
-        if (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled)
+        if (m_SsaoEnabled || m_SsaoDebug || m_SsrEnabled || m_GiFrame)
         {
             transition(m_AoGeometry.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
             auto aoRtv = m_AoRtv->GetCPUDescriptorHandleForHeapStart();
@@ -194,6 +194,7 @@ namespace e999
                 list->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
                 transition(m_Ao[pass].Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             }
+            if (m_GiFrame) RecordHybridGi(list); // ray traced GI at the AO resolution, before the opaque pass reads it
             if(!reuseDepth) list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
             list->RSSetViewports(1,&viewport); list->RSSetScissorRects(1,&scissor);
         }
@@ -206,6 +207,7 @@ namespace e999
         ID3D12DescriptorHeap* heaps[] = { m_ShadowSrvHeap.Get() };
         list->SetDescriptorHeaps(1, heaps);{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*3;list->SetGraphicsRootDescriptorTable(11,bakedHandle);list->SetGraphicsRootConstantBufferView(12,m_DecalConstants[m_ActiveFrame]->GetGPUVirtualAddress());}
         list->SetGraphicsRootDescriptorTable(1, m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart());
+        BindHybridGi(list);
         auto environmentHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
         environmentHandle.ptr += m_SrvDescriptorSize;
         list->SetGraphicsRootDescriptorTable(3, environmentHandle);

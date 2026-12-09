@@ -54,7 +54,7 @@ def configure_graphics
   # 효과를 켜려면 해당 줄을 true로 변경. 강도/품질/거리 값은 숫자를 유지하세요.
   graphics.raster.ssao = false # SSAO. GTAO와 함께 켜기보다는 하나를 선택하세요.
   graphics.raster.gtao = true # GTAO 주변광 차폐 (반경 1.5 m). 켜면 ssao = false여도 AO가 적용됩니다.
-  graphics.raster.hybrid = true # Hybrid tier: Raster 위에 ray traced 그림자(태양·그림자 켠 로컬 조명, 부드러운 태양 반그림자), AO(반경 1 m, 켜진 AO를 대신함), 반사(화면에 보이는 반사 지점은 ray로 찾고, 그 밖은 probe/하늘). 조건: DXR 1.1 GPU(RTX 20 이상, Radeon RX 6000 이상, Arc). GTX와 D3D11 renderer, hardware tier low 이하에서는 자동으로 꺼집니다. alpha cut-out 물체의 그림자는 shadow map이 그대로 맡습니다. false = 순수 Raster.
+  graphics.raster.hybrid = true # Hybrid tier: Raster 위에 ray traced 그림자(태양·그림자 켠 로컬 조명, 부드러운 태양 반그림자), AO(반경 1 m, 켜진 AO를 대신함), 반사(화면 밖이나 가려진 반사 지점도 그 물체의 재질·태양·하늘/구운 빛으로 칠함), GI(절반 해상도 ray 1개 + 시간 누적 + 필터, 하늘/구운 간접광을 대신함; 구운 조명이 없어도 실시간 간접광). 조건: DXR 1.1 GPU(RTX 20 이상, Radeon RX 6000 이상, Arc). GTX와 D3D11 renderer, hardware tier low 이하에서는 자동으로 꺼집니다. alpha cut-out 물체의 그림자는 shadow map이 그대로 맡습니다. false = 순수 Raster.
   graphics.raster.ao_samples = 32 # SSAO 샘플: 16 / 32 / 64.
   graphics.raster.ssr = true # 화면 공간 반사 (화면 밖 물체는 반사 불가).
   graphics.raster.ssr_steps = 72 # SSR 탐색: 48 / 72.
