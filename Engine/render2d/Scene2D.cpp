@@ -28,6 +28,47 @@ namespace e999
         {
             return cx + radius >= view[0] && cx - radius <= view[2] && cy + radius >= view[1] && cy - radius <= view[3];
         }
+        // 9-slice: the frame (uv u0 v0 u1 v1, unflipped) cut by the node's pixel borders into up to nine quads. Corners keep
+        // border / sliceUnits world units (shrunk together when the quad is smaller), edges and centre stretch. A flip
+        // mirrors the placement and the uv of every piece.
+        void Slice(const AuthoringObject& node, const Sprite2D& base, const float (&frame)[4], unsigned columns, unsigned rows,
+            float sx, float sy, std::vector<Sprite2D>& out)
+        {
+            const float frameW = float(base.texture->Width()) / float(columns), frameH = float(base.texture->Height()) / float(rows);
+            const float l = std::min(node.slice[0], frameW), r = std::min(node.slice[1], frameW - l);
+            const float t = std::min(node.slice[2], frameH), b = std::min(node.slice[3], frameH - t);
+            const float unit = std::max(node.sliceUnits, .01f);
+            float wl = l / unit, wr = r / unit, wt = t / unit, wb = b / unit;
+            if (wl + wr > sx) { const float k = sx / (wl + wr); wl *= k; wr *= k; }
+            if (wt + wb > sy) { const float k = sy / (wt + wb); wt *= k; wb *= k; }
+            const float px[4]{0, l, frameW - r, frameW}, py[4]{0, t, frameH - b, frameH}; // texture pixels (y from the top)
+            const float width[3]{wl, sx - wl - wr, wr}, height[3]{wt, sy - wt - wb, wb};    // world, texture order
+            const float du = (frame[2] - frame[0]) / frameW, dv = (frame[3] - frame[1]) / frameH;
+            const float c = base.instance.rotation[0], s = base.instance.rotation[1];
+            const float ox = base.instance.position[0] - (c * node.pivot[0] * sx - s * node.pivot[1] * sy);
+            const float oy = base.instance.position[1] - (s * node.pivot[0] * sx + c * node.pivot[1] * sy); // quad bottom left
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                {
+                    if (width[j] <= 0 || height[i] <= 0 || px[j + 1] <= px[j] || py[i + 1] <= py[i]) continue;
+                    const int placedColumn = node.flipX ? 2 - j : j, placedRow = node.flipY ? 2 - i : i;
+                    float x0 = 0, top = 0;
+                    for (int k = 0; k < placedColumn; ++k) x0 += width[node.flipX ? 2 - k : k];
+                    for (int k = 0; k < placedRow; ++k) top += height[node.flipY ? 2 - k : k];
+                    const float y0 = sy - top - height[i];
+                    Sprite2D piece = base;
+                    auto& instance = piece.instance;
+                    instance.position[0] = ox + c * x0 - s * y0;
+                    instance.position[1] = oy + s * x0 + c * y0;
+                    instance.size[0] = width[j]; instance.size[1] = height[i];
+                    instance.pivot[0] = 0; instance.pivot[1] = 0;
+                    instance.uv[0] = frame[0] + px[j] * du; instance.uv[2] = frame[0] + px[j + 1] * du;
+                    instance.uv[1] = frame[1] + py[i] * dv; instance.uv[3] = frame[1] + py[i + 1] * dv;
+                    if (node.flipX) std::swap(instance.uv[0], instance.uv[2]);
+                    if (node.flipY) std::swap(instance.uv[1], instance.uv[3]);
+                    out.push_back(piece);
+                }
+        }
     }
 
     unsigned Scene2DBuilder::Frame(const AuthoringObject& node, float time, float start)
@@ -115,12 +156,16 @@ namespace e999
         m_Hits.clear();
         hierarchy::WorldTable worlds(session.objects);
         std::size_t sequence = 0;
+        const float cameraX = .5f * (view[0] + view[2]), cameraY = .5f * (view[1] + view[3]);
         for (auto& node : session.objects)
         {
             if ((node.primitive != 9 && node.primitive != 10) || !node.enabled) continue;
             if (auto hint = session.runtimeHints.find(node.id); hint != session.runtimeHints.end() && hint->second.hidden) continue;
             DirectX::XMFLOAT4X4 world;
             DirectX::XMStoreFloat4x4(&world, worlds.World(node.id));
+            // Parallax: a node with factor f is drawn shifted by camera * (1 - f), so it moves f times as far as the camera.
+            world._41 += cameraX * (1 - node.parallax[0]);
+            world._42 += cameraY * (1 - node.parallax[1]);
             const float ax[2]{world._11, world._12}, ay[2]{world._21, world._22};
             const float sx = std::hypot(ax[0], ax[1]), sy = std::hypot(ay[0], ay[1]);
             if (sx <= 0 || sy <= 0) continue;
@@ -153,6 +198,12 @@ namespace e999
                 const unsigned frame = Frame(node, time, start);
                 const unsigned column = frame % columns, row = frame / columns;
                 float uv[4]{float(column) / columns, float(row) / rows, float(column + 1) / columns, float(row + 1) / rows};
+                if (node.Sliced() && sprite.texture)
+                {
+                    Slice(node, sprite, uv, columns, rows, sx, sy, out);
+                    ++m_Stats.sprites;
+                    continue;
+                }
                 Inset(uv, sprite.texture, sprite.pointSampling);
                 if (node.flipX) std::swap(uv[0], uv[2]);
                 if (node.flipY) std::swap(uv[1], uv[3]);

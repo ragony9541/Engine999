@@ -369,7 +369,9 @@ namespace e999
         pipeline->SetFilmicToneMapping(true);
         pipeline->ConfigureDynamicProbe({0,2.65f,1},{-8,0,-7},{8,7,9},0);
         pipeline->SetLocalReflectionEnabled(!host.authoring&&galleryMode);};
-        if(control.renderer==RendererMode::Raster)initializeRaster();
+        // A 2D scene draws with the 2D renderer only: the raster pipeline (render targets, PSOs, probes) is created
+        // when a 3D scene first needs it and released when the scene becomes 2D.
+        if(control.renderer==RendererMode::Raster&&!(host.authoring&&host.authoring->scene2D))initializeRaster();
         mark("reflection probes");
         Scene features=CreateRasterFeatureScene(device,context,gallery);
         bool featureMode=false;
@@ -379,7 +381,32 @@ namespace e999
         // (the camera node, the script camera in Run, or the editor's own 2D view in the preview) instead of raster / RT.
         Scene2DBuilder builder2D;std::vector<Sprite2D> sprites2D;Sprite2DFrame frame2D;Camera2D editorCamera2D,camera2D;
         std::unique_ptr<D3D12Renderer2D> renderer2D12;std::unique_ptr<D3D11Renderer2D> renderer2D11;std::string error2D;
-        auto is2D=[&]{return host.authoring&&host.authoring->scene2D;};
+        auto is2D=[&]{return host.authoring&&host.authoring->scene2D;};bool applied2D=false;
+        // Tile painting stroke (editor preview): press to release paints every cell the cursor crosses into the selected
+        // tilemap, saving the file as it changes; the whole stroke reaches the editor as one undo step (control.tileStrokes).
+        struct TileStroke2D{bool active=false;std::uint64_t node=0;std::string file,before;std::filesystem::path path;TilemapData map;std::array<float,2> last{};} stroke2D;
+        auto finishStroke=[&]{if(!stroke2D.active)return;stroke2D.active=false;auto after=stroke2D.map.Serialize();
+            if(after!=stroke2D.before&&control.tileStrokes.size()<256)control.tileStrokes.push_back({stroke2D.file,stroke2D.before,std::move(after)});};
+        auto paintTile=[&](float wx,float wy){
+            try{
+                if(!stroke2D.active){auto* node=hierarchy::WorldTable(host.authoring->objects).Node(host.authoring->selected);
+                    if(!node||node->primitive!=10||node->tilemap.empty()||!ProjectDocument::AssetPath(node->tilemap))return;
+                    stroke2D.path=host.authoring->assetRoot/std::filesystem::u8path(node->tilemap);
+                    std::ifstream in(stroke2D.path,std::ios::binary);if(!in)throw std::runtime_error("Cannot read "+node->tilemap+".");
+                    stroke2D.before.assign(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>());
+                    stroke2D.map=TilemapData::Parse(stroke2D.before);stroke2D.node=node->id;stroke2D.file=node->tilemap;stroke2D.active=true;}
+                if(!hierarchy::WorldTable(host.authoring->objects).Node(stroke2D.node)){stroke2D.active=false;return;}
+                const auto inverse=DirectX::XMMatrixInverse(nullptr,hierarchy::World(host.authoring->objects,stroke2D.node));
+                // Cells along the drag since the last frame (quarter-tile steps), so a fast drag leaves no gaps.
+                const float dx=wx-stroke2D.last[0],dy=wy-stroke2D.last[1];const int steps=std::clamp(int(std::ceil(std::hypot(dx,dy)*4)),1,4096);bool changed=false;
+                for(int s=1;s<=steps;++s){const float t=float(s)/float(steps);DirectX::XMFLOAT3 local;
+                    DirectX::XMStoreFloat3(&local,DirectX::XMVector3TransformCoord(DirectX::XMVectorSet(stroke2D.last[0]+dx*t,stroke2D.last[1]+dy*t,0,1),inverse));
+                    const int column=int(std::floor(local.x)),row=int(std::floor(-local.y));auto& map=stroke2D.map;
+                    if(column>=0&&row>=0&&unsigned(column)<map.columns&&unsigned(row)<map.rows&&map.tiles[std::size_t(row)*map.columns+column]!=control.tilePaint){map.tiles[std::size_t(row)*map.columns+column]=control.tilePaint;changed=true;}}
+                stroke2D.last={wx,wy};
+                if(changed){auto temporary=stroke2D.path;temporary+=L".tmp";{std::ofstream out(temporary,std::ios::binary);out<<stroke2D.map.Serialize();if(!out)throw std::runtime_error("Cannot write the tilemap.");}
+                    if(!MoveFileExW(temporary.c_str(),stroke2D.path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))throw std::runtime_error("Cannot save the tilemap.");}
+            }catch(const std::exception& error){stroke2D.active=false;status.message=std::string("Tile painting: ")+error.what();}};
         if(host.authoring) { camera.LookAt({6,4,-7},{0,1,0}); }
         float probeTimer=0;
         float angle = 0.0f;
@@ -389,16 +416,8 @@ namespace e999
             if(control.preserveAspect){float factor=std::min(vw/renderWidth,vh/renderHeight);fw=renderWidth*factor;fh=renderHeight*factor;}
             float u=(x-(vw-fw)*.5f)/fw,v=(y-(vh-fh)*.5f)/fh;if(u<0||u>1||v<0||v>1)return;
             if(is2D()){float wx=0,wy=0;camera2D.ScreenToWorld(float(renderWidth)/renderHeight,u,v,wx,wy);
-                // Tile painting (editor): the clicked cell of the selected tilemap takes the brush tile; the file is saved at once.
-                if(host.previewOnly&&control.tilePaint>=-1){auto* node=hierarchy::WorldTable(host.authoring->objects).Node(host.authoring->selected);
-                    if(node&&node->primitive==10&&!node->tilemap.empty()&&ProjectDocument::AssetPath(node->tilemap))try{
-                        DirectX::XMFLOAT3 local;DirectX::XMStoreFloat3(&local,DirectX::XMVector3TransformCoord(DirectX::XMVectorSet(wx,wy,0,1),DirectX::XMMatrixInverse(nullptr,hierarchy::World(host.authoring->objects,node->id))));
-                        const auto path=host.authoring->assetRoot/std::filesystem::u8path(node->tilemap);auto map=TilemapData::Load(path);const int column=int(std::floor(local.x)),row=int(std::floor(-local.y));
-                        if(column>=0&&row>=0&&unsigned(column)<map.columns&&unsigned(row)<map.rows&&map.tiles[std::size_t(row)*map.columns+column]!=control.tilePaint){map.tiles[std::size_t(row)*map.columns+column]=control.tilePaint;
-                            auto temporary=path;temporary+=L".tmp";{std::ofstream out(temporary,std::ios::binary);out<<map.Serialize();if(!out)throw std::runtime_error("Cannot write the tilemap.");}
-                            if(!MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))throw std::runtime_error("Cannot save the tilemap.");}
-                    }catch(const std::exception& error){status.message=std::string("Tile painting: ")+error.what();}
-                    return;}
+                // Tile painting (editor): the press starts a stroke; the frame loop paints while the button is held.
+                if(host.previewOnly&&control.tilePaint>=-1){stroke2D.last={wx,wy};paintTile(wx,wy);return;}
                 host.authoring->selected=builder2D.Pick(wx,wy);return;}
             using namespace DirectX;auto matrix=camera.GetViewProjection(float(renderWidth)/renderHeight);auto inverse=XMMatrixInverse(nullptr,XMLoadFloat4x4(&matrix));auto eye=XMLoadFloat3(&camera.GetPosition());auto farPoint=XMVector3TransformCoord(XMVectorSet(u*2-1,1-v*2,1,1),inverse);auto direction=XMVector3Normalize(farPoint-eye);std::uint64_t selected=0;
             selected=authoredBuilder.Pick(eye,direction);
@@ -628,9 +647,11 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             const bool desiredRt=control.renderer==RendererMode::RayTracing&&status.rtSupported&&!runRtFailed&&!(host.authoring&&host.authoring->scene2D)&&(!host.previewOnly||(previewReady&&!previewBlocked));
             if(host.previewOnly&&control.renderer==RendererMode::RayTracing&&!previewReady)status.message=std::string("RT preview unavailable (")+(previewBlockReason?previewBlockReason:status.rtSupported?"this preview scene":"no DXR 1.1 GPU")+"); basic editing preview active. Run still uses RT.";
             if(!host.previewOnly&&control.renderer==RendererMode::RayTracing&&!status.rtSupported)status.message="This GPU does not support DXR 1.1 ray tracing; running with the raster renderer.";
-            if(applied!=control.revision||desiredRt!=rtMode||autoForce)
+            const bool now2D=is2D();
+            if(applied!=control.revision||desiredRt!=rtMode||autoForce||now2D!=applied2D)
             {
                 autoForce=false;
+                if(now2D!=applied2D){applied2D=now2D;if(now2D&&pipeline){context.WaitForGpu();if(fluid)d3d12Raster().SetFluidPass({});pipeline.reset();Log::Info("2D scene: raster renderer released.");}}
                 if(selected!=control.scene)
                 {
                     context.WaitForGpu();
@@ -681,8 +702,8 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                         }
                     }
                     else {
-                        if(dlss()){dlss()->DisableGeneration();dlss()->FreeSuperResolution();}rtRenderer.reset();rtMode=false;if(!host.previewOnly)control.renderer=RendererMode::Raster;initializeRaster();
-                        pipeline->Resize(renderWidth,renderHeight); if(pipeline)pipeline->ResetTaaHistory();
+                        if(dlss()){dlss()->DisableGeneration();dlss()->FreeSuperResolution();}rtRenderer.reset();rtMode=false;if(!host.previewOnly&&!now2D)control.renderer=RendererMode::Raster;
+                        if(!now2D){initializeRaster();pipeline->Resize(renderWidth,renderHeight);pipeline->ResetTaaHistory();}
                         status.message=requestedRt?"RT requires a static gallery scene.":"Raster active.";
                     }
                 }
@@ -704,7 +725,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
               try{Log::Info(wanted?"HDR output: switching to scRGB.":"HDR output: switching to SDR.");swapChain.SetHdr(dx12,wanted);display.SetHdr(wanted,paper/80);if(rtRenderer)rtRenderer->SetHdr(wanted,paper,limit);}
               catch(const std::exception& error){context.WaitForGpu();swapChain.SetHdr(dx12,false);display.SetHdr(false,paper/80);if(rtRenderer)rtRenderer->SetHdr(false,paper,limit);status.message=std::string("HDR output unavailable: ")+error.what();}}
              if(rtRenderer)rtRenderer->SetHdr(rtRenderer->IsHdr(),paper,limit);display.SetHdr(display.IsHdr(),paper/80);gameUi.SetPaperWhiteScale(paper/80);status.hdrActive=swapChain.IsHdr();}
-                if(!rtMode){initializeRaster();
+                if(!rtMode&&!now2D){initializeRaster();
                 pipeline->SetBloomEnabled(control.bloom); pipeline->SetBloomStrength(control.bloomStrength);
                 // graphics.raster.gtao = true turns ambient occlusion on by itself (GTAO); ssao = true alone gives the
                 // older SSAO kernel. Before 2026-12-05 GTAO only picked the kernel and AO stayed off with the standard
@@ -791,6 +812,13 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
              else{const auto shake=camera.GetPosition();const bool found=Scene2DBuilder::SceneCamera(*host.authoring,0,chosen);if(control.cameraScriptOwned&&control.gameCamera){chosen.x=control.cameraTarget[0];chosen.y=control.cameraTarget[1];if(control.cameraShake[2]>0){chosen.x+=shake.x-control.cameraEye[0];chosen.y+=shake.y-control.cameraEye[1];}}else if(!found)chosen=editorCamera2D;if(control.orthoSize>0)chosen.halfHeight=control.orthoSize;}
              camera2D=chosen;camera.LookDirection({camera2D.x,camera2D.y,-10},{0,0,1},{-std::sin(camera2D.rotation),std::cos(camera2D.rotation),0});
              POINT cursor{};GetCursorPos(&cursor);ScreenToClient(window.GetNativeHandle(),&cursor);if(width&&height){float wx=0,wy=0;camera2D.ScreenToWorld(aspect,(float(cursor.x)+.5f)/float(width),(float(cursor.y)+.5f)/float(height),wx,wy);control.cursorRay={wx,wy,-100,0,0,1};control.cursorRayValid=control.cursorRayValid&&std::isfinite(wx)&&std::isfinite(wy);}}
+            if(stroke2D.active){
+                if(host.previewOnly&&mode2D&&control.tilePaint>=-1&&Input::IsKeyDown(VK_LBUTTON)&&width&&height){
+                    POINT cursor{};GetCursorPos(&cursor);ScreenToClient(window.GetNativeHandle(),&cursor);float fw=float(width),fh=float(height);
+                    if(control.preserveAspect){const float factor=std::min(float(width)/renderWidth,float(height)/renderHeight);fw=renderWidth*factor;fh=renderHeight*factor;}
+                    float wx=0,wy=0;camera2D.ScreenToWorld(float(renderWidth)/renderHeight,(float(cursor.x)-(float(width)-fw)*.5f)/fw,(float(cursor.y)-(float(height)-fh)*.5f)/fh,wx,wy);
+                    if(std::isfinite(wx)&&std::isfinite(wy))paintTile(wx,wy);}
+                else finishStroke();}
             const auto facing = camera.GetForward();
             const float horizontal = std::max(.001f,std::sqrt(facing.x*facing.x+facing.z*facing.z));
             const auto eye = camera.GetPosition();
@@ -899,7 +927,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             {const auto memory=device.QueryVideoMemory();status.vramUsageMiB=unsigned(memory.usage>>20);status.vramBudgetMiB=unsigned(memory.budget>>20);status.texturesReduced=authoredBuilder.TexturesReduced();}
             status.rasterResourcesCreated=bool(pipeline);status.rasterBloomEnabled=pipeline&&pipeline->IsBloomEnabled();status.rasterBloomStrength=pipeline?pipeline->GetBloomStrength():0;status.rasterAoEnabled=pipeline&&pipeline->IsSsaoEnabled();status.rasterAutoExposure=pipeline&&pipeline->IsAutoExposureEnabled();
             status.frameMilliseconds=Time::DeltaTime()*1000;
-            if(rtMode){status.gpuPassMilliseconds={};const auto& sections=rtRenderer->GetPassMilliseconds();std::copy(sections.begin(),sections.end(),status.gpuPassMilliseconds.begin());}else status.gpuPassMilliseconds=pipeline->GetGpuTimes();
+            if(rtMode){status.gpuPassMilliseconds={};const auto& sections=rtRenderer->GetPassMilliseconds();std::copy(sections.begin(),sections.end(),status.gpuPassMilliseconds.begin());}else if(pipeline)status.gpuPassMilliseconds=pipeline->GetGpuTimes();else status.gpuPassMilliseconds={};
             status.gpuMilliseconds=rtMode?rtRenderer->GetGpuMilliseconds():std::accumulate(status.gpuPassMilliseconds.begin(),status.gpuPassMilliseconds.end(),0.0);
             status.gpuTimingValid=(control.gpuProfiling||profile.on)&&status.gpuMilliseconds>0;
             {auto& report=control.frameReport;report.cameraPosition=status.cameraPosition;report.cameraForward=status.cameraForward;report.frameMilliseconds=status.frameMilliseconds;report.gpuMilliseconds=status.gpuTimingValid?status.gpuMilliseconds:0;report.gpuPasses=status.gpuTimingValid?status.gpuPassMilliseconds:std::array<double,12>{};

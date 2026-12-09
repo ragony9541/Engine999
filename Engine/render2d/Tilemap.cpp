@@ -19,8 +19,9 @@ namespace e999
             if (word == "tileset") in >> std::quoted(map.tileset);
             else if (word == "tile") in >> map.tileWidth >> map.tileHeight;
             else if (word == "size") { in >> map.columns >> map.rows; sized = true; }
-            else if (word == "solid")
+            else if (word == "solid" || word == "oneway")
             {
+                auto& set = word == "solid" ? map.solid : map.oneWay;
                 std::string line;
                 std::getline(in, line);
                 std::istringstream items(line);
@@ -29,8 +30,8 @@ namespace e999
                 {
                     const auto dash = item.find('-', 1);
                     const int first = std::stoi(item.substr(0, dash)), last = dash == std::string::npos ? first : std::stoi(item.substr(dash + 1));
-                    if (first < 0 || last < first || last - first > 65536) throw std::runtime_error("Tilemap solid range is invalid: " + item);
-                    for (int t = first; t <= last; ++t) map.solid.insert(t);
+                    if (first < 0 || last < first || last - first > 65536) throw std::runtime_error("Tilemap " + word + " range is invalid: " + item);
+                    for (int t = first; t <= last; ++t) set.insert(t);
                 }
             }
             else if (word == "data") data = true;
@@ -64,6 +65,11 @@ namespace e999
         std::ostringstream out;
         out << "E999TILEMAP 1\ntileset " << std::quoted(tileset) << "\ntile " << tileWidth << ' ' << tileHeight << "\nsize " << columns << ' ' << rows << "\nsolid";
         for (int t : solid) out << ' ' << t;
+        if (!oneWay.empty())
+        {
+            out << "\noneway";
+            for (int t : oneWay) out << ' ' << t;
+        }
         out << "\ndata\n";
         for (unsigned r = 0; r < rows; ++r)
         {
@@ -73,15 +79,16 @@ namespace e999
         return out.str();
     }
 
-    std::vector<std::array<unsigned, 3>> TilemapData::SolidRuns() const
+    std::vector<std::array<unsigned, 3>> TilemapData::SolidRuns(bool oneWayTiles) const
     {
         std::vector<std::array<unsigned, 3>> runs;
+        const auto wanted = [&](unsigned c, unsigned r) { return oneWayTiles ? OneWay(c, r) : Solid(c, r); };
         for (unsigned r = 0; r < rows; ++r)
             for (unsigned c = 0; c < columns;)
             {
-                if (!Solid(c, r)) { ++c; continue; }
+                if (!wanted(c, r)) { ++c; continue; }
                 unsigned end = c;
-                while (end < columns && Solid(end, r)) ++end;
+                while (end < columns && wanted(end, r)) ++end;
                 runs.push_back({c, r, end - c});
                 c = end;
             }

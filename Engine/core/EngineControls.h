@@ -77,9 +77,11 @@ struct EngineControls {
  std::uint64_t viewCamera=0;bool cameraScriptOwned=false;float gameFov=0;
  // 2D scenes: camera.size from scripts (half the view height in world units; 0 = the camera node's orthoSize).
  float orthoSize=0;
- // Editor tile painting (2D): a viewport click sets the clicked cell of the selected tilemap to this tile (-1 erases) and
- // saves the .e999tilemap file; -2 = off (clicks select).
+ // Editor tile painting (2D): pressing and dragging in the viewport sets the cells under the cursor of the selected
+ // tilemap to this tile (-1 erases) and saves the .e999tilemap file; -2 = off (clicks select). Each finished stroke is
+ // queued in tileStrokes (file as referenced by the node, text before and after) for the editor's undo history.
  int tilePaint=-2;
+ struct TileStroke{std::string file,before,after;};std::vector<TileStroke> tileStrokes;
  // Script camera.focus (m, 0 = graphics.rt.focus_distance) and camera.shake: amplitude (m), frequency (Hz), seconds left.
  float gameFocus=0;std::array<float,3> cameraShake{};
  bool gameCamera=false,cameraRequested=false;std::array<float,3> cameraEye{},cameraTarget{};

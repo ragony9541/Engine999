@@ -363,11 +363,13 @@ end
 
 | 물체 | Inspector에서 정하는 것 |
 |---|---|
-| Sprite | 이미지(Albedo), Fit image aspect, 스프라이트 시트 칸 수(Sheet frames), 프레임, 애니메이션, 피벗, 뒤집기, Pixel art(점 샘플링), 투명도, 그리기 순서(Layer, Order) |
-| Tilemap | `.e999tilemap` 파일(New tilemap...), Paint tiles로 클릭해서 칠하기 |
+| Sprite | 이미지(Albedo), Fit image aspect, 스프라이트 시트 칸 수(Sheet frames), 프레임, 애니메이션, 피벗, 뒤집기, Pixel art(점 샘플링), 투명도, 그리기 순서(Layer, Order), Parallax, 9-slice |
+| Tilemap | `.e999tilemap` 파일(New tilemap...), Paint tiles로 클릭·드래그해서 칠하기(Ctrl+Z로 한 획씩 되돌림), Parallax |
 
 - **크기**: Sprite는 Scale X×Y 월드 단위로 그려지고, Tilemap은 타일 하나가 Scale X×Y입니다. 16픽셀 타일을 1 단위로 두는 것이 기본입니다.
-- **충돌**: Tilemap에 Static 몸체를 주면 파일의 `solid` 목록에 있는 타일만 충돌합니다.
+- **충돌**: Tilemap에 Static 몸체를 주면 파일의 `solid` 목록에 있는 타일만 충돌합니다. `oneway` 목록의 타일은 one-way 발판입니다. 위에 설 수 있고, 아래에서 점프하거나 옆에서 걸어 들어오면 통과합니다.
+- **Parallax**: 카메라를 따라 움직이는 비율입니다. 1이면 보통, 0.5면 먼 배경, 0이면 화면에 고정(하늘)입니다. 그림에만 적용되고 물리 위치는 그대로입니다.
+- **9-slice**: Sprite 이미지의 테두리 폭(L, R, T, B, 픽셀)을 주면 모서리는 크기를 유지하고 가장자리와 가운데만 늘어납니다. 모서리 크기는 `px/unit`(월드 1 단위당 이미지 픽셀, 기본 16)로 정해집니다. 창, 패널, 길이가 다른 발판에 씁니다.
 - **그리기 순서**: Layer가 높은 쪽이, 같으면 Order가 높은 쪽이 위에 그려집니다.
 
 <!-- run -->
@@ -411,6 +413,7 @@ tileset "Assets/Sprites/Tiles.png"   타일 이미지 (프로젝트 폴더 기�
 tile 16 16                           타일 한 칸의 픽셀 크기
 size 84 16                           열 수, 행 수 (각 1..4096)
 solid 0-4 6                          충돌하는 타일 번호
+oneway 3                             (선택) one-way 발판 타일 번호 (solid에도 있으면 one-way가 우선)
 data                                 위 행부터, 타일 번호 (왼쪽 위 칸부터 0, 1, 2 ..., -1 = 빈칸)
 ```
 

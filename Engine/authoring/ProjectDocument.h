@@ -13,6 +13,9 @@ public:
  void Load(const std::filesystem::path&);
  std::string Serialize()const;void LoadText(const std::string&,const std::filesystem::path&);
  void Commit();void Undo();void Redo();
+ // An asset file changed outside the scene (2D tile painting): one undo step that writes `before` back to the file
+ // (project-relative reference) on Undo and `after` on Redo.
+ void CommitFile(const std::string& file,std::string before,std::string after);
  AuthoringObject* Selected();
  AuthoringObject* Find(std::uint64_t id){for(auto& object:session.objects)if(object.id==id)return &object;return nullptr;}
  // position (world; new nodes have no parent): where the editor wants it, e.g. in front of the view. null = default spot.
@@ -37,7 +40,8 @@ public:
  void ValidateAssets()const;
  bool UsesAsset(const std::string&)const;void RemapAsset(const std::string&,const std::string&);
 private:
- struct Snapshot {std::vector<AuthoringObject> objects;bool gallery=false;std::uint64_t selected=0;bool defaultLights=true;bool scene2D=false;std::array<float,3> background{.16f,.18f,.22f};};
+ struct Snapshot {std::vector<AuthoringObject> objects;bool gallery=false;std::uint64_t selected=0;bool defaultLights=true;bool scene2D=false;std::array<float,3> background{.16f,.18f,.22f};std::string file,before,after;};
+ void WriteAsset(const std::string& file,const std::string& text)const;
  std::vector<Snapshot> m_Undo,m_Redo;
  Snapshot m_Saved;
 };

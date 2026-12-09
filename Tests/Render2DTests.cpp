@@ -3,10 +3,15 @@
 //   texture - a point-sampled 4x4 checker, flipped horizontally; a linear one keeps its colours in the middle.
 //   camera  - an orthographic camera moved and zoomed maps world units to the expected pixels; rotation turns a sprite.
 //   batch   - runs that share a texture become one draw; MaxSprites caps a frame.
-//   project - (argument: the Platformer2D template) project format 14 and .e999tilemap files round-trip, 2D nodes spawn on z = 0.
+//   project - (argument: the Platformer2D template) project formats 14 / 15 and .e999tilemap files round-trip, 2D nodes
+//             spawn on z = 0, tile strokes undo, one-way tiles (CPU physics), 9-slice and parallax.
 #include "Engine/render2d/Sprite2D.h"
 #include "Engine/render2d/Tilemap.h"
+#include "Engine/render2d/Scene2D.h"
 #include "Engine/authoring/ProjectDocument.h"
+#include "Engine/physics/PhysicsWorld.h"
+#include <algorithm>
+#include <fstream>
 #include "Engine/render2d/D3D11Renderer2D.h"
 #include "Engine/render2d/D3D12Renderer2D.h"
 #include "Engine/renderer/D3D11/D3D11Context.h"
@@ -177,6 +182,74 @@ namespace
     }
     std::string Text(std::array<int, 3> c) { return std::to_string(c[0]) + "," + std::to_string(c[1]) + "," + std::to_string(c[2]); }
 
+    // One-way tiles: a box dropped from above rests on the platform; a box starting inside it from below falls through
+    // to the solid floor.
+    void OneWayPhysics(const std::filesystem::path& folder)
+    {
+        {
+            std::ofstream out(folder / "Assets" / "OneWay.e999tilemap", std::ios::binary);
+            out << "E999TILEMAP 1\ntileset \"\"\ntile 16 16\nsize 3 5\nsolid 0\noneway 1\ndata\n-1 -1 -1\n1 1 1\n-1 -1 -1\n-1 -1 -1\n0 0 0\n";
+        }
+        ProjectDocument doc;
+        doc.Empty();
+        doc.SetScene2D(true);
+        doc.session.assetRoot = folder;
+        const std::array<float, 3> origin{0, 0, 0}, above{.5f, .5f, 0}, inside{2.5f, -1.8f, 0};
+        doc.AddNode(10, &origin);
+        doc.session.objects.back().tilemap = "Assets/OneWay.e999tilemap";
+        doc.session.objects.back().body = BodyType::Static;
+        doc.AddNode(9, &above);
+        const auto landing = doc.session.objects.back().id;
+        doc.AddNode(9, &inside);
+        const auto rising = doc.session.objects.back().id;
+        for (auto id : {landing, rising})
+        {
+            auto& box = *doc.Find(id);
+            box.scale = {.5f, .5f, 1};
+            box.body = BodyType::Dynamic;
+        }
+        PhysicsWorld physics;
+        doc.session.playing = true;
+        for (int i = 0; i < 240; ++i) physics.Step(doc.session, 1.0 / 60);
+        const float landed = doc.Find(landing)->position[1], fell = doc.Find(rising)->position[1];
+        Need(std::abs(landed + .75f) < .06f, "box on a one-way platform at y " + std::to_string(landed) + " (expected -0.75)");
+        Need(std::abs(fell + 3.75f) < .06f, "box below a one-way platform at y " + std::to_string(fell) + " (expected -3.75, on the floor)");
+        std::cout << "One-way platform physics passed (" << (physics.UsesGpu() ? "GPU" : "CPU") << ").\n";
+    }
+
+    // 9-slice: borders of 4 px at 16 px per unit stay 0.25 units while a 4 x 2 sprite stretches its centre. Parallax 0
+    // keeps a sprite fixed on screen (moved by the camera position).
+    void SliceAndParallax(const std::filesystem::path& root)
+    {
+        D3D12Device device;
+        D3D12CommandContext context(device);
+        ProjectDocument doc;
+        doc.Empty();
+        doc.SetScene2D(true);
+        doc.session.assetRoot = root;
+        const std::array<float, 3> origin{0, 0, 0}, corner{1, 1, 0};
+        doc.AddNode(9, &origin);
+        auto& panel = doc.session.objects.back();
+        panel.albedo = "Assets/Sprites/Tiles.png";
+        panel.scale = {4, 2, 1};
+        panel.slice = {4, 4, 4, 4};
+        doc.AddNode(9, &corner);
+        doc.session.objects.back().parallax = {0, 0};
+        Scene2DBuilder builder;
+        std::vector<Sprite2D> sprites;
+        builder.Build(device, context, doc.session, {0, 0, 20, 10}, 0, sprites);
+        Need(builder.LastError().empty(), "2D build: " + builder.LastError());
+        Need(sprites.size() == 10, "9-slice pieces + parallax sprite: " + std::to_string(sprites.size()));
+        const auto& bottomLeft = sprites[6].instance; // rows top to bottom, columns left to right
+        Need(std::abs(bottomLeft.position[0] + 2) < 1e-4f && std::abs(bottomLeft.position[1] + 1) < 1e-4f && std::abs(bottomLeft.size[0] - .25f) < 1e-4f && std::abs(bottomLeft.size[1] - .25f) < 1e-4f, "9-slice bottom-left corner");
+        const auto& centre = sprites[4].instance;
+        const float width = float(sprites[4].texture->Width());
+        Need(std::abs(centre.size[0] - 3.5f) < 1e-4f && std::abs(centre.size[1] - 1.5f) < 1e-4f && std::abs(centre.uv[0] - 4 / width) < 1e-5f, "9-slice centre");
+        const auto& fixed = sprites[9].instance;
+        Need(std::abs(fixed.position[0] - 11) < 1e-4f && std::abs(fixed.position[1] - 6) < 1e-4f, "parallax 0 follows the camera");
+        std::cout << "9-slice / parallax passed.\n";
+    }
+
     void CheckImage(const std::vector<unsigned char>& image, const char* api)
     {
         const std::string where = std::string(" (") + api + ")";
@@ -224,14 +297,24 @@ int main(int argc, char** argv)
             Need(level && level->primitive == 10 && level->body == BodyType::Static && level->tilemap == "Assets/Tilemaps/Level.e999tilemap", "template level");
             Need(camera && camera->orthoSize == 6 && camera->position[2] == -10 && coins == 10, "template camera / coins");
             const auto text = project.Serialize();
-            Need(text.rfind("E999STUDIO 14\n", 0) == 0, "2D project is not written as format 14");
+            Need(text.rfind("E999STUDIO 15\n", 0) == 0, "2D project with parallax is not written as format 15");
+            const auto cloud = std::find_if(s.objects.begin(), s.objects.end(), [](const AuthoringObject& o) { return o.name == "Cloud"; });
+            Need(cloud != s.objects.end() && cloud->parallax[0] == .4f && player->parallax[0] == 1 && !player->Sliced(), "template parallax");
             ProjectDocument again;
             again.LoadText(text, file);
-            Need(again.session.objects == s.objects && again.session.scene2D && again.session.background == s.background && again.Serialize() == text, "format 14 round trip");
+            Need(again.session.objects == s.objects && again.session.scene2D && again.session.background == s.background && again.Serialize() == text, "format 15 round trip");
+            {
+                // Without parallax / 9-slice the project stays format 14 (older V4 builds read it).
+                ProjectDocument plain;
+                plain.LoadText(text, file);
+                for (auto& o : plain.session.objects) o.parallax = {1, 1};
+                Need(plain.Serialize().rfind("E999STUDIO 14\n", 0) == 0, "plain 2D project is not format 14");
+            }
             const auto map = TilemapData::Load(file.parent_path() / level->tilemap);
             Need(map.columns == 84 && map.rows == 16 && map.Solid(12, 9) && !map.Solid(30, 9) && map.At(0, 0) == -1, "template tilemap");
+            Need(map.At(19, 6) == 3 && map.OneWay(19, 6) && !map.Solid(19, 6) && !map.SolidRuns(true).empty(), "template planks are one-way");
             const auto reparsed = TilemapData::Parse(map.Serialize());
-            Need(reparsed.tiles == map.tiles && reparsed.solid == map.solid && reparsed.tileset == map.tileset && !reparsed.SolidRuns().empty(), "tilemap round trip");
+            Need(reparsed.tiles == map.tiles && reparsed.solid == map.solid && reparsed.oneWay == map.oneWay && reparsed.tileset == map.tileset && !reparsed.SolidRuns().empty(), "tilemap round trip");
             bool rejected = false;
             try { TilemapData::Parse("E999TILEMAP 1\nsize 2 1\ndata\n0\n"); } catch (const std::exception&) { rejected = true; }
             Need(rejected, "short tilemap data accepted");
@@ -244,7 +327,27 @@ int main(int argc, char** argv)
             Need(fresh.session.objects.back().position == std::array<float, 3>{ 2, 3, 0 }, "sprite spawn z");
             fresh.AddNode(6, &at, &turn);
             Need(fresh.session.objects.back().position == std::array<float, 3>{ 2, 3, -10 } && fresh.session.objects.back().rotation == std::array<float, 3>{ 0, 0, 0 }, "2D camera spawn");
-            std::cout << "Project format 14 / tilemap checks passed.\n";
+            // Tile painting undo: a file step writes the text before on Undo and after on Redo.
+            const auto folder = std::filesystem::temp_directory_path() / "E999Render2DTests";
+            std::filesystem::create_directories(folder / "Assets");
+            {
+                const std::string before = "E999TILEMAP 1\ntileset \"\"\ntile 16 16\nsize 1 1\nsolid 0\ndata\n-1\n", after = "E999TILEMAP 1\ntileset \"\"\ntile 16 16\nsize 1 1\nsolid 0\ndata\n0\n";
+                const auto path = folder / "Assets" / "Paint.e999tilemap";
+                auto write = [&](const std::string& value) { std::ofstream out(path, std::ios::binary); out << value; };
+                auto read = [&] { std::ifstream in(path, std::ios::binary); return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); };
+                ProjectDocument painted;
+                painted.Empty();
+                painted.session.assetRoot = folder;
+                write(after);
+                painted.CommitFile("Assets/Paint.e999tilemap", before, after);
+                painted.Undo();
+                Need(read() == before, "tile stroke undo");
+                painted.Redo();
+                Need(read() == after, "tile stroke redo");
+            }
+            std::cout << "Project format 15 / tilemap / paint undo checks passed.\n";
+            OneWayPhysics(folder);
+            SliceAndParallax(file.parent_path());
         }
         // Batching: sort is stable, runs of one texture merge, the cap drops the rest.
         {
