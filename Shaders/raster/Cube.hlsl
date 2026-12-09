@@ -126,7 +126,42 @@ cbuffer Lighting : register(b2)
     float4 stainOptions; // stain count, effects clock (s)
     float4 stains[64], stainColors[64]; // xyz radius; rgb time made
     float4 weatherLightning; // storm: bolt azimuth (rad), bolt seed, bolt brightness 0..1, sky flash 0..1
+    float4 hybridOptions; // hybrid tier: RT shadows (0/1), RT AO radius (0 = screen-space AO), RT reflections (0/1), frame
 };
+#ifdef E999_HYBRID
+// Hybrid tier (V4): the DXIL build of these shaders (E999_HYBRID, SM 6.5) traces inline rays against the scene's
+// acceleration structure (t40). Rays skip non-opaque instances (alpha-tested and glass materials): those casters stay
+// in the shadow maps, which then hold nothing else, and a shadow is the product of both. Shadow rays use instance
+// mask 2 (casts shadows); AO and reflection rays mask 1 (visible).
+RaytracingAccelerationStructure hybridScene : register(t40);
+// Interleaved gradient noise, turned each frame (TAA averages the jitter).
+float HybridNoise(float2 pixel, float salt)
+{
+    pixel += (hybridOptions.w + salt) * float2(47, 17) * 0.695;
+    return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+}
+float HybridHit(float3 origin, float3 direction, float distance, uint mask, bool anyHit)
+{
+    RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
+    RayDesc ray; ray.Origin = origin; ray.Direction = direction; ray.TMin = 0; ray.TMax = distance;
+    query.TraceRayInline(hybridScene, anyHit ? RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH : RAY_FLAG_NONE, mask, ray);
+    query.Proceed();
+    return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? query.CommittedRayT() : -1;
+}
+// Ray origin pushed off the surface: raster LODs and interpolated normals sit up to ~1 px of world size away from the
+// full-detail triangles the rays see.
+float3 HybridOrigin(float3 position, float3 normal, float3 eye)
+{
+    return position + normal * (0.01 + 0.0015 * length(position - eye));
+}
+// A direction inside a cone of half angle radius around axis (uniform over the disc, xi in 0..1).
+float3 HybridCone(float3 axis, float radius, float2 xi)
+{
+    const float3 t = normalize(cross(axis, abs(axis.y) < 0.99 ? float3(0, 1, 0) : float3(1, 0, 0))), b = cross(axis, t);
+    const float r = radius * sqrt(xi.x), a = 6.2831853 * xi.y;
+    return normalize(axis + (t * cos(a) + b * sin(a)) * r);
+}
+#endif
 // Non-negative L1 reconstruction (Geomerics): the linear a + b.n rings below zero where normal maps
 // turn away from a strong directional term (black speckles on ceilings and walls); this matches it for
 // weak gradients and stays positive for strong ones.
@@ -247,7 +282,22 @@ float SampleLocalShadow(LocalLight light, float3 position, float3 normal, bool v
 
 float LocalShadowVisibility(LocalLight light, float3 position, float3 normal, bool softShadow)
 {
-    return SampleLocalShadow(light,position,normal,false,softShadow);
+    float visibility = SampleLocalShadow(light,position,normal,false,softShadow);
+#ifdef E999_HYBRID
+    // Ray to a point on the light's 8 cm emitter (the same radius as the shading's highlight broadening).
+    [branch] if (hybridOptions.x > 0 && light.outerType.w >= 0.5 && visibility > 0)
+    {
+        const float3 seed = position * 61.7;
+        const float2 xi = float2(frac(sin(dot(seed, float3(12.9898, 78.233, 37.719)) + hybridOptions.w * 0.618) * 43758.5453),
+            frac(sin(dot(seed, float3(39.346, 11.135, 83.155)) + hybridOptions.w * 0.382) * 24634.6345));
+        const float3 origin = HybridOrigin(position, normal, cameraPosition.xyz);
+        const float3 toLight = light.positionRange.xyz - origin;
+        const float distance = length(toLight);
+        const float3 direction = HybridCone(toLight / max(distance, 1e-4), 0.08 / max(distance, 0.08), xi);
+        if (HybridHit(origin, direction, max(distance - 0.1, 0), 2, true) >= 0) visibility = 0;
+    }
+#endif
+    return visibility;
 }
 
 float3 EvaluateDirect(float3 color, float roughness, float metallic, float3 n, float3 v, float3 l, float dielectric)
@@ -854,6 +904,24 @@ float ShadowVisibility(float3 position)
     return lerp(current,next,blend);
 }
 
+// Sun visibility of a shaded pixel: the cascades, times one ray toward the sun disc in the hybrid tier.
+float SunShadow(float3 position, PixelInput input)
+{
+    float visibility = ShadowVisibility(position);
+#ifdef E999_HYBRID
+    [branch] if (hybridOptions.x > 0 && visibility > 0)
+    {
+        const float2 xi = float2(HybridNoise(input.position.xy, 0), HybridNoise(input.position.xy, 7.3));
+        // 0.53 degree sun disc, widened 2x so contact hardening reads at a distance (TAA averages the jitter).
+        const float3 direction = HybridCone(sunLight.xyz, 0.0093, xi);
+        const float3 normal = normalize(input.normal);
+        if (HybridHit(HybridOrigin(position, dot(normal, sunLight.xyz) < 0 ? -normal : normal, cameraPosition.xyz), direction, 10000, 2, true) >= 0)
+            visibility = 0;
+    }
+#endif
+    return visibility;
+}
+
 // Unit tangent / bitangent around n from the UVs (vertex tangent when present), like SurfaceNormal.
 bool TangentFrame(PixelInput input,float3 n,out float3 t,out float3 b)
 {
@@ -1089,6 +1157,26 @@ float SsaoPS(SkyInput input) : SV_TARGET
     float2 ndc = (float2(pixel)+0.5)/float2(width,height)*float2(2,-2)+float2(-1,1);
     float4 position = mul(float4(ndc,sceneDepth.Load(int3(pixel,0)),1),inverseViewProjection);
     float3 p=position.xyz/position.w,n=DecodeGeometryNormal(geometry.xy);
+#ifdef E999_HYBRID
+    // Ray traced AO: four cosine-weighted rays of hybridOptions.y metres; a hit at distance t occludes by 1 - t / radius,
+    // deepened like GTAO (x^1.5) so the hybrid tier keeps the raster look.
+    [branch] if (hybridOptions.y > 0)
+    {
+        if (dot(n, skyCameraPosition.xyz - p) < 0) n = -n;
+        const float3 origin = HybridOrigin(p, n, skyCameraPosition.xyz);
+        const float3 t = normalize(cross(n, abs(n.y) < 0.99 ? float3(0, 1, 0) : float3(1, 0, 0))), b = cross(n, t);
+        float occlusion = 0;
+        [unroll] for (uint i = 0; i < 4; ++i)
+        {
+            const float u = frac(HybridNoise(float2(pixel), 3.1 * i) + i * 0.25), v = frac(HybridNoise(float2(pixel).yx, 5.7 + 1.3 * i) + i * 0.618);
+            const float r = sqrt(u), a = 6.2831853 * v;
+            const float3 direction = normalize(t * (r * cos(a)) + b * (r * sin(a)) + n * sqrt(max(1 - u, 0)));
+            const float hit = HybridHit(origin, direction, hybridOptions.y, 1, false);
+            if (hit >= 0) occlusion += 1 - hit / hybridOptions.y;
+        }
+        return pow(saturate(1 - occlusion * 0.25), 1.5);
+    }
+#endif
     if (aoKernelOptions.w>.5) return GtaoVisibility(p,n,pixel,uint2(width,height),sceneDepth.Load(int3(pixel,0)));
     return ComputeAmbientVisibility(p,n);
 }
@@ -1197,6 +1285,59 @@ float3 ReflectionSurfacePosition(int2 pixel, uint2 size)
 
 // Full-screen pass (SsrComposePS): frame constants only (b1 camera, b2 frameViewProjection), never the per-object b0.
 // selfObject: the surface's object id (0 = no self-hit test).
+// Colour of a reflection hit at hitUv (distance along the ray), blurred by roughness and validated against the depth
+// buffer; confidence is the caller's weight. Shared by the screen march and the hybrid RT trace.
+float4 ReflectionGather(float3 position, float3 normal, float3 ray, float roughness, float2 hitUv, float high, float selfObject, float confidence)
+{
+    uint width,height;
+    sceneColor.GetDimensions(width,height);
+    int2 hitPixel = min(int2(hitUv*float2(width,height)),int2(width-1,height-1));
+    float4 hitGeometry=LoadGeometry(int3(hitPixel,0));
+    float hitObject=hitGeometry.w;
+    if (selfObject>0 && abs(hitObject-selfObject)<0.5) return 0;
+    float3 surface = ReflectionSurfacePosition(hitPixel,uint2(width,height));
+    confidence *= smoothstep(0.02,0.08,dot(surface-position,normal));
+    // Use the rasterized surface normal instead of differencing
+    // depth across silhouettes and reconstructing four positions.
+    float3 hitNormal = DecodeGeometryNormal(hitGeometry.xy);
+    // skyCameraPosition (b1): b0 is undefined in the full-screen pass after ExecuteIndirect.
+    if (dot(hitNormal,skyCameraPosition.xyz-surface)<0) hitNormal=-hitNormal;
+    confidence *= smoothstep(0.05,0.3,-dot(hitNormal,ray));
+    float hitViewDepth=hitGeometry.z;
+    float projectionScale=length(float3(frameViewProjection[0][0],frameViewProjection[1][0],frameViewProjection[2][0]));
+    float radius=clamp(roughness*roughness*high*projectionScale*width*0.5/max(hitViewDepth,0.1),0.75,32);
+    const float2 offsets[9]={float2(0,0),float2(1,0),float2(-1,0),float2(0,1),float2(0,-1),
+        float2(0.707,0.707),float2(-0.707,0.707),float2(0.707,-0.707),float2(-0.707,-0.707)};
+    float3 color=0;
+    float acceptedWeight=0;
+    [unroll] for(int tap=0;tap<9;++tap)
+    {
+        float2 sampleUv=hitUv+offsets[tap]*radius/float2(width,height);
+        int2 pixel=clamp(int2(sampleUv*float2(width,height)),int2(0,0),int2(width-1,height-1));
+        float3 tapPosition=ReflectionSurfacePosition(pixel,uint2(width,height));
+        float weight=(tap==0 ? 2.0 : 1.0)*(1-smoothstep(0.03,0.15,abs(dot(tapPosition-surface,hitNormal))));
+        weight*=all(sampleUv>0) && all(sampleUv<1) ? 1 : 0;
+        // A moving/jittered ray should not jump between nearest texels.
+        color+=sceneColor.SampleLevel(environmentSampler,saturate(sampleUv),0).rgb*weight;
+        acceptedWeight+=weight;
+    }
+    color/=max(acceptedWeight,0.00001);
+    confidence*=smoothstep(0.3,0.95,acceptedWeight/10);
+    float centerZ=hitGeometry.z;
+    float depthStability=1;
+    [unroll] for(int axis=0;axis<2;++axis)
+    {
+        int2 offset=axis==0 ? int2(1,0) : int2(0,1);
+        int2 a=clamp(hitPixel+offset,int2(0,0),int2(width-1,height-1));
+        int2 b=clamp(hitPixel-offset,int2(0,0),int2(width-1,height-1));
+        float za=LoadGeometry(int3(a,0)).z;
+        float zb=LoadGeometry(int3(b,0)).z;
+        float discontinuity=max(abs(za-centerZ),abs(zb-centerZ));
+        depthStability*=1-smoothstep(0.03,0.15,discontinuity);
+    }
+    confidence *= depthStability;
+    return float4(color,confidence);
+}
 float4 ScreenReflection(float3 position, float3 normal, float3 ray, float roughness, float surfaceFacing, float selfObject)
 {
     float forwardConfidence = smoothstep(0.0, 0.2, dot(ray, normalize(position - skyCameraPosition.xyz)));
@@ -1241,54 +1382,7 @@ float4 ScreenReflection(float3 position, float3 normal, float3 ray, float roughn
                 float edge = min(min(hitUv.x,hitUv.y),min(1-hitUv.x,1-hitUv.y));
                 float confidence = forwardConfidence * smoothstep(0,0.15,edge) * (1-smoothstep(0.02,0.15,hitGap)) * (1-smoothstep(0.35,0.65,roughness))
                     * (1-smoothstep(8,16,high));
-                uint width,height;
-                sceneColor.GetDimensions(width,height);
-                int2 hitPixel = min(int2(hitUv*float2(width,height)),int2(width-1,height-1));
-                float4 hitGeometry=LoadGeometry(int3(hitPixel,0));
-                float hitObject=hitGeometry.w;
-                if (selfObject>0 && abs(hitObject-selfObject)<0.5) return 0;
-                float3 surface = ReflectionSurfacePosition(hitPixel,uint2(width,height));
-                confidence *= smoothstep(0.02,0.08,dot(surface-position,normal));
-                // Use the rasterized surface normal instead of differencing
-                // depth across silhouettes and reconstructing four positions.
-                float3 hitNormal = DecodeGeometryNormal(hitGeometry.xy);
-                // skyCameraPosition (b1): b0 is undefined in the full-screen pass after ExecuteIndirect.
-                if (dot(hitNormal,skyCameraPosition.xyz-surface)<0) hitNormal=-hitNormal;
-                confidence *= smoothstep(0.05,0.3,-dot(hitNormal,ray));
-                float hitViewDepth=hitGeometry.z;
-                float projectionScale=length(float3(frameViewProjection[0][0],frameViewProjection[1][0],frameViewProjection[2][0]));
-                float radius=clamp(roughness*roughness*high*projectionScale*width*0.5/max(hitViewDepth,0.1),0.75,32);
-                const float2 offsets[9]={float2(0,0),float2(1,0),float2(-1,0),float2(0,1),float2(0,-1),
-                    float2(0.707,0.707),float2(-0.707,0.707),float2(0.707,-0.707),float2(-0.707,-0.707)};
-                float3 color=0;
-                float acceptedWeight=0;
-                [unroll] for(int tap=0;tap<9;++tap)
-                {
-                    float2 sampleUv=hitUv+offsets[tap]*radius/float2(width,height);
-                    int2 pixel=clamp(int2(sampleUv*float2(width,height)),int2(0,0),int2(width-1,height-1));
-                    float3 tapPosition=ReflectionSurfacePosition(pixel,uint2(width,height));
-                    float weight=(tap==0 ? 2.0 : 1.0)*(1-smoothstep(0.03,0.15,abs(dot(tapPosition-surface,hitNormal))));
-                    weight*=all(sampleUv>0) && all(sampleUv<1) ? 1 : 0;
-                    // A moving/jittered ray should not jump between nearest texels.
-                    color+=sceneColor.SampleLevel(environmentSampler,saturate(sampleUv),0).rgb*weight;
-                    acceptedWeight+=weight;
-                }
-                color/=max(acceptedWeight,0.00001);
-                confidence*=smoothstep(0.3,0.95,acceptedWeight/10);
-                float centerZ=hitGeometry.z;
-                float depthStability=1;
-                [unroll] for(int axis=0;axis<2;++axis)
-                {
-                    int2 offset=axis==0 ? int2(1,0) : int2(0,1);
-                    int2 a=clamp(hitPixel+offset,int2(0,0),int2(width-1,height-1));
-                    int2 b=clamp(hitPixel-offset,int2(0,0),int2(width-1,height-1));
-                    float za=LoadGeometry(int3(a,0)).z;
-                    float zb=LoadGeometry(int3(b,0)).z;
-                    float discontinuity=max(abs(za-centerZ),abs(zb-centerZ));
-                    depthStability*=1-smoothstep(0.03,0.15,discontinuity);
-                }
-                confidence *= depthStability;
-                return float4(color,confidence);
+                return ReflectionGather(position,normal,ray,roughness,hitUv,high,selfObject,confidence);
             }
         }
         previousDistance = distance; previousGap = gap; previousValid = valid;
@@ -1439,13 +1533,14 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool fastPass, out Reflect
     {
     [branch] if (!fastPass && cascadeOptions.z > 0)
     {
+    const float sunVisibility = SunShadow(input.worldPosition, input);
     direct = EvaluateCharacter(color.rgb, roughness, metallic, n, v, l,dielectric,characterType,characterType==1?characterSettings.y:characterType==4?(characterPadding[0].z>0?-1:max(characterSettings.z,.001)):0)
-        * 3.0 * cascadeOptions.z * sunTint.rgb * (characterType==4&&characterPadding[0].z>0 ? ToonFaceLight(input.worldPosition,l,input.uv) : characterType==4 ? smoothstep(.35,.65,ShadowVisibility(input.worldPosition)) : ShadowVisibility(input.worldPosition)); // toon: cel shadow edge
-    if(characterType==4&&characterPadding[0].w>0)direct+=ToonAngelRing(color.rgb,strand,n,v,l)*3.0*cascadeOptions.z*sunTint.rgb*ShadowVisibility(input.worldPosition);
-    if(characterType==3)direct+=HairHighlight(color.rgb,roughness,strand,n,v,l,characterSettings.w)*3.0*cascadeOptions.z*sunTint.rgb*ShadowVisibility(input.worldPosition);
+        * 3.0 * cascadeOptions.z * sunTint.rgb * (characterType==4&&characterPadding[0].z>0 ? ToonFaceLight(input.worldPosition,l,input.uv) : characterType==4 ? smoothstep(.35,.65,sunVisibility) : sunVisibility); // toon: cel shadow edge
+    if(characterType==4&&characterPadding[0].w>0)direct+=ToonAngelRing(color.rgb,strand,n,v,l)*3.0*cascadeOptions.z*sunTint.rgb*sunVisibility;
+    if(characterType==3)direct+=HairHighlight(color.rgb,roughness,strand,n,v,l,characterSettings.w)*3.0*cascadeOptions.z*sunTint.rgb*sunVisibility;
     if (subsurface.a > 0)
         direct += ThinTransmission(color.rgb, metallic, geometricNormal, v, l) * 3.0 * cascadeOptions.z * sunTint.rgb
-            * ShadowVisibility(input.worldPosition + l * 0.015);
+            * SunShadow(input.worldPosition + l * 0.015, input);
     }
     [loop]
     for (uint i = 0; i < (uint)lightCount.x; ++i)
@@ -1587,6 +1682,29 @@ OpaqueOutput FastDecalsPS(PixelInput input, bool frontFace : SV_IsFrontFace)
     const float4 color = ShadeSurface(input,frontFace,true,reflection,true);
     return Opaque(color, reflection);
 }
+#ifdef E999_HYBRID
+// Hybrid reflection: one ray finds the exact hit (also behind other surfaces and toward the camera, where the screen
+// march guesses or fails); a hit the camera sees takes its lit colour from the scene, any other hit or a miss keeps the
+// probe / sky reflection already in the image.
+float4 HybridReflection(float3 position, float3 normal, float3 ray, float roughness, float facing)
+{
+    if (roughness >= 0.65 || facing <= 0.02) return 0;
+    const float hit = HybridHit(HybridOrigin(position, normal, skyCameraPosition.xyz), ray, 500, 1, false);
+    if (hit < 0) return 0;
+    const float3 surface = HybridOrigin(position, normal, skyCameraPosition.xyz) + ray * hit;
+    const float4 projected = mul(float4(surface, 1), frameViewProjection);
+    if (projected.w <= 0) return 0;
+    const float2 uv = projected.xy / projected.w * float2(0.5, -0.5) + 0.5;
+    if (any(uv <= 0) || any(uv >= 1)) return 0;
+    uint width, height;
+    sceneColor.GetDimensions(width, height);
+    // The camera must see this hit: its view depth matches the depth buffer there.
+    const float seen = LoadGeometry(int3(min(int2(uv * float2(width, height)), int2(width - 1, height - 1)), 0)).z;
+    if (abs(seen - projected.w) > max(0.05, projected.w * 0.02)) return 0;
+    const float edge = min(min(uv.x, uv.y), min(1 - uv.x, 1 - uv.y));
+    return ReflectionGather(position, normal, ray, roughness, uv, hit, 0, smoothstep(0, 0.05, edge) * (1 - smoothstep(0.35, 0.65, roughness)));
+}
+#endif
 // Screen-space reflections as one full-screen pass over the opaque pass's inputs (t21..t23) and the copied scene
 // colour / depth: the same trace and blend the per-object reflection pass did, base + a * (hit - base reflection) * weight.
 Texture2D<float4> reflectionInput : register(t21);
@@ -1605,7 +1723,12 @@ float4 SsrComposePS(SkyInput input) : SV_TARGET
     const float3 n = DecodeGeometryNormal(a.xy);
     const float3 v = normalize(skyCameraPosition.xyz - position);
     const float facing = dot(n, v);
+#ifdef E999_HYBRID
+    float4 screen = hybridOptions.z > 0 ? HybridReflection(position, n, reflect(-v, n), a.z, facing)
+        : ScreenReflection(position, n, reflect(-v, n), a.z, facing, a.w > .5 ? LoadGeometry(int3(pixel,0)).w : 0);
+#else
     float4 screen = ScreenReflection(position, n, reflect(-v, n), a.z, facing, a.w > .5 ? LoadGeometry(int3(pixel,0)).w : 0);
+#endif
     // Grazing angles carry the strongest (Fresnel) reflections: a floor seen from standing height is mostly
     // n.v 0.05..0.3, which the old 0.2..0.65 fade removed entirely (no floor reflections at all, 2026-12-05).
     screen.a *= smoothstep(0.02, 0.12, facing);

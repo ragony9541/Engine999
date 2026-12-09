@@ -349,7 +349,7 @@ namespace e999
         // Raster shaders and pipeline states are built on a worker thread behind the loading screen (the first launch
         // after a driver or engine update compiles every PSO; the window used to sit frozen without a message).
         if(dx11)pipeline=std::make_unique<D3D11Pipeline>(*dx11,renderWidth,renderHeight); // precompiled shaders; one immediate context
-        else{auto job=std::async(std::launch::async,[&]()->std::unique_ptr<RasterRenderer>{return std::make_unique<D3D12Pipeline>(*dx12,renderWidth,renderHeight);});pipeline=waitWithLoadingScreen(job,"Preparing raster shaders...");}
+        else{auto job=std::async(std::launch::async,[&]()->std::unique_ptr<RasterRenderer>{return std::make_unique<D3D12Pipeline>(*dx12,renderWidth,renderHeight,nullptr,true);});pipeline=waitWithLoadingScreen(job,"Preparing raster shaders...");}
         pipeline->SetExposureEV(-0.3f);
         pipeline->SetSceneLighting(0.25f,0.0f);
         if(!host.authoring && !host.previewOnly) pipeline->CaptureReflectionProbe(device,gallery,{0,2,0},{-8,0,-7},{8,7,9});
@@ -616,7 +616,13 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             profile.Mark(3);
             if(control.focusSelection&&host.authoring){DirectX::XMFLOAT3 center;float radius=0;if(authoredBuilder.Bounds(host.authoring->selected,center,radius)){const auto forward=camera.GetForward();float distance=radius*3.f+1;camera.LookAt({center.x-forward.x*distance,center.y-forward.y*distance,center.z-forward.z*distance},center);if(pipeline)pipeline->ResetTaaHistory();}control.focusSelection=false;}
             if(host.authoring&&!host.previewOnly&&rtMode&&authored.GetObjects().empty())throw std::runtime_error("Standalone RT scene has no traceable geometry. Stop Run and add a mesh.");
-            {const bool wanted=control.autoQuality,preview=host.previewOnly;const bool rtPath=control.renderer==RendererMode::RayTracing&&status.rtSupported&&!runRtFailed;
+            // V4 tier ladder: PT is shipped only with DLSS Ray Reconstruction (NRD blurs direct shadows into mush). Without RR
+            // (no NVIDIA RTX, RR off, DLSS off, or every RR model failed) the game runs the hybrid raster tier: raster with ray
+            // traced shadows, AO and reflections. E999_PT_WITHOUT_RR=1 keeps PT + NRD (development).
+            static const bool ptWithoutRr=[]{const char* v=std::getenv("E999_PT_WITHOUT_RR");return v&&*v=='1';}();
+            const bool rrReady=ptWithoutRr||(dlss()&&dlss()->RayReconstructionSupported()&&!dlss()->RayReconstructionBroken()&&control.rtRayReconstruction&&control.dlssQuality>0);
+            const bool rrFallback=control.renderer==RendererMode::RayTracing&&status.rtSupported&&!rrReady;
+            {const bool wanted=control.autoQuality,preview=host.previewOnly;const bool rtPath=control.renderer==RendererMode::RayTracing&&status.rtSupported&&!runRtFailed&&rrReady;
              // DLSS SR is the resolution lever when it can run (hair reconstruction needs DLSS off).
              const bool dlssLever=!preview&&dlss()&&dlss()->SuperResolutionSupported()&&!(control.rtHairReconstruction&&control.rtNativeHair);
              if(wanted&&!autoActive){autoActive=true;autoUser=autoWritten=AutoQualityFields::From(control);autoRevision=control.revision;
@@ -644,7 +650,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             const auto sceneRevision=host.authoring?host.authoring->revision:0;
             const bool previewBlocked=previewRtFailed&&previewFailedControl==control.revision&&previewFailedScene==sceneRevision;
             // A GPU without DXR 1.1 runs the game on the raster renderer instead of failing to start.
-            const bool desiredRt=control.renderer==RendererMode::RayTracing&&status.rtSupported&&!runRtFailed&&!(host.authoring&&host.authoring->scene2D)&&(!host.previewOnly||(previewReady&&!previewBlocked));
+            const bool desiredRt=control.renderer==RendererMode::RayTracing&&status.rtSupported&&!runRtFailed&&rrReady&&!(host.authoring&&host.authoring->scene2D)&&(!host.previewOnly||(previewReady&&!previewBlocked));
             if(host.previewOnly&&control.renderer==RendererMode::RayTracing&&!previewReady)status.message=std::string("RT preview unavailable (")+(previewBlockReason?previewBlockReason:status.rtSupported?"this preview scene":"no DXR 1.1 GPU")+"); basic editing preview active. Run still uses RT.";
             if(!host.previewOnly&&control.renderer==RendererMode::RayTracing&&!status.rtSupported)status.message="This GPU does not support DXR 1.1 ray tracing; running with the raster renderer.";
             const bool now2D=is2D();
@@ -704,7 +710,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                     else {
                         if(dlss()){dlss()->DisableGeneration();dlss()->FreeSuperResolution();}rtRenderer.reset();rtMode=false;if(!host.previewOnly&&!now2D)control.renderer=RendererMode::Raster;
                         if(!now2D){initializeRaster();pipeline->Resize(renderWidth,renderHeight);pipeline->ResetTaaHistory();}
-                        status.message=requestedRt?"RT requires a static gallery scene.":"Raster active.";
+                        status.message=requestedRt?"RT requires a static gallery scene.":rrFallback?"DLSS Ray Reconstruction unavailable: hybrid raster active (ray traced shadows, AO and reflections).":"Raster active.";
                     }
                 }
                 if(rtMode&&rtRenderer)try {
@@ -744,6 +750,8 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                 pipeline->SetDecalsEnabled(control.decals); pipeline->SetOrderIndependentTransparency(control.transparency);
                 pipeline->SetLodEnabled(control.lod); pipeline->SetOcclusionCulling(control.culling);
                 pipeline->SetWindEnabled(control.wind); pipeline->SetSubsurfaceEnabled(control.transmission);
+                 // Hybrid tier (graphics.raster.hybrid): rays replace the opaque shadow casters, the AO kernel (1 m) and the SSR march.
+                 pipeline->SetHybrid(control.rasterHybrid,control.rasterHybrid?1.f:0.f,control.rasterHybrid);
                 if(host.previewOnly&&!control.fullPreview){
                     pipeline->SetBloomEnabled(false);pipeline->SetSsaoEnabled(false);pipeline->SetGtaoEnabled(false);pipeline->SetSsaoDebug(false);
                     pipeline->SetSsrEnabled(false);pipeline->SetTaaEnabled(false);pipeline->SetMotionDebug(false);pipeline->SetFogEnabled(false);
@@ -907,11 +915,14 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                 display.d11->Present(swapChain.s11->GetBackBuffer());gameUi.Composite(swapChain.s11->GetRtv(),swapChain.s11->IsHdr());
                 d3d11RecordMilliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-recordStart).count();
             }
-            else commandContext12->RenderScene(
+            else{
+             /* Hybrid tier: the acceleration structure follows the scene (rebuilt for new objects or meshes, refit by DrawScene). */
+             {auto& raster=d3d12Raster();if(raster.HybridShaders()&&control.rasterHybrid)raster.PrepareHybrid(*dx12,*commandContext12,activeScene);else raster.ReleaseHybrid();status.hybridActive=raster.HybridActive();}
+             commandContext12->RenderScene(
                 display.d12->Source(),
                 display.d12->Rtv(),
                 clearColor, d3d12Raster(), activeScene, viewProjection, camera.GetPosition(), true,display.d12.get(),swapChain.s12->GetCurrentBackBuffer()
-            );
+            );}
             if(fluid)fluid->Submitted();
             profile.commands+=commandContext12?commandContext12->GetLastCpuRecordMilliseconds():d3d11RecordMilliseconds;profile.Mark(7);
             if(dlss()&&rtMode)dlss()->Present(false);swapChain.Present();if(dlss()&&rtMode)dlss()->Present(true);

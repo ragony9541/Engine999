@@ -50,7 +50,7 @@ namespace e999
         const auto resetBindings = [&] { ResetBindings(f); };
         const auto drawObject = [&](const SceneObject& object, CXMMATRIX cameraViewProjection, ID3D12PipelineState* state = nullptr, D3D12_GPU_DESCRIPTOR_HANDLE materialTable = {}) { DrawObject(f, object, cameraViewProjection, state, materialTable); };
         const auto drawIndirect = [&](CXMMATRIX cameraViewProjection, const std::function<ID3D12PipelineState*(size_t)>& stateFor, unsigned cull = CullNone, const std::function<void()>& betweenPhases = {}, const std::vector<const Mesh*>* meshes = nullptr) { return DrawIndirect(f, cameraViewProjection, stateFor, cull, betweenPhases, meshes); };
-        list->SetGraphicsRootSignature(m_RootSignature.Get());
+        list->SetGraphicsRootSignature(m_RootSignature.Get()); BindHybrid(list);
         list->SetGraphicsRootConstantBufferView(6, m_LightConstants->GetGPUVirtualAddress());
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         D3D12_RESOURCE_BARRIER barrier{};
@@ -70,7 +70,10 @@ namespace e999
         // Shadow casters: everything that changes a shadow depth map (meshes, transforms, alpha masks,
         // wind, skinned poses). Cascades and local shadow slices are re-rendered only when it or their
         // matrix changed.
-        const std::uint64_t casterSignature = ShadowCasterSignature(f);
+        // Hybrid shadows: rays cover the opaque casters (the shaders multiply both), so the maps draw only alpha-tested
+        // casters, which the rays skip. The signature tells the cached maps when this changes.
+        const bool rayCasters = m_HybridFrame && m_HybridShadows;
+        const std::uint64_t casterSignature = ShadowCasterSignature(f) ^ (rayCasters ? 0x9E3779B97F4A7C15ull : 0);
         const auto shadowState = [&](const SceneObject& object)
         {
             const auto& material = object.material;
@@ -94,6 +97,7 @@ namespace e999
             {
                 const auto& object = frameObjects[i];
                 if (object.hidden || object.material.glass || (rainCover ? object.particles != nullptr : !object.castsShadow)) return nullptr;
+                if (rayCasters && !rainCover && !object.material.AlphaTested()) return nullptr;
                 if (orthographic && !object.skeleton && !object.cloth && !object.particles)
                 {
                     const auto lo = object.mesh->GetMinimum(), hi = object.mesh->GetMaximum();

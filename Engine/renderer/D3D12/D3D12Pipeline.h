@@ -20,6 +20,8 @@
 namespace e999
 {
     class Scene;
+    class D3D12RaytracingScene;
+    class D3D12CommandContext;
     class Texture;
     class Mesh;
     struct SceneObject;
@@ -29,7 +31,19 @@ namespace e999
         static constexpr UINT FrameCount = 2;
         // Caller must wait for this slot's fence before selecting it.
         void BeginFrame(UINT slot);
-        D3D12Pipeline(const D3D12Device& device, UINT width, UINT height, const EnvironmentMap* sharedEnvironment = nullptr);
+        // hybrid: build the camera / post pipeline states from the DXIL E999_HYBRID shaders (HybridSupported devices only).
+        D3D12Pipeline(const D3D12Device& device, UINT width, UINT height, const EnvironmentMap* sharedEnvironment = nullptr, bool hybrid = false);
+        // Hybrid tier: DXR 1.1 on a GPU with ray tracing hardware (not GeForce GTX, whose DXR runs in shader cores), not
+        // E999_HYBRID=0 and not a forced low / integrated / legacy hardware tier.
+        static bool HybridSupported(const D3D12Device& device);
+        ~D3D12Pipeline() override;
+        bool HybridShaders() const { return m_Hybrid; }
+        // Builds the hybrid acceleration structure for scene when its objects or meshes changed (waits for the GPU then);
+        // moved, skinned, cloth and wind objects are refit by DrawScene. false (logged once): no rays this frame.
+        bool PrepareHybrid(const D3D12Device& device, D3D12CommandContext& context, const Scene& scene);
+        void ReleaseHybrid();
+        bool HybridActive() const override { return m_HybridFrame; }
+        UINT HybridInstances() const;
         GraphicsBackend Backend() const override { return GraphicsBackend::D3D12; }
         // Caller must drain the GPU before replacing size-dependent targets.
         void Resize(UINT width, UINT height) override;
@@ -87,6 +101,13 @@ namespace e999
         void CopySceneDepth(RasterFrame& f);
         struct DynamicProbe;
         std::shared_ptr<DynamicProbe> m_DynamicProbe;
+        // Hybrid tier: DXIL shaders, the scene acceleration structure (refit each frame before LOD swaps) and whether
+        // this frame binds it (root parameter 14, t40).
+        bool m_Hybrid = false, m_HybridFrame = false, m_HybridFailed = false;
+        std::unique_ptr<D3D12RaytracingScene> m_RayScene;
+        const Scene* m_RaySource = nullptr; // the scene DrawScene may refit (nullptr: no rays this frame)
+        const Scene* m_RayBuiltFor = nullptr; std::chrono::steady_clock::time_point m_RayBuildTime{}; // rebuilds at most once a second
+        void BindHybrid(ID3D12GraphicsCommandList* list) const;
         unsigned m_PostFrame=0;DirectX::XMFLOAT4X4 m_RainRendered{};bool m_RainCacheValid=false;std::uint64_t m_RainSignature=0;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_PrecipitationState;
         Microsoft::WRL::ComPtr<ID3D12Resource> m_OitAccumulation, m_OitRevealage;
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_OitRtv, m_OitSrv;

@@ -36,6 +36,10 @@ inline Microsoft::WRL::ComPtr<ID3DBlob> LoadRasterShader(const std::filesystem::
  std::lock_guard<std::mutex> guard(mutex);
  if(auto found=cache.find(key);found!=cache.end()) return found->second;
  Microsoft::WRL::ComPtr<ID3DBlob> shader,errors;
+ // *_6_5: the hybrid tier's DXIL build (E999_HYBRID, DXC at build time); D3DCompile cannot make SM 6, so only the .cso loads.
+ if(targetLength>=4&&std::strcmp(target+targetLength-4,"_6_5")==0) {
+  if(FAILED(D3DReadFileToBlob(compiled.c_str(),&shader))) throw std::runtime_error("Precompiled shader is missing: "+compiled.u8string());
+  cache.emplace(key,shader); return shader; }
  if(!hasSource) { if(FAILED(D3DReadFileToBlob(compiled.c_str(),&shader))) throw std::runtime_error("Precompiled shader is missing: "+compiled.u8string()); cache.emplace(key,shader); return shader; }
  if(std::filesystem::exists(compiled,error) && std::filesystem::last_write_time(compiled,error)>=std::filesystem::last_write_time(source,error) && SUCCEEDED(D3DReadFileToBlob(compiled.c_str(),&shader))) { cache.emplace(key,shader); return shader; }
  const D3D_SHADER_MACRO d3d11Macros[]={{"E999_D3D11","1"},{nullptr,nullptr}};

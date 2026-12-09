@@ -39,7 +39,7 @@ namespace e999
         // The light constant buffer (Cube.hlsl LightConstants).
         struct GpuLight { DirectX::XMFLOAT4 positionRange, colorIntensity, directionInner, outerType; };
         struct GpuDecal { DirectX::XMFLOAT4X4 worldToDecal; DirectX::XMFLOAT4 color,settings; };
-        struct LightConstants { DirectX::XMFLOAT4 count; GpuLight lights[Scene::MaxRasterLights]; DirectX::XMFLOAT4X4 matrices[RasterLocalShadowSlices]; DirectX::XMFLOAT4X4 cascades[4]; DirectX::XMFLOAT4 splits; DirectX::XMFLOAT4 options; DirectX::XMFLOAT4 fogColorDensity; DirectX::XMFLOAT4 fogHeight; DirectX::XMFLOAT4 fogDistance; DirectX::XMFLOAT4X4 frameViewProjection; DirectX::XMFLOAT4 probePosition, probeMinimum, probeMaximum; DirectX::XMFLOAT4 aoKernelOptions; DirectX::XMFLOAT4 aoKernel[64]; DirectX::XMFLOAT4 decalCount; GpuDecal decals[Scene::MaxDecals]; DirectX::XMFLOAT4 sunLight, sunTint, bakedMinimum, bakedMaximum, bakedCells; DirectX::XMFLOAT4X4 rainMatrix; DirectX::XMFLOAT4 weatherOptions, weatherFall, weatherLight; DirectX::XMFLOAT4 waterOptions, waterArea, waterRipples[16], stainOptions, stains[64], stainColors[64], weatherLightning; } lightConstants{};
+        struct LightConstants { DirectX::XMFLOAT4 count; GpuLight lights[Scene::MaxRasterLights]; DirectX::XMFLOAT4X4 matrices[RasterLocalShadowSlices]; DirectX::XMFLOAT4X4 cascades[4]; DirectX::XMFLOAT4 splits; DirectX::XMFLOAT4 options; DirectX::XMFLOAT4 fogColorDensity; DirectX::XMFLOAT4 fogHeight; DirectX::XMFLOAT4 fogDistance; DirectX::XMFLOAT4X4 frameViewProjection; DirectX::XMFLOAT4 probePosition, probeMinimum, probeMaximum; DirectX::XMFLOAT4 aoKernelOptions; DirectX::XMFLOAT4 aoKernel[64]; DirectX::XMFLOAT4 decalCount; GpuDecal decals[Scene::MaxDecals]; DirectX::XMFLOAT4 sunLight, sunTint, bakedMinimum, bakedMaximum, bakedCells; DirectX::XMFLOAT4X4 rainMatrix; DirectX::XMFLOAT4 weatherOptions, weatherFall, weatherLight; DirectX::XMFLOAT4 waterOptions, waterArea, waterRipples[16], stainOptions, stains[64], stainColors[64], weatherLightning, hybridOptions; } lightConstants{};
         // Projected decals (same packing as the RT renderer): world -> unit box rows, colour,
         // roughness / metallic / normal strength / fade, map slots (2i albedo, 2i+1 normal), U / V axes.
         struct ProjectedDecal { DirectX::XMFLOAT4 rows[3]; DirectX::XMFLOAT4 color, material; DirectX::XMUINT4 textures; DirectX::XMFLOAT4 axisU, axisV; };
@@ -72,7 +72,7 @@ namespace e999
         unsigned nextShadowSlice = 0;
 
         static_assert(sizeof(ProjectedDecal) == 128);
-        static_assert(sizeof(LightConstants) == 9200); // the light buffer holds 9216 bytes
+        static_assert(sizeof(LightConstants) == 9216); // the light buffer holds 9216 bytes
     };
 
     class RasterRenderer
@@ -187,6 +187,11 @@ namespace e999
         void SetBloomStrength(float value);
         float GetBloomStrength() const { return m_BloomStrength; }
         float GetExposureEV() const { return m_ExposureEV; }
+        // Hybrid tier (graphics.raster.hybrid): ray traced sun / local light shadows, AO (radius metres, replaces the
+        // screen-space kernel while AO is on) and reflections (replace the SSR march while SSR is on). Used only by a
+        // backend whose hybrid shaders and acceleration structure are ready (HybridActive); others ignore it.
+        void SetHybrid(bool shadows, float aoRadius, bool reflections) { if (shadows != m_HybridShadows || aoRadius != m_HybridAoRadius || reflections != m_HybridReflections) ResetTaaHistory(); m_HybridShadows = shadows; m_HybridAoRadius = std::max(aoRadius, 0.f); m_HybridReflections = reflections; }
+        virtual bool HybridActive() const { return false; }
 
         static constexpr unsigned ShadowSize = 4096;
         static constexpr unsigned LocalShadowSize = 1024;
@@ -233,6 +238,9 @@ namespace e999
         std::vector<const void*> m_PreviousMeshes;
         std::vector<std::array<DirectX::XMFLOAT4X4,256>> m_PreviousBones;
 
+        bool m_HybridShadows = false, m_HybridReflections = false;
+        float m_HybridAoRadius = 0;
+        unsigned m_HybridSerial = 0;
         bool m_DynamicProbeEnabled = false;
         unsigned m_DynamicProbeUpdates = 0;
         bool m_LodEnabled = true, m_OcclusionCulling = true, m_GtaoEnabled = true;

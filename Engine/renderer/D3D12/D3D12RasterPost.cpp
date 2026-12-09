@@ -226,7 +226,7 @@ namespace e999
         {
             ID3D12DescriptorHeap* aoHeaps[] = {m_ShadowSrvHeap.Get()};
             list->SetDescriptorHeaps(1,aoHeaps);
-            list->SetGraphicsRootSignature(m_RootSignature.Get());{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*3;list->SetGraphicsRootDescriptorTable(11,bakedHandle);list->SetGraphicsRootConstantBufferView(12,m_DecalConstants[m_ActiveFrame]->GetGPUVirtualAddress());}
+            list->SetGraphicsRootSignature(m_RootSignature.Get()); BindHybrid(list);{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*3;list->SetGraphicsRootDescriptorTable(11,bakedHandle);list->SetGraphicsRootConstantBufferView(12,m_DecalConstants[m_ActiveFrame]->GetGPUVirtualAddress());}
             list->SetGraphicsRootDescriptorTable(9,aoHandle);
             list->SetPipelineState(m_AoDebugState.Get());
             list->DrawInstanced(3,1,0,0);

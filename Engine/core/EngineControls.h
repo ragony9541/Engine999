@@ -44,6 +44,8 @@ struct EngineControls {
  // Experimental RTX Neural Shading (graphics.rt.neural_shading): applied when the engine creates its device.
  bool rtNeuralShading=false;
  bool wind=true, transmission=true, normalMaps=true, localShadows=true, pointLight=true, flashlight=true;
+ // graphics.raster.hybrid: ray traced shadows, AO and reflections in raster on GPUs with ray tracing hardware.
+ bool rasterHybrid=true;
  bool gpuProfiling=false, aoDebug=false, motionDebug=false, cascadeDebug=false;
  // graphics.auto_quality / graphics.target_fps (Run only, see AutoQuality.h): lower quality while the GPU misses the target.
  bool autoQuality=false;float targetFps=60;
@@ -103,6 +105,7 @@ struct EngineStatus {
  std::uint64_t rtNrcFrames=0;
  unsigned rtNtcTextures=0;std::uint64_t rtNtcFrames=0;bool rtHairReconstructionActive=false;std::uint64_t rtHairResolveDispatches=0;unsigned rtNativeHairSegments=0;
  bool rtOmmActive=false;unsigned rtOpacityMicromaps=0;
+ bool hybridActive=false; // raster frames trace hybrid rays (graphics.raster.hybrid on a GPU with RT hardware)
  std::uint64_t rtSerDispatches=0;
  RendererMode renderer=RendererMode::Raster;
  std::uint64_t frames=0, appliedRevision=0;

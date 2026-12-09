@@ -9,6 +9,8 @@
 #include "Engine/renderer/scene/Camera.h"
 #include "Engine/core/Log.h"
 #include "Engine/core/Parallel.h"
+#include "Engine/core/HardwareProbe.h"
+#include "D3D12RaytracingScene.h"
 
 #include <DirectXMath.h>
 #include <d3dcompiler.h>
@@ -33,10 +35,13 @@ namespace e999
 {
     namespace
     {
-        Microsoft::WRL::ComPtr<ID3DBlob> CompileShader(
+        // hybrid: the DXIL E999_HYBRID build of the same entry (*_6_5, precompiled by DXC).
+        Microsoft::WRL::ComPtr<ID3DBlob> CompileShader(bool hybrid,
             const std::filesystem::path& path, const char* entry, const char* target)
         {
-            return LoadRasterShader(path,entry,target);
+            std::string name(target);
+            if (hybrid && name.size() > 4 && name.compare(name.size() - 4, 4, "_5_1") == 0) name.replace(name.size() - 4, 4, "_6_5");
+            return LoadRasterShader(path,entry,name.c_str());
         }
 
         // SSR inputs the opaque pass writes beside HDR colour (Cube.hlsl OpaqueOutput): normal / roughness / self-hit
@@ -84,9 +89,10 @@ namespace e999
         }
         m_BakedMinimum = lighting->minimum; m_BakedMaximum = lighting->maximum; m_BakedCells[0] = lighting->nx; m_BakedCells[1] = lighting->ny; m_BakedCells[2] = lighting->nz; m_BakedEnabled = true;
     }
-    D3D12Pipeline::D3D12Pipeline(const D3D12Device& device, UINT width, UINT height, const EnvironmentMap* sharedEnvironment)
+    D3D12Pipeline::D3D12Pipeline(const D3D12Device& device, UINT width, UINT height, const EnvironmentMap* sharedEnvironment, bool hybrid)
         : RasterRenderer(width, height), m_Environment(sharedEnvironment ? *sharedEnvironment : EnvironmentMap(device)), m_Device(device.GetDevice())
     {
+        m_Hybrid = hybrid && HybridSupported(device);
 
         wchar_t executable[32768]{};
         const DWORD length = GetModuleFileNameW(nullptr, executable, 32768);
@@ -94,15 +100,15 @@ namespace e999
             throw std::runtime_error("Executable path query failed.");
         Check(device.GetCommandQueue()->GetTimestampFrequency(&m_TimestampFrequency), "GPU timestamp frequency unavailable.");
         const auto shaderPath = std::filesystem::path(executable).parent_path() / L"Shaders" / L"Cube.hlsl";
-        const auto vs = CompileShader(shaderPath, "VSMain", "vs_5_1");
-        const auto ps = CompileShader(shaderPath, "PSMain", "ps_5_1");
-        const auto fastPs = CompileShader(shaderPath, "FastPS", "ps_5_1");
-        const auto shadowPs = CompileShader(shaderPath, "ShadowPS", "ps_5_1");
-        const auto shadowVs = CompileShader(shaderPath, "ShadowVS", "vs_5_1");
-        const auto shadowMaskPs = CompileShader(shaderPath, "ShadowMaskPS", "ps_5_1");
-        const auto glassPs = CompileShader(shaderPath, "GlassPS", "ps_5_1");
-        const auto skyVs = CompileShader(shaderPath, "SkyVS", "vs_5_1");
-        const auto skyPs = CompileShader(shaderPath, "SkyPS", "ps_5_1");
+        const auto vs = CompileShader(m_Hybrid, shaderPath, "VSMain", "vs_5_1");
+        const auto ps = CompileShader(m_Hybrid, shaderPath, "PSMain", "ps_5_1");
+        const auto fastPs = CompileShader(m_Hybrid, shaderPath, "FastPS", "ps_5_1");
+        const auto shadowPs = CompileShader(m_Hybrid, shaderPath, "ShadowPS", "ps_5_1");
+        const auto shadowVs = CompileShader(m_Hybrid, shaderPath, "ShadowVS", "vs_5_1");
+        const auto shadowMaskPs = CompileShader(m_Hybrid, shaderPath, "ShadowMaskPS", "ps_5_1");
+        const auto glassPs = CompileShader(m_Hybrid, shaderPath, "GlassPS", "ps_5_1");
+        const auto skyVs = CompileShader(m_Hybrid, shaderPath, "SkyVS", "vs_5_1");
+        const auto skyPs = CompileShader(m_Hybrid, shaderPath, "SkyPS", "ps_5_1");
 
         D3D12_ROOT_PARAMETER parameter{};
         parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
@@ -200,7 +206,7 @@ namespace e999
         D3D12_DESCRIPTOR_RANGE reflectionRange = range;
         reflectionRange.BaseShaderRegister = 21;
         reflectionRange.NumDescriptors = 3;
-        D3D12_ROOT_PARAMETER extended[14];
+        D3D12_ROOT_PARAMETER extended[15];
         std::copy(std::begin(parameters), std::end(parameters), extended);
         extended[11] = parameters[1];
         extended[11].DescriptorTable.pDescriptorRanges = &decalRange;
@@ -209,7 +215,12 @@ namespace e999
         extended[12].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         extended[13] = parameters[1];
         extended[13].DescriptorTable.pDescriptorRanges = &reflectionRange;
-        root.NumParameters = 14;
+        // Hybrid tier: the scene acceleration structure (t40), bound only by frames that trace rays.
+        extended[14] = parameter;
+        extended[14].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        extended[14].Descriptor.ShaderRegister = 40;
+        extended[14].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        root.NumParameters = 15;
         root.pParameters = extended;
         root.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
         Microsoft::WRL::ComPtr<ID3DBlob> serialized;
@@ -305,7 +316,7 @@ namespace e999
         glassPipeline.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
         Check(device.GetDevice()->CreateGraphicsPipelineState(&glassPipeline,
             IID_PPV_ARGS(m_GlassState.GetAddressOf())), "Glass pipeline creation failed.");
-        const auto oitPs=CompileShader(shaderPath,"GlassOitPS","ps_5_1");
+        const auto oitPs=CompileShader(m_Hybrid, shaderPath,"GlassOitPS","ps_5_1");
         auto oitPipeline=glassPipeline;
         oitPipeline.PS={oitPs->GetBufferPointer(),oitPs->GetBufferSize()};
         oitPipeline.NumRenderTargets=2;
@@ -322,7 +333,7 @@ namespace e999
         oitPipeline.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;
         Check(m_Device->CreateGraphicsPipelineState(&oitPipeline,IID_PPV_ARGS(m_OitDoubleSidedState.GetAddressOf())),"Two-sided OIT pipeline failed.");
         // Toon outlines: inverted hull (front faces culled) drawn after the opaque pass.
-        {const auto outlineVs=CompileShader(shaderPath,"OutlineVS","vs_5_1"),outlinePs=CompileShader(shaderPath,"OutlinePS","ps_5_1");auto outline=ReflectionTargets(pipeline,false);outline.VS={outlineVs->GetBufferPointer(),outlineVs->GetBufferSize()};outline.PS={outlinePs->GetBufferPointer(),outlinePs->GetBufferSize()};outline.RasterizerState.CullMode=D3D12_CULL_MODE_FRONT;
+        {const auto outlineVs=CompileShader(m_Hybrid, shaderPath,"OutlineVS","vs_5_1"),outlinePs=CompileShader(m_Hybrid, shaderPath,"OutlinePS","ps_5_1");auto outline=ReflectionTargets(pipeline,false);outline.VS={outlineVs->GetBufferPointer(),outlineVs->GetBufferSize()};outline.PS={outlinePs->GetBufferPointer(),outlinePs->GetBufferSize()};outline.RasterizerState.CullMode=D3D12_CULL_MODE_FRONT;
          Check(device.GetDevice()->CreateGraphicsPipelineState(&outline,IID_PPV_ARGS(m_OutlineState.GetAddressOf())),"Toon outline pipeline creation failed.");}
         auto doubleSidedPipeline = opaquePipeline;
         doubleSidedPipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
@@ -345,7 +356,7 @@ namespace e999
         Check(device.GetDevice()->CreateGraphicsPipelineState(&skyPipeline,
             IID_PPV_ARGS(m_SkyState.GetAddressOf())), "Sky pipeline creation failed.");
         {
-            const auto composePs = CompileShader(shaderPath, "SsrComposePS", "ps_5_1");
+            const auto composePs = CompileShader(m_Hybrid, shaderPath, "SsrComposePS", "ps_5_1");
             auto composePipeline = skyPipeline;
             composePipeline.PS = { composePs->GetBufferPointer(), composePs->GetBufferSize() };
             Check(m_Device->CreateGraphicsPipelineState(&composePipeline, IID_PPV_ARGS(m_SsrComposeState.GetAddressOf())), "SSR compose pipeline failed.");
@@ -365,7 +376,7 @@ namespace e999
                 handle.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
             }
         }
-        const auto fogPs = CompileShader(shaderPath, "FogPS", "ps_5_1");
+        const auto fogPs = CompileShader(m_Hybrid, shaderPath, "FogPS", "ps_5_1");
         auto fogPipeline = skyPipeline;
         auto& fogBlend=fogPipeline.BlendState.RenderTarget[0];
         fogBlend.BlendEnable=TRUE;
@@ -376,34 +387,34 @@ namespace e999
         fogPipeline.PS = {fogPs->GetBufferPointer(),fogPs->GetBufferSize()};
         Check(m_Device->CreateGraphicsPipelineState(&fogPipeline,
             IID_PPV_ARGS(m_FogState.GetAddressOf())), "Fog pipeline creation failed.");
-        const auto fogHalfPs = CompileShader(shaderPath,"FogHalfPS","ps_5_1");
+        const auto fogHalfPs = CompileShader(m_Hybrid, shaderPath,"FogHalfPS","ps_5_1");
         fogBlend.BlendEnable=FALSE;
         fogPipeline.PS = {fogHalfPs->GetBufferPointer(),fogHalfPs->GetBufferSize()};
         Check(m_Device->CreateGraphicsPipelineState(&fogPipeline,IID_PPV_ARGS(m_FogHalfState.GetAddressOf())),"Half fog PSO failed.");
-        const auto fogComposePs = CompileShader(shaderPath,"FogComposePS","ps_5_1");
+        const auto fogComposePs = CompileShader(m_Hybrid, shaderPath,"FogComposePS","ps_5_1");
         fogBlend.BlendEnable=TRUE;
         fogPipeline.PS = {fogComposePs->GetBufferPointer(),fogComposePs->GetBufferSize()};
         Check(m_Device->CreateGraphicsPipelineState(&fogPipeline,IID_PPV_ARGS(m_FogComposeState.GetAddressOf())),"Fog compose PSO failed.");
         fogBlend.BlendEnable=FALSE;
-        const auto fogReferencePs=CompileShader(shaderPath,"FogReferencePS","ps_5_1");
+        const auto fogReferencePs=CompileShader(m_Hybrid, shaderPath,"FogReferencePS","ps_5_1");
         fogPipeline.PS={fogReferencePs->GetBufferPointer(),fogReferencePs->GetBufferSize()};
         Check(m_Device->CreateGraphicsPipelineState(&fogPipeline,IID_PPV_ARGS(&m_FogReferenceState)),"Fog reference PSO failed.");
-        const auto fogComposeReferencePs=CompileShader(shaderPath,"FogComposeReferencePS","ps_5_1");
+        const auto fogComposeReferencePs=CompileShader(m_Hybrid, shaderPath,"FogComposeReferencePS","ps_5_1");
         fogPipeline.PS={fogComposeReferencePs->GetBufferPointer(),fogComposeReferencePs->GetBufferSize()};
         Check(m_Device->CreateGraphicsPipelineState(&fogPipeline,IID_PPV_ARGS(&m_FogComposeReferenceState)),"Fog compose reference PSO failed.");
-        {const auto precipitationPs=CompileShader(shaderPath,"PrecipitationPS","ps_5_1");fogBlend.BlendEnable=TRUE;fogBlend.SrcBlend=D3D12_BLEND_ONE;fogBlend.DestBlend=D3D12_BLEND_INV_SRC_ALPHA;
+        {const auto precipitationPs=CompileShader(m_Hybrid, shaderPath,"PrecipitationPS","ps_5_1");fogBlend.BlendEnable=TRUE;fogBlend.SrcBlend=D3D12_BLEND_ONE;fogBlend.DestBlend=D3D12_BLEND_INV_SRC_ALPHA;
          fogPipeline.PS={precipitationPs->GetBufferPointer(),precipitationPs->GetBufferSize()};Check(m_Device->CreateGraphicsPipelineState(&fogPipeline,IID_PPV_ARGS(&m_PrecipitationState)),"Precipitation PSO failed.");
          fogBlend.SrcBlend=D3D12_BLEND_ONE;fogBlend.DestBlend=D3D12_BLEND_SRC_ALPHA;fogBlend.BlendEnable=FALSE;}
         auto aoPipeline = skyPipeline;
         aoPipeline.DSVFormat = DXGI_FORMAT_UNKNOWN;
         aoPipeline.RTVFormats[0] = DXGI_FORMAT_R16_FLOAT;
-        const auto aoPs = CompileShader(shaderPath,"SsaoPS","ps_5_1");
+        const auto aoPs = CompileShader(m_Hybrid, shaderPath,"SsaoPS","ps_5_1");
         aoPipeline.PS = {aoPs->GetBufferPointer(),aoPs->GetBufferSize()};
         Check(m_Device->CreateGraphicsPipelineState(&aoPipeline,IID_PPV_ARGS(m_AoState.GetAddressOf())),"AO PSO failed.");
-        const auto aoBlurPs = CompileShader(shaderPath,"SsaoBlurPS","ps_5_1");
+        const auto aoBlurPs = CompileShader(m_Hybrid, shaderPath,"SsaoBlurPS","ps_5_1");
         aoPipeline.PS = {aoBlurPs->GetBufferPointer(),aoBlurPs->GetBufferSize()};
         Check(m_Device->CreateGraphicsPipelineState(&aoPipeline,IID_PPV_ARGS(m_AoBlurState.GetAddressOf())),"AO blur PSO failed.");
-        const auto aoDebugPs = CompileShader(shaderPath,"SsaoDebugPS","ps_5_1");
+        const auto aoDebugPs = CompileShader(m_Hybrid, shaderPath,"SsaoDebugPS","ps_5_1");
         aoPipeline.PS = {aoDebugPs->GetBufferPointer(),aoDebugPs->GetBufferSize()};
         aoPipeline.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
         Check(m_Device->CreateGraphicsPipelineState(&aoPipeline,IID_PPV_ARGS(m_AoDebugState.GetAddressOf())),"AO debug PSO failed.");
@@ -442,12 +453,12 @@ namespace e999
         shadowPipeline.RasterizerState.CullMode = pipeline.RasterizerState.CullMode;
         {
             // Depth / normal (+ motion) prepass: slim PrepassVS; alpha-masked materials clip, the rest get early depth.
-            const auto prepassVs = CompileShader(shaderPath, "PrepassVS", "vs_5_1");
+            const auto prepassVs = CompileShader(m_Hybrid, shaderPath, "PrepassVS", "vs_5_1");
             const char* entries[2][2] = {{"PrepassSolidPS", "PrepassSolidMotionPS"}, {"PrepassMaskPS", "PrepassMaskMotionPS"}};
             for (int mask = 0; mask < 2; ++mask)
                 for (int motion = 0; motion < 2; ++motion)
                 {
-                    const auto ps = CompileShader(shaderPath, entries[mask][motion], "ps_5_1");
+                    const auto ps = CompileShader(m_Hybrid, shaderPath, entries[mask][motion], "ps_5_1");
                     auto prepass = shadowPipeline;
                     prepass.VS = {prepassVs->GetBufferPointer(), prepassVs->GetBufferSize()};
                     prepass.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
@@ -461,7 +472,7 @@ namespace e999
                 }
         }
 
-        const auto motionPs = CompileShader(shaderPath, "MotionPS", "ps_5_1");
+        const auto motionPs = CompileShader(m_Hybrid, shaderPath, "MotionPS", "ps_5_1");
         auto motionPipeline = shadowPipeline;
         motionPipeline.NumRenderTargets = 1;
         motionPipeline.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -667,8 +678,8 @@ namespace e999
         Check(m_Device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
             IID_PPV_ARGS(m_PostRootSignature.GetAddressOf())), "Post-process root creation failed.");
         const auto postPath = shaderPath.parent_path() / L"PostProcess.hlsl";
-        const auto postVs = CompileShader(postPath, "PostVS", "vs_5_1");
-        const auto postPs = CompileShader(postPath, "PostPS", "ps_5_1");
+        const auto postVs = CompileShader(m_Hybrid, postPath, "PostVS", "vs_5_1");
+        const auto postPs = CompileShader(m_Hybrid, postPath, "PostPS", "ps_5_1");
         auto postPipeline = skyPipeline;
         postPipeline.pRootSignature = m_PostRootSignature.Get();
         postPipeline.VS = {postVs->GetBufferPointer(), postVs->GetBufferSize()};
@@ -677,10 +688,10 @@ namespace e999
         postPipeline.DSVFormat = DXGI_FORMAT_UNKNOWN;
         Check(m_Device->CreateGraphicsPipelineState(&postPipeline, IID_PPV_ARGS(m_PostState.GetAddressOf())),
             "Post-process pipeline creation failed.");
-        const auto extractPs = CompileShader(postPath, "BloomExtractPS", "ps_5_1");
-        const auto blurPs = CompileShader(postPath, "BloomBlurPS", "ps_5_1");
+        const auto extractPs = CompileShader(m_Hybrid, postPath, "BloomExtractPS", "ps_5_1");
+        const auto blurPs = CompileShader(m_Hybrid, postPath, "BloomBlurPS", "ps_5_1");
         postPipeline.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        const auto oitComposePs=CompileShader(postPath,"OitComposePS","ps_5_1");
+        const auto oitComposePs=CompileShader(m_Hybrid, postPath,"OitComposePS","ps_5_1");
         postPipeline.PS={oitComposePs->GetBufferPointer(),oitComposePs->GetBufferSize()};
         Check(m_Device->CreateGraphicsPipelineState(&postPipeline,IID_PPV_ARGS(m_OitComposeState.GetAddressOf())),"OIT composition failed.");
         postPipeline.PS = {extractPs->GetBufferPointer(), extractPs->GetBufferSize()};
@@ -706,7 +717,7 @@ namespace e999
             m_Device->CreateShaderResourceView(resource.Get(), &hdrSrv, bloomSrv);
             bloomRtv.ptr += m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         }
-        const auto meterPs = CompileShader(postPath, "MeterPS", "ps_5_1");
+        const auto meterPs = CompileShader(m_Hybrid, postPath, "MeterPS", "ps_5_1");
         postPipeline.RTVFormats[0] = DXGI_FORMAT_R32_FLOAT;
         postPipeline.PS = {meterPs->GetBufferPointer(), meterPs->GetBufferSize()};
         Check(m_Device->CreateGraphicsPipelineState(&postPipeline, IID_PPV_ARGS(m_MeterState.GetAddressOf())), "Exposure pipeline failed.");
@@ -730,7 +741,7 @@ namespace e999
         Check(m_Device->CreateCommittedResource(&readbackHeap, D3D12_HEAP_FLAG_NONE,
             &readback, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
             IID_PPV_ARGS(m_MeterReadback.GetAddressOf())), "Exposure readback failed.");
-        const auto taaPs = CompileShader(postPath, "TaaPS", "ps_5_1");
+        const auto taaPs = CompileShader(m_Hybrid, postPath, "TaaPS", "ps_5_1");
         postPipeline.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
         postPipeline.PS = {taaPs->GetBufferPointer(), taaPs->GetBufferSize()};
         Check(m_Device->CreateGraphicsPipelineState(&postPipeline,
@@ -858,7 +869,7 @@ namespace e999
     void D3D12Pipeline::EnsureDecalStates()
     {
         if (m_DecalState) return;
-        const auto main = CompileShader(m_ShaderPath, "PSMainDecals", "ps_5_1"), fast = CompileShader(m_ShaderPath, "FastDecalsPS", "ps_5_1");
+        const auto main = CompileShader(m_Hybrid, m_ShaderPath, "PSMainDecals", "ps_5_1"), fast = CompileShader(m_Hybrid, m_ShaderPath, "FastDecalsPS", "ps_5_1");
         const auto desc = ReflectionTargets(m_OpaqueDesc, true);
         const auto build = [&](ID3DBlob* ps, bool twoSided, bool reuse, Microsoft::WRL::ComPtr<ID3D12PipelineState>& state)
         {
@@ -1081,12 +1092,79 @@ namespace e999
         // the shadow maps, the camera passes (motion, prepass, SSAO, opaque, SSR, glass, blend), post, and the history
         // the next frame reads. The pass functions live in D3D12Raster*.cpp.
         (void)clearColor;
+        // Hybrid tier: refit the acceleration structure to this frame's transforms, poses, cloth and wind before the
+        // LOD swap (the rays always see the full-detail meshes; shaders push their origins off by the LOD error).
+        m_HybridFrame = false;
+        if (m_Hybrid && m_RayScene && m_RaySource == &scene && (m_HybridShadows || m_HybridAoRadius > 0 || m_HybridReflections))
+        {
+            try
+            {
+                m_RayScene->Update(list, scene, m_ActiveFrame, static_cast<float>(m_WindTime), m_WindEnabled);
+                D3D12_RESOURCE_BARRIER built{};
+                built.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                built.UAV.pResource = m_RayScene->GetResource();
+                list->ResourceBarrier(1, &built);
+                m_HybridFrame = m_RayScene->GetAddress() != 0;
+            }
+            catch (const std::exception& error)
+            {
+                Log::Info((std::string("Hybrid ray tracing disabled: ") + error.what()).c_str());
+                m_RayScene.reset(); m_RaySource = m_RayBuiltFor = nullptr; m_HybridFailed = true;
+            }
+        }
         RasterFrame f(list, backBuffer, rtv, scene, unjitteredViewProjection, cameraPosition);
         PrepareFrame(f);
         RecordShadows(f);
         RecordCameraPasses(f);
         if (!RecordPost(f)) return; // reflection probe capture ends after the lit HDR scene
         FinishFrame(f);
+    }
+
+    D3D12Pipeline::~D3D12Pipeline() = default;
+
+    bool D3D12Pipeline::HybridSupported(const D3D12Device& device)
+    {
+        if (const char* value = std::getenv("E999_HYBRID"); value && std::string(value) == "0") return false;
+        if (ForcedHardwareTier() >= 2) return false;
+        if (device.GetRaytracingTier() < D3D12_RAYTRACING_TIER_1_1) return false;
+        const auto& adapter = device.Adapter();
+        // GeForce GTX 10 / 16 expose DXR through the driver on shader cores: per-pixel rays would cost more than the frame.
+        if (adapter.vendorId == 0x10DE && adapter.name.find("GTX") != std::string::npos) return false;
+        return true;
+    }
+
+    bool D3D12Pipeline::PrepareHybrid(const D3D12Device& device, D3D12CommandContext& context, const Scene& scene)
+    {
+        m_RaySource = nullptr;
+        if (!m_Hybrid || m_HybridFailed || scene.GetObjects().empty()) return false;
+        if (m_RayScene && m_RayBuiltFor == &scene && m_RayScene->CanUpdate(scene, true)) { m_RaySource = &scene; return true; }
+        // A scene whose objects keep changing (spawning) is rebuilt at most once a second; frames between use the shadow
+        // maps and screen-space effects alone.
+        const auto now = std::chrono::steady_clock::now();
+        if (m_RayScene && now - m_RayBuildTime < std::chrono::seconds(1)) return false;
+        try
+        {
+            auto next = std::make_unique<D3D12RaytracingScene>();
+            m_RayBuildTime = now;
+            if (!next->Build(device, context, scene, true)) { m_RayScene.reset(); m_RayBuiltFor = nullptr; return false; }
+            m_RayScene = std::move(next); m_RayBuiltFor = m_RaySource = &scene;
+            return true;
+        }
+        catch (const std::exception& error)
+        {
+            Log::Info((std::string("Hybrid ray tracing unavailable for this scene: ") + error.what()).c_str());
+            m_RayScene.reset(); m_RayBuiltFor = nullptr; m_HybridFailed = true;
+            return false;
+        }
+    }
+
+    void D3D12Pipeline::ReleaseHybrid() { m_RayScene.reset(); m_RaySource = m_RayBuiltFor = nullptr; m_HybridFrame = false; }
+
+    UINT D3D12Pipeline::HybridInstances() const { return m_RayScene ? m_RayScene->GetInstanceCount() : 0; }
+
+    void D3D12Pipeline::BindHybrid(ID3D12GraphicsCommandList* list) const
+    {
+        if (m_HybridFrame) list->SetGraphicsRootShaderResourceView(14, m_RayScene->GetAddress());
     }
 }
 

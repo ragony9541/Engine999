@@ -9,9 +9,13 @@ graphics.preset = :auto   # 권장. GPU에 맞춰 :ultra / :high / :medium / :lo
 | preset | 렌더러 | 내용 | :auto가 고르는 PC |
 |---|---|---|---|
 | `:ultra` | RT | 경로 추적 GI, ReSTIR DI/GI, DLSS Quality + Ray Reconstruction | RTX 40 / 50 (전용 메모리 10 GiB 이상) |
-| `:high` | Raster | 모든 Raster 효과 + 미리 구운 조명 | RTX 20 / 30, Radeon, Arc 등 6 GiB 이상 |
+| `:high` | Raster | 모든 Raster 효과 + 미리 구운 조명, DXR 1.1 GPU는 Hybrid(ray traced 그림자·AO·반사) | RTX 20 / 30, Radeon, Arc 등 6 GiB 이상 |
 | `:medium` | Raster | SSR·AO 샘플 축소, 절반 해상도 안개 | 전용 메모리 6 GiB 미만 |
 | `:low` | Raster | SSR·GTAO·bloom·투과·로컬 그림자 끔 | 내장 그래픽 (2 GiB 미만), D3D12 feature level 12_0이 없는 GPU (legacy) |
+
+**RT(`:ultra`)는 DLSS Ray Reconstruction이 있을 때만 실행합니다.** RR이 없으면(NVIDIA RTX가 아님, DLSS 또는 RR 끔, RR이 실행 중 실패) 경로 추적 대신 **Hybrid Raster**(`graphics.raster.hybrid`: Raster + ray traced 그림자·AO·반사)로 실행합니다. NRD만으로는 경로 추적 화면의 직접광 그림자가 뭉개지기 때문입니다. 개발용 `E999_PT_WITHOUT_RR=1`은 RR 없이도 경로 추적 + NRD로 실행합니다.
+
+등급: RT + RR(RTX) → Hybrid Raster(DXR 1.1 GPU) → Raster(GTX 등 D3D12) → D3D11 Raster(feature level 12_0이 없는 GPU).
 
 모든 preset은 먼저 아래 목록의 값(**Engine999 표준 그래픽**, Worker.rb `STANDARD_RASTER` / `STANDARD_RT`)을 적용하고, 그 위에 자기 품질 값을 씁니다. 그래서 스크립트에 아래 줄이 하나도 없어도 화면은 이 표준 값으로 나옵니다. RT를 고른 PC가 DXR 1.1을 지원하지 않으면 Raster로 실행합니다.
 
@@ -50,6 +54,7 @@ def configure_graphics
   # 효과를 켜려면 해당 줄을 true로 변경. 강도/품질/거리 값은 숫자를 유지하세요.
   graphics.raster.ssao = false # SSAO. GTAO와 함께 켜기보다는 하나를 선택하세요.
   graphics.raster.gtao = true # GTAO 주변광 차폐 (반경 1.5 m). 켜면 ssao = false여도 AO가 적용됩니다.
+  graphics.raster.hybrid = true # Hybrid tier: Raster 위에 ray traced 그림자(태양·그림자 켠 로컬 조명, 부드러운 태양 반그림자), AO(반경 1 m, 켜진 AO를 대신함), 반사(화면에 보이는 반사 지점은 ray로 찾고, 그 밖은 probe/하늘). 조건: DXR 1.1 GPU(RTX 20 이상, Radeon RX 6000 이상, Arc). GTX와 D3D11 renderer, hardware tier low 이하에서는 자동으로 꺼집니다. alpha cut-out 물체의 그림자는 shadow map이 그대로 맡습니다. false = 순수 Raster.
   graphics.raster.ao_samples = 32 # SSAO 샘플: 16 / 32 / 64.
   graphics.raster.ssr = true # 화면 공간 반사 (화면 밖 물체는 반사 불가).
   graphics.raster.ssr_steps = 72 # SSR 탐색: 48 / 72.
