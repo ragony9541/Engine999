@@ -13,7 +13,7 @@ blocks=guide.scan(/^(<!-- run -->\n)?```ruby\n(.*?)^```/m)
 need(blocks.size>=10,'Guide lost its examples')
 blocks.each { |_,code| need(Ripper.sexp(code),"Guide example does not parse:\n#{code}") }
 
-services={'graphics'=>StudioGraphics,'physics'=>StudioPhysics,'input'=>StudioInput,'camera'=>StudioCamera,'scene'=>StudioScene,'debug'=>StudioDebug,'state'=>StudioState,'audio'=>StudioAudio,'ui'=>StudioUi,'animation'=>StudioAnimation,'skeletal'=>StudioSkeletal,'gameplay'=>StudioGameplay,'net'=>StudioNet,'sequencer'=>StudioSequencer,'nav'=>StudioNav,'fluid'=>StudioFluid}
+services={'graphics'=>StudioGraphics,'physics'=>StudioPhysics,'input'=>StudioInput,'camera'=>StudioCamera,'scene'=>StudioScene,'debug'=>StudioDebug,'state'=>StudioState,'audio'=>StudioAudio,'ui'=>StudioUi,'animation'=>StudioAnimation,'skeletal'=>StudioSkeletal,'gameplay'=>StudioGameplay,'net'=>StudioNet,'sequencer'=>StudioSequencer,'nav'=>StudioNav,'fluid'=>StudioFluid,'sprite'=>StudioSprite,'tilemap'=>StudioTilemap}
 guide.scan(/\b(#{services.keys.join('|')})\.([a-z_]+[?!]?)/).uniq.each do |service,name|
   klass=services[service]
   need(klass.method_defined?(name)||klass.method_defined?("#{name}="),"Guide names a missing call: #{service}.#{name}")

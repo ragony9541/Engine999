@@ -183,7 +183,7 @@ bool RubyRunner::TickRuby(AuthoringSession& session,double dt,std::string& log){
   auto node=std::find_if(session.objects.begin(),session.objects.end(),[id](auto& o){return o.id==id;});bool valid=!m_Preview&&bool(in)&&node!=session.objects.end()&&node->primitive==9;
   if(valid&&mode=="frame"){long long frame=-1;in>>frame;valid=bool(in)&&frame>=0&&frame<=1048575;if(valid){node->spriteFrame=unsigned(frame);node->animFps=0;}}
   else if(valid&&mode=="play"){long long first=-1,count=0;float fps=0;int loop=1;in>>first>>count>>fps>>loop;valid=bool(in)&&first>=0&&first<=1048575&&count>=1&&count<=1048575&&std::isfinite(fps)&&fps>0&&fps<=240&&(loop==0||loop==1);
-   if(valid){node->animFirst=unsigned(first);node->animCount=unsigned(count);node->animFps=fps;node->animLoop=loop==1;session.spriteStarts[id]=session.effects->time;}}
+   /* the same animation again keeps playing (scripts may call play every frame) */if(valid){const bool same=node->animFps==fps&&node->animFirst==unsigned(first)&&node->animCount==unsigned(count)&&node->animLoop==(loop==1)&&session.spriteStarts.count(id);node->animFirst=unsigned(first);node->animCount=unsigned(count);node->animFps=fps;node->animLoop=loop==1;if(!same)session.spriteStarts[id]=session.effects->time;}}
   else if(valid&&mode=="stop"){auto start=session.spriteStarts.find(id);node->spriteFrame=Scene2DBuilder::Frame(*node,session.effects->time,start==session.spriteStarts.end()?0.f:start->second);node->animFps=0;}
   else if(valid&&mode=="flip"){int x=-1,y=-1;in>>x>>y;valid=bool(in)&&x>=-1&&x<=1&&y>=-1&&y<=1;if(valid){if(x>=0)node->flipX=x==1;if(y>=0)node->flipY=y==1;}}
   else if(valid&&mode=="alpha"){float alpha=-1;in>>alpha;valid=bool(in)&&std::isfinite(alpha)&&alpha>=0&&alpha<=1;if(valid)node->spriteAlpha=alpha;}

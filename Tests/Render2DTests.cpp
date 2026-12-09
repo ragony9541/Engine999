@@ -3,7 +3,10 @@
 //   texture - a point-sampled 4x4 checker, flipped horizontally; a linear one keeps its colours in the middle.
 //   camera  - an orthographic camera moved and zoomed maps world units to the expected pixels; rotation turns a sprite.
 //   batch   - runs that share a texture become one draw; MaxSprites caps a frame.
+//   project - (argument: the Platformer2D template) project format 14 and .e999tilemap files round-trip, 2D nodes spawn on z = 0.
 #include "Engine/render2d/Sprite2D.h"
+#include "Engine/render2d/Tilemap.h"
+#include "Engine/authoring/ProjectDocument.h"
 #include "Engine/render2d/D3D11Renderer2D.h"
 #include "Engine/render2d/D3D12Renderer2D.h"
 #include "Engine/renderer/D3D11/D3D11Context.h"
@@ -197,10 +200,52 @@ namespace
     }
 }
 
-int main()
+int main(int argc, char** argv)
 {
     try
     {
+        // Project format 14 and tilemaps (CPU only).
+        if (argc > 1)
+        {
+            const std::filesystem::path file = std::filesystem::u8path(argv[1]);
+            ProjectDocument project;
+            project.Load(file);
+            const auto& s = project.session;
+            Need(s.scene2D && std::abs(s.background[2] - .95f) < 1e-4f, "template is not a 2D scene");
+            const AuthoringObject* player = nullptr; const AuthoringObject* level = nullptr; const AuthoringObject* camera = nullptr; unsigned coins = 0;
+            for (const auto& o : s.objects)
+            {
+                if (o.name == "Player") player = &o;
+                if (o.name == "Level") level = &o;
+                if (o.primitive == 6 && o.primaryCamera) camera = &o;
+                if (o.name.rfind("Coin", 0) == 0) ++coins;
+            }
+            Need(player && player->primitive == 9 && player->spriteColumns == 4 && player->spriteRows == 2 && player->sortLayer == 10 && player->script == "Player.rb", "template player");
+            Need(level && level->primitive == 10 && level->body == BodyType::Static && level->tilemap == "Assets/Tilemaps/Level.e999tilemap", "template level");
+            Need(camera && camera->orthoSize == 6 && camera->position[2] == -10 && coins == 10, "template camera / coins");
+            const auto text = project.Serialize();
+            Need(text.rfind("E999STUDIO 14\n", 0) == 0, "2D project is not written as format 14");
+            ProjectDocument again;
+            again.LoadText(text, file);
+            Need(again.session.objects == s.objects && again.session.scene2D && again.session.background == s.background && again.Serialize() == text, "format 14 round trip");
+            const auto map = TilemapData::Load(file.parent_path() / level->tilemap);
+            Need(map.columns == 84 && map.rows == 16 && map.Solid(12, 9) && !map.Solid(30, 9) && map.At(0, 0) == -1, "template tilemap");
+            const auto reparsed = TilemapData::Parse(map.Serialize());
+            Need(reparsed.tiles == map.tiles && reparsed.solid == map.solid && reparsed.tileset == map.tileset && !reparsed.SolidRuns().empty(), "tilemap round trip");
+            bool rejected = false;
+            try { TilemapData::Parse("E999TILEMAP 1\nsize 2 1\ndata\n0\n"); } catch (const std::exception&) { rejected = true; }
+            Need(rejected, "short tilemap data accepted");
+            // New 2D nodes: a spawn point keeps x / y and moves to z = 0 (cameras to z = -10, unrotated).
+            ProjectDocument fresh;
+            fresh.Empty();
+            fresh.SetScene2D(true);
+            const std::array<float, 3> at{ 2, 3, 7 }, turn{ .3f, .2f, .1f };
+            fresh.AddNode(9, &at);
+            Need(fresh.session.objects.back().position == std::array<float, 3>{ 2, 3, 0 }, "sprite spawn z");
+            fresh.AddNode(6, &at, &turn);
+            Need(fresh.session.objects.back().position == std::array<float, 3>{ 2, 3, -10 } && fresh.session.objects.back().rotation == std::array<float, 3>{ 0, 0, 0 }, "2D camera spawn");
+            std::cout << "Project format 14 / tilemap checks passed.\n";
+        }
         // Batching: sort is stable, runs of one texture merge, the cap drops the rest.
         {
             std::vector<Sprite2D> sprites;

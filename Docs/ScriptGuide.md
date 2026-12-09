@@ -351,6 +351,70 @@ def start
 end
 ```
 
+### 2D 게임
+
+**Scene → 2D scene**을 켜면 장면이 2D가 됩니다. 2D 장면에서는 다음처럼 바뀝니다.
+
+- 정사영 카메라로 그립니다. 카메라의 **Camera size**는 화면 높이의 절반을 월드 단위로 정합니다.
+- 배경은 단색입니다(**2D background colour...**).
+- 물리는 X/Y 평면에서만 움직입니다. Z 위치와 X/Y 축 회전은 잠깁니다.
+
+**Scene → Add → Sprite / Tilemap**으로 2D 물체를 넣습니다.
+
+| 물체 | Inspector에서 정하는 것 |
+|---|---|
+| Sprite | 이미지(Albedo), Fit image aspect, 스프라이트 시트 칸 수(Sheet frames), 프레임, 애니메이션, 피벗, 뒤집기, Pixel art(점 샘플링), 투명도, 그리기 순서(Layer, Order) |
+| Tilemap | `.e999tilemap` 파일(New tilemap...), Paint tiles로 클릭해서 칠하기 |
+
+- **크기**: Sprite는 Scale X×Y 월드 단위로 그려지고, Tilemap은 타일 하나가 Scale X×Y입니다. 16픽셀 타일을 1 단위로 두는 것이 기본입니다.
+- **충돌**: Tilemap에 Static 몸체를 주면 파일의 `solid` 목록에 있는 타일만 충돌합니다.
+- **그리기 순서**: Layer가 높은 쪽이, 같으면 Order가 높은 쪽이 위에 그려집니다.
+
+<!-- run -->
+```ruby
+# Player.rb (2D) - Player.png 시트는 4×2칸: 0-1 서기, 2 점프, 4-7 달리기
+def start
+  physics.body(entity.id, type: :dynamic, friction: 0, restitution: 0)
+  physics.capsule(entity.id, radius: 0.3, height: 0.9)
+  camera.follow(entity.id, offset: [0, 1, -10], collision: false)   # 2D 카메라는 z = -10에서 +Z를 봄
+  camera.size = 6                                                    # 화면 높이의 절반 (월드 단위)
+end
+
+def update(dt)
+  x = input.axis(:a, :d)
+  physics.move(entity.id, [x * 6, 0, 0])
+  physics.jump(entity.id, [0, 9, 0]) if input.pressed?(:space) && physics.grounded?(entity.id)
+  sprite.flip(entity, x: x < 0) if x != 0
+  if !physics.grounded?(entity.id) then sprite.frame(entity, 2)
+  elsif x != 0 then sprite.play(entity, first: 4, count: 4, fps: 12)
+  else sprite.play(entity, first: 0, count: 2, fps: 3)
+  end
+  tilemap.set(find('Coin'), 3, 2, -1) if input.pressed?(:e)   # 타일 (3열, 2행)을 비움
+end
+```
+
+| 할 일 | 쓸 것 |
+|---|---|
+| 프레임 고정 / 애니메이션 | `sprite.frame(id, n)`, `sprite.play(id, first:, count:, fps:, loop:)`, `sprite.stop(id)` |
+| 좌우·상하 뒤집기, 투명도, 그리기 순서 | `sprite.flip(id, x: true)`, `sprite.alpha(id, 0.5)`, `sprite.layer(id, 5, 0)` |
+| 타일 바꾸기 (부수기, 문 열기) | `tilemap.set(id, column, row, tile)` (-1 = 빈칸, 충돌도 바로 바뀜) |
+| 월드 좌표 → 타일 칸 | `tilemap.cell(point, origin: [x, y], size: [1, 1])` → `[column, row]` (origin = Tilemap 위치) |
+| 카메라 확대 / 축소 | `camera.size = 4` (작을수록 가까이) |
+
+`play`를 같은 값으로 다시 부르면 이어서 재생하므로 위 예제처럼 매 프레임 불러도 됩니다. 값이 다르면 그 애니메이션의 첫 프레임부터 시작합니다. 완성된 예는 새 프로젝트의 **2D platformer** 템플릿(`Scripts/Player.rb`)에 있습니다.
+
+`.e999tilemap`은 텍스트 파일입니다.
+
+```
+E999TILEMAP 1
+tileset "Assets/Sprites/Tiles.png"   타일 이미지 (프로젝트 폴더 기준)
+tile 16 16                           타일 한 칸의 픽셀 크기
+size 84 16                           열 수, 행 수 (각 1..4096)
+solid 0-4 6                          충돌하는 타일 번호
+data                                 위 행부터, 타일 번호 (왼쪽 위 칸부터 0, 1, 2 ..., -1 = 빈칸)
+```
+
+타일 (0, 0)의 왼쪽 위 모서리가 Tilemap 물체의 위치이고, 열은 +X, 행은 -Y로 늘어납니다.
 ### 미리 만든 동작 (Inspector > Behaviour)
 
 물체를 고르고 Inspector의 **Behaviour** 목록에서 고르면 예시 스크립트가 `Scripts/`에 복사되어 바로 붙습니다. 값은 Script values에서 조절하고, 스크립트는 프로젝트 것이므로 VS Code에서 마음대로 고쳐도 됩니다 (같은 이름 파일이 이미 있으면 덮어쓰지 않고 그 파일을 붙입니다).
