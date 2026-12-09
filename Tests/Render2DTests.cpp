@@ -4,7 +4,10 @@
 //   camera  - an orthographic camera moved and zoomed maps world units to the expected pixels; rotation turns a sprite.
 //   batch   - runs that share a texture become one draw; MaxSprites caps a frame.
 //   project - (argument: the Platformer2D template) project formats 14 / 15 and .e999tilemap files round-trip, 2D nodes
-//             spawn on z = 0, tile strokes undo, one-way tiles (CPU physics), 9-slice and parallax.
+//             spawn on z = 0, tile strokes undo, one-way tiles (CPU physics), 9-slice and parallax, format 16 2D lighting
+//             settings and the lights / shadow casters Scene2DBuilder collects.
+//   lighting - ambient plus a point light with falloff, a wall that throws a shadow, an unlit sprite, normal maps facing
+//             towards and away from the light; D3D12 and D3D11 agree.
 #include "Engine/render2d/Sprite2D.h"
 #include "Engine/render2d/Tilemap.h"
 #include "Engine/render2d/Scene2D.h"
@@ -83,13 +86,53 @@ namespace
         return frame;
     }
 
-    std::vector<unsigned char> RenderD3D12(unsigned& draws)
+    // Lit frame: a white floor over the view, ambient 0.1, a white point light at (-4, 0) with range 8 and a wall
+    // (occluder only, x 0..1, y -2..2). An unlit white sprite at (6, 6); 1 x 1 sprites with normal maps at (-7, 0)
+    // (facing away from the light, -X) and (-1, 3) (flat).
+    struct Textures { const Texture* checker; const Texture* away; const Texture* flat; };
+    Sprite2DFrame MakeLitFrame(const Textures& textures)
+    {
+        std::vector<Sprite2D> sprites, occluders;
+        sprites.push_back(Quad(0, 0, 16, 16, {1, 1, 1, 1}, 0, 0));
+        auto unlit = Quad(6, 6, 2, 2, {1, 1, 1, 1}, 1, 0);
+        unlit.lit = false;
+        sprites.push_back(unlit);
+        auto away = Quad(-7, 0, 1, 1, {1, 1, 1, 1}, 1, 1);
+        away.normal = textures.away;
+        sprites.push_back(away);
+        auto flat = Quad(-1, 3, 1, 1, {1, 1, 1, 1}, 1, 2);
+        flat.normal = textures.flat;
+        sprites.push_back(flat);
+        occluders.push_back(Quad(.5f, 0, 1, 4, {1, 1, 1, 1}, 0, 0));
+        Sprite2DFrame frame;
+        frame.clear[3] = 1;
+        Camera2D camera;
+        camera.halfHeight = 8;
+        frame.viewProjection = camera.ViewProjection(1);
+        frame.lit = true;
+        frame.ambient[0] = frame.ambient[1] = frame.ambient[2] = .1f;
+        Light2D light;
+        light.position[0] = -4; light.range = 8;
+        frame.lights.push_back(light);
+        const float rect[4]{-16, -16, 16, 16};
+        std::copy(rect, rect + 4, frame.shadowRect);
+        frame.shadowSize[0] = frame.shadowSize[1] = 512;
+        DirectX::XMStoreFloat4x4(&frame.shadowViewProjection, DirectX::XMMatrixOrthographicOffCenterLH(-16, 16, -16, 16, -1, 1));
+        frame.Build(sprites, &occluders);
+        return frame;
+    }
+
+    std::vector<std::uint8_t> Pixel(std::uint8_t r, std::uint8_t g, std::uint8_t b) { return {r, g, b, 255}; }
+
+    std::vector<unsigned char> RenderD3D12(unsigned& draws, bool lit = false)
     {
         D3D12Device device;
         D3D12CommandContext context(device);
         auto checker = std::make_shared<Texture>(device, context, 4, 4, Checker());
+        auto away = std::make_shared<Texture>(device, context, 1, 1, Pixel(0, 128, 128), TextureColorSpace::Linear);
+        auto flat = std::make_shared<Texture>(device, context, 1, 1, Pixel(128, 128, 255), TextureColorSpace::Linear);
         D3D12Renderer2D renderer(device, context);
-        const auto frame = MakeFrame(checker.get());
+        const auto frame = lit ? MakeLitFrame({checker.get(), away.get(), flat.get()}) : MakeFrame(checker.get());
         D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC desc{}; desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; desc.Width = desc.Height = Size; desc.DepthOrArraySize = desc.MipLevels = 1;
         desc.SampleDesc.Count = 1; desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
@@ -133,13 +176,15 @@ namespace
         return pixels;
     }
 
-    std::vector<unsigned char> RenderD3D11(unsigned& draws)
+    std::vector<unsigned char> RenderD3D11(unsigned& draws, bool lit = false)
     {
         D3D11Device device(true);
         D3D11Context context(device);
         auto checker = std::make_shared<Texture>(device, context, 4, 4, Checker());
+        auto away = std::make_shared<Texture>(device, context, 1, 1, Pixel(0, 128, 128), TextureColorSpace::Linear);
+        auto flat = std::make_shared<Texture>(device, context, 1, 1, Pixel(128, 128, 255), TextureColorSpace::Linear);
         D3D11Renderer2D renderer(device, context);
-        const auto frame = MakeFrame(checker.get());
+        const auto frame = lit ? MakeLitFrame({checker.get(), away.get(), flat.get()}) : MakeFrame(checker.get());
         D3D11_TEXTURE2D_DESC desc{}; desc.Width = desc.Height = Size; desc.MipLevels = desc.ArraySize = 1; desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
         desc.SampleDesc.Count = 1; desc.BindFlags = D3D11_BIND_RENDER_TARGET;
         ComPtr<ID3D11Texture2D> target; Check(device.GetDevice()->CreateTexture2D(&desc, nullptr, &target), "D3D11 target");
@@ -250,6 +295,87 @@ namespace
         std::cout << "9-slice / parallax passed.\n";
     }
 
+    // Linear light to the sRGB byte the target stores.
+    int Srgb(float linear)
+    {
+        linear = std::clamp(linear, 0.f, 1.f);
+        return int(std::lround(255 * (linear <= .0031308f ? linear * 12.92f : 1.055f * std::pow(linear, 1 / 2.4f) - .055f)));
+    }
+    float Falloff(float distance, float range) { const float f = 1 - distance * distance / (range * range); return f * f; }
+
+    void CheckLitImage(const std::vector<unsigned char>& image, const char* api)
+    {
+        const std::string where = std::string(" (") + api + ")";
+        const int ambient = Srgb(.1f), six = Srgb(.1f + Falloff(6, 8)), three = Srgb(.1f + Falloff(3, 8));
+        const auto check = [&](float x, float y, int expected, const char* what, int tolerance = 8)
+        {
+            const auto c = At(image, x, y);
+            Need(Near(c, {expected, expected, expected}, tolerance), std::string(what) + " " + Text(c) + " expected " + std::to_string(expected) + where);
+        };
+        check(-4 + .01f, .01f, 255, "at the light");
+        check(-4 + .06f, -3 + .06f, three, "3 units from the light");
+        check(-4 + .06f, 6 - .06f, six, "6 units, open");
+        check(2 + .06f, .06f, ambient, "6 units, behind the wall");
+        check(7.5f, -7.5f, ambient, "out of range");
+        check(6, 6, 255, "unlit sprite");
+        check(-7, 0, ambient, "normal map facing away from the light");
+        check(-1, 3, Srgb(.1f + Falloff(std::hypot(3.f, 3.f), 8)), "flat normal map", 10);
+    }
+
+    // Scene2DBuilder lighting: a point light and a spot light are collected, a light far away is not, a shadow-casting
+    // tilemap gives occluders over the grown view; ambient and lit2D / shadow2D round-trip in format 16.
+    void LightingProject(const std::filesystem::path& file)
+    {
+        D3D12Device device;
+        D3D12CommandContext context(device);
+        ProjectDocument doc;
+        doc.Load(file);
+        doc.session.assetRoot = file.parent_path();
+        Scene2DBuilder builder;
+        std::vector<Sprite2D> sprites, occluders;
+        Sprite2DFrame frame;
+        const std::array<float, 4> view{0, 0, 16, 12};
+        builder.Build(device, context, doc.session, view, 0, sprites, &frame, &occluders);
+        Need(!frame.lit && frame.lights.empty() && occluders.empty(), "template without lights is unlit");
+        const std::array<float, 3> close{8, 6, 0}, distant{500, 6, 0};
+        doc.AddNode(4, &close);
+        Need(doc.session.objects.back().position[2] == 0 && doc.session.objects.back().lightRange == 6, "2D point light defaults");
+        doc.AddNode(5, &close);
+        doc.AddNode(4, &distant);
+        doc.session.ambient2D = {.2f, .25f, .3f};
+        for (auto& o : doc.session.objects)
+        {
+            if (o.name == "Level") o.shadow2D = true;
+            if (o.name == "Cloud") o.lit2D = false;
+        }
+        builder.Build(device, context, doc.session, view, 0, sprites, &frame, &occluders);
+        Need(builder.LastError().empty(), "lit 2D build: " + builder.LastError());
+        Need(frame.lit && frame.lights.size() == 2 && builder.LastStats().lights == 2, "lights near the view: " + std::to_string(frame.lights.size()));
+        Need(frame.lights[1].spot == 1 && std::abs(frame.lights[1].direction[0] - 1) < 1e-4f, "spot light points along +X");
+        Need(!occluders.empty() && frame.shadowSize[0] > 0 && frame.shadowRect[0] < view[0] && frame.shadowRect[2] > view[2], "tilemap shadow casters");
+        Need(std::abs(frame.ambient[0] - SrgbToLinear(.2f)) < 1e-5f, "ambient is linear");
+        const bool cloudUnlit = std::any_of(sprites.begin(), sprites.end(), [](const Sprite2D& s) { return !s.lit; });
+        Need(cloudUnlit, "unlit cloud sprites");
+        const auto text = doc.Serialize();
+        Need(text.rfind("E999STUDIO 16\n", 0) == 0, "lighting settings are not written as format 16");
+        ProjectDocument again;
+        again.LoadText(text, file);
+        Need(again.session.objects == doc.session.objects && again.session.ambient2D == doc.session.ambient2D && again.Serialize() == text, "format 16 round trip");
+        // E999_LIT_SAVE=<file in a copy of the template folder>: also writes a lit night version for a look check.
+        if (const char* save = std::getenv("E999_LIT_SAVE"))
+        {
+            doc.session.ambient2D = {.18f, .2f, .32f};
+            for (float x : {3.f, 14.f, 24.f, 36.f})
+            {
+                const std::array<float, 3> at{x, 3, 0};
+                doc.AddNode(4, &at);
+                doc.session.objects.back().lightRange = 7;
+            }
+            doc.Save(std::filesystem::u8path(save));
+        }
+        std::cout << "2D lighting project checks passed.\n";
+    }
+
     void CheckImage(const std::vector<unsigned char>& image, const char* api)
     {
         const std::string where = std::string(" (") + api + ")";
@@ -348,6 +474,7 @@ int main(int argc, char** argv)
             std::cout << "Project format 15 / tilemap / paint undo checks passed.\n";
             OneWayPhysics(folder);
             SliceAndParallax(file.parent_path());
+            LightingProject(file);
         }
         // Batching: sort is stable, runs of one texture merge, the cap drops the rest.
         {
@@ -373,7 +500,17 @@ int main(int argc, char** argv)
         for (std::size_t i = 0; i < d3d12.size(); ++i) if (i % 4 != 3) difference += std::abs(int(d3d12[i]) - int(d3d11[i]));
         difference /= double(Size * Size * 3);
         Need(difference < .5, "D3D11 2D image differs from D3D12 by " + std::to_string(difference));
-        std::cout << "Render2DTests passed (D3D12 / D3D11 difference " << difference << ", " << draws12 << " draws)\n";
+        unsigned lit12 = 0, lit11 = 0;
+        const auto litD3D12 = RenderD3D12(lit12, true);
+        const auto litD3D11 = RenderD3D11(lit11, true);
+        CheckLitImage(litD3D12, "D3D12");
+        CheckLitImage(litD3D11, "D3D11");
+        Need(lit12 == lit11 && lit12 == 5, "lit draw calls " + std::to_string(lit12) + " / " + std::to_string(lit11) + " (expected 1 occluder + 4 sprite batches)");
+        double litDifference = 0;
+        for (std::size_t i = 0; i < litD3D12.size(); ++i) if (i % 4 != 3) litDifference += std::abs(int(litD3D12[i]) - int(litD3D11[i]));
+        litDifference /= double(Size * Size * 3);
+        Need(litDifference < .5, "D3D11 lit 2D image differs from D3D12 by " + std::to_string(litDifference));
+        std::cout << "Render2DTests passed (D3D12 / D3D11 difference " << difference << ", lit " << litDifference << ", " << draws12 << " draws)\n";
         return 0;
     }
     catch (const std::exception& error)

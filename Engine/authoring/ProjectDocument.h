@@ -31,6 +31,8 @@ public:
  void AddNode(unsigned kind,const std::array<float,3>* position=nullptr,const std::array<float,3>* rotation=nullptr);void SetPrimaryCamera(std::uint64_t);
  // 2D scene mode and its background colour (sRGB 0..1), undoable.
  void SetScene2D(bool enabled,const std::array<float,3>* background=nullptr);
+ // 2D ambient light colour (sRGB 0..1, used when the 2D scene has lights), undoable.
+ void SetAmbient2D(const std::array<float,3>& ambient);
  void AddGroup(const std::vector<std::uint64_t>&);void SetParent(std::uint64_t,std::uint64_t);void Ungroup();
  void Empty();void AddModel(const std::string& relativePath);
  static bool AssetPath(const std::string&);
@@ -40,7 +42,7 @@ public:
  void ValidateAssets()const;
  bool UsesAsset(const std::string&)const;void RemapAsset(const std::string&,const std::string&);
 private:
- struct Snapshot {std::vector<AuthoringObject> objects;bool gallery=false;std::uint64_t selected=0;bool defaultLights=true;bool scene2D=false;std::array<float,3> background{.16f,.18f,.22f};std::string file,before,after;};
+ struct Snapshot {std::vector<AuthoringObject> objects;bool gallery=false;std::uint64_t selected=0;bool defaultLights=true;bool scene2D=false;std::array<float,3> background{.16f,.18f,.22f};std::array<float,3> ambient2D{.4f,.4f,.45f};std::string file,before,after;};
  void WriteAsset(const std::string& file,const std::string& text)const;
  std::vector<Snapshot> m_Undo,m_Redo;
  Snapshot m_Saved;

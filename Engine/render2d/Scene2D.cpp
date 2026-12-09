@@ -100,19 +100,19 @@ namespace e999
         return true;
     }
 
-    const Texture* Scene2DBuilder::Image(const GraphicsDevice& device, GraphicsContext& context, const std::filesystem::path& root, const std::string& reference)
+    const Texture* Scene2DBuilder::Image(const GraphicsDevice& device, GraphicsContext& context, const std::filesystem::path& root, const std::string& reference, bool linear)
     {
         if (!ProjectDocument::AssetPath(reference)) { if (m_Error.empty()) m_Error = "Invalid image reference: " + reference; return nullptr; }
         const auto path = root / std::filesystem::u8path(reference);
         std::error_code error;
         const auto time = std::filesystem::last_write_time(path, error);
-        auto& cached = m_Images[reference];
+        auto& cached = m_Images[linear ? reference + "\n" : reference];
         if (error) { if (m_Error.empty()) m_Error = "Missing image: " + reference; cached = {}; return nullptr; }
         if (cached.texture && cached.time == time) return cached.texture.get();
         try
         {
             const auto image = ImageData::Load(path);
-            cached.texture = std::make_shared<Texture>(device, context, image.width, image.height, image.pixels, TextureColorSpace::SRGB);
+            cached.texture = std::make_shared<Texture>(device, context, image.width, image.height, image.pixels, linear ? TextureColorSpace::Linear : TextureColorSpace::SRGB);
             cached.time = time;
         }
         catch (const std::exception& failure)
@@ -149,7 +149,7 @@ namespace e999
     }
 
     void Scene2DBuilder::Build(const GraphicsDevice& device, GraphicsContext& context, const AuthoringSession& session,
-        const std::array<float, 4>& view, float time, std::vector<Sprite2D>& out)
+        const std::array<float, 4>& view, float time, std::vector<Sprite2D>& out, Sprite2DFrame* lighting, std::vector<Sprite2D>* occluders)
     {
         m_Stats = {};
         m_Error.clear();
@@ -157,6 +157,71 @@ namespace e999
         hierarchy::WorldTable worlds(session.objects);
         std::size_t sequence = 0;
         const float cameraX = .5f * (view[0] + view[2]), cameraY = .5f * (view[1] + view[3]);
+        // Lights (point = primitive 4, spot = 5) on the sprite plane. The scene is lit when it has an enabled light;
+        // the lights that can reach the view are kept (nearest first) and the occlusion map covers the view grown by
+        // their reach, so a caster just outside the screen still throws its shadow in.
+        std::array<float, 4> shadowView = view;
+        bool casters = false;
+        if (lighting)
+        {
+            lighting->lit = false;
+            lighting->lights.clear();
+            lighting->shadowSize[0] = lighting->shadowSize[1] = 0;
+            for (int i = 0; i < 3; ++i) lighting->ambient[i] = SrgbToLinear(session.ambient2D[i]);
+            std::vector<std::pair<float, Light2D>> found;
+            float reach = 0;
+            for (auto& node : session.objects)
+            {
+                if ((node.primitive != 4 && node.primitive != 5) || !node.enabled) continue;
+                if (auto hint = session.runtimeHints.find(node.id); hint != session.runtimeHints.end() && hint->second.hidden) continue;
+                lighting->lit = true;
+                DirectX::XMFLOAT4X4 world;
+                DirectX::XMStoreFloat4x4(&world, worlds.World(node.id));
+                Light2D light;
+                light.position[0] = world._41;
+                light.position[1] = world._42;
+                light.range = std::max(node.lightRange, .01f);
+                if (!Overlaps(view, light.position[0], light.position[1], light.range)) continue;
+                light.shadow = node.castsShadow ? 1.f : 0.f;
+                for (int i = 0; i < 3; ++i) light.color[i] = SrgbToLinear(node.color[i]) * std::max(node.lightIntensity, 0.f);
+                if (node.primitive == 5)
+                {
+                    const float length = std::hypot(world._11, world._12);
+                    light.spot = 1;
+                    light.direction[0] = length > 0 ? world._11 / length : 1;
+                    light.direction[1] = length > 0 ? world._12 / length : 0;
+                    const float outer = std::clamp(node.outerAngle, 1.f, 179.f), inner = std::clamp(node.innerAngle, 0.f, outer);
+                    light.cosOuter = std::cos(outer * .5f * 3.14159265f / 180);
+                    light.cosInner = std::cos(inner * .5f * 3.14159265f / 180);
+                    if (light.cosInner <= light.cosOuter) light.cosInner = light.cosOuter + 1e-4f;
+                }
+                found.push_back({std::hypot(light.position[0] - cameraX, light.position[1] - cameraY), light});
+            }
+            std::stable_sort(found.begin(), found.end(), [](auto& a, auto& b) { return a.first < b.first; });
+            if (found.size() > Sprite2DFrame::MaxLights) found.resize(Sprite2DFrame::MaxLights);
+            for (auto& [distance, light] : found)
+            {
+                lighting->lights.push_back(light);
+                if (light.shadow > 0) reach = std::max(reach, light.range);
+            }
+            m_Stats.lights = unsigned(lighting->lights.size());
+            if (occluders && reach > 0)
+            {
+                const float w = view[2] - view[0], h = view[3] - view[1];
+                reach = std::min(reach, std::max(w, h));
+                shadowView = {view[0] - reach, view[1] - reach, view[2] + reach, view[3] + reach};
+                const float sw = shadowView[2] - shadowView[0], sh = shadowView[3] - shadowView[1];
+                const float density = std::min({16.f, 2048.f / sw, 2048.f / sh}); // texels per world unit
+                lighting->shadowSize[0] = std::max(1u, unsigned(std::ceil(sw * density)));
+                lighting->shadowSize[1] = std::max(1u, unsigned(std::ceil(sh * density)));
+                std::copy(shadowView.begin(), shadowView.end(), lighting->shadowRect);
+                using namespace DirectX;
+                const auto projection = XMMatrixOrthographicOffCenterLH(shadowView[0], shadowView[2], shadowView[1], shadowView[3], -1, 1);
+                XMStoreFloat4x4(&lighting->shadowViewProjection, projection);
+                casters = true;
+            }
+        }
+        if (occluders) occluders->clear();
         for (auto& node : session.objects)
         {
             if ((node.primitive != 9 && node.primitive != 10) || !node.enabled) continue;
@@ -187,29 +252,39 @@ namespace e999
                 const float cy = world._42 + ox * instance.rotation[1] + oy * instance.rotation[0];
                 Hit hit{node.id, node.sortLayer, node.sortOrder, sequence++, {cx, cy}, {instance.rotation[0] * sx * .5f, instance.rotation[1] * sx * .5f}, {-instance.rotation[1] * sy * .5f, instance.rotation[0] * sy * .5f}};
                 m_Hits.push_back(hit);
-                if (!Overlaps(view, cx, cy, .5f * std::hypot(sx, sy))) { ++m_Stats.culled; continue; }
+                const bool seen = Overlaps(view, cx, cy, .5f * std::hypot(sx, sy));
+                const bool casts = casters && node.shadow2D && Overlaps(shadowView, cx, cy, .5f * std::hypot(sx, sy));
+                if (!seen && !casts) { ++m_Stats.culled; continue; }
                 if (!node.albedo.empty())
                 {
                     sprite.texture = Image(device, context, session.assetRoot, node.albedo);
                     if (!sprite.texture) { instance.color[0] = 1; instance.color[1] = 0; instance.color[2] = 1; }
                 }
+                sprite.lit = node.lit2D;
+                if (lighting && lighting->lit && node.lit2D && !node.normal.empty()) sprite.normal = Image(device, context, session.assetRoot, node.normal, true);
+                std::vector<Sprite2D>& target = seen ? out : *occluders;
+                const std::size_t firstPiece = target.size();
                 const unsigned columns = std::max(1u, node.spriteColumns), rows = std::max(1u, node.spriteRows);
                 const float start = [&] { auto found = session.spriteStarts.find(node.id); return found == session.spriteStarts.end() ? 0.f : found->second; }();
                 const unsigned frame = Frame(node, time, start);
                 const unsigned column = frame % columns, row = frame / columns;
                 float uv[4]{float(column) / columns, float(row) / rows, float(column + 1) / columns, float(row + 1) / rows};
                 if (node.Sliced() && sprite.texture)
+                    Slice(node, sprite, uv, columns, rows, sx, sy, target);
+                else
                 {
-                    Slice(node, sprite, uv, columns, rows, sx, sy, out);
-                    ++m_Stats.sprites;
-                    continue;
+                    Inset(uv, sprite.texture, sprite.pointSampling);
+                    if (node.flipX) std::swap(uv[0], uv[2]);
+                    if (node.flipY) std::swap(uv[1], uv[3]);
+                    std::copy(uv, uv + 4, instance.uv);
+                    target.push_back(sprite);
                 }
-                Inset(uv, sprite.texture, sprite.pointSampling);
-                if (node.flipX) std::swap(uv[0], uv[2]);
-                if (node.flipY) std::swap(uv[1], uv[3]);
-                std::copy(uv, uv + 4, instance.uv);
-                out.push_back(sprite);
-                ++m_Stats.sprites;
+                if (seen) ++m_Stats.sprites;
+                if (casts)
+                {
+                    if (seen) occluders->insert(occluders->end(), out.begin() + std::ptrdiff_t(firstPiece), out.end());
+                    m_Stats.occluders += unsigned(target.size() - firstPiece);
+                }
                 continue;
             }
             // Tilemap: tile (c, r) covers origin + ax * [c, c+1] - ay * [r, r+1].
@@ -241,20 +316,32 @@ namespace e999
             const float det = ax[0] * -ay[1] - (-ay[0]) * ax[1];
             if (std::abs(det) < 1e-12f) continue;
             float c0 = 1e30f, c1 = -1e30f, r0 = 1e30f, r1 = -1e30f;
-            for (int corner = 0; corner < 4; ++corner)
+            const auto range = [&](const std::array<float, 4>& rect, int (&cells)[4])
             {
-                const float px = (corner & 1 ? view[2] : view[0]) - origin[0], py = (corner & 2 ? view[3] : view[1]) - origin[1];
-                const float c = (px * -ay[1] - (-ay[0]) * py) / det, r = (ax[0] * py - ax[1] * px) / det;
-                c0 = std::min(c0, c); c1 = std::max(c1, c); r0 = std::min(r0, r); r1 = std::max(r1, r);
-            }
-            const int firstColumn = std::max(0, int(std::floor(c0))), lastColumn = std::min(int(map->columns) - 1, int(std::floor(c1)));
-            const int firstRow = std::max(0, int(std::floor(r0))), lastRow = std::min(int(map->rows) - 1, int(std::floor(r1)));
+                float c0 = 1e30f, c1 = -1e30f, r0 = 1e30f, r1 = -1e30f;
+                for (int corner = 0; corner < 4; ++corner)
+                {
+                    const float px = (corner & 1 ? rect[2] : rect[0]) - origin[0], py = (corner & 2 ? rect[3] : rect[1]) - origin[1];
+                    const float c = (px * -ay[1] - (-ay[0]) * py) / det, r = (ax[0] * py - ax[1] * px) / det;
+                    c0 = std::min(c0, c); c1 = std::max(c1, c); r0 = std::min(r0, r); r1 = std::max(r1, r);
+                }
+                cells[0] = std::max(0, int(std::floor(c0))); cells[1] = std::min(int(map->columns) - 1, int(std::floor(c1)));
+                cells[2] = std::max(0, int(std::floor(r0))); cells[3] = std::min(int(map->rows) - 1, int(std::floor(r1)));
+            };
+            int drawn[4], cast[4];
+            range(view, drawn);
+            const bool casts = casters && node.shadow2D;
+            if (casts) range(shadowView, cast);
+            else std::copy(drawn, drawn + 4, cast);
+            const int firstColumn = std::min(drawn[0], cast[0]), lastColumn = std::max(drawn[1], cast[1]);
+            const int firstRow = std::min(drawn[2], cast[2]), lastRow = std::max(drawn[3], cast[3]);
             const auto edits = session.tileEdits.find(node.id);
             Sprite2D tile;
             tile.layer = node.sortLayer;
             tile.order = node.sortOrder;
             tile.pointSampling = node.pixelArt;
             tile.texture = tileset;
+            tile.lit = node.lit2D;
             tile.instance.size[0] = sx; tile.instance.size[1] = sy;
             tile.instance.pivot[0] = 0; tile.instance.pivot[1] = 1;
             tile.instance.rotation[0] = std::cos(angle); tile.instance.rotation[1] = std::sin(angle);
@@ -266,6 +353,10 @@ namespace e999
                     if (edits != session.tileEdits.end())
                         if (auto edit = edits->second.find(std::uint32_t(r) * map->columns + std::uint32_t(c)); edit != edits->second.end()) index = edit->second;
                     if (index < 0 || unsigned(index) >= setColumns * setRows) continue;
+                    const bool seen = c >= drawn[0] && c <= drawn[1] && r >= drawn[2] && r <= drawn[3];
+                    const bool blocks = casts && c >= cast[0] && c <= cast[1] && r >= cast[2] && r <= cast[3] &&
+                        (map->solid.count(index) != 0 || map->oneWay.count(index) != 0);
+                    if (!seen && !blocks) continue;
                     if (out.size() >= Sprite2DFrame::MaxSprites) break;
                     tile.instance.position[0] = origin[0] + ax[0] * c - ay[0] * r;
                     tile.instance.position[1] = origin[1] + ax[1] * c - ay[1] * r;
@@ -273,8 +364,8 @@ namespace e999
                     float uv[4]{u * tileU, v * tileV, (u + 1) * tileU, (v + 1) * tileV};
                     Inset(uv, tileset, tile.pointSampling);
                     std::copy(uv, uv + 4, tile.instance.uv);
-                    out.push_back(tile);
-                    ++m_Stats.tiles;
+                    if (seen) { out.push_back(tile); ++m_Stats.tiles; }
+                    if (blocks && occluders->size() < Sprite2DFrame::MaxSprites) { occluders->push_back(tile); ++m_Stats.occluders; }
                 }
         }
     }

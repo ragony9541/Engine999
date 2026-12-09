@@ -755,6 +755,7 @@ if(E999_FXC)
     "Display:PSOverlay:ps_5_1"
     "Sprite2D:SpriteVS:vs_5_1"
     "Sprite2D:SpritePS:ps_5_1"
+    "Sprite2D:OccluderPS:ps_5_1"
     "Occlusion:ClearCS:cs_5_1"
     "Occlusion:HiZCS:cs_5_1"
     "Occlusion:HiZArrayCS:cs_5_1"

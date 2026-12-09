@@ -31,10 +31,16 @@ namespace e999
             std::size_t capacity = 0;
             ComPtr<ID3D12DescriptorHeap> heap;
             UINT descriptors = 0;
+            ComPtr<ID3D12Resource> lights;   // MaxLights Light2D, upload heap, persistently mapped
+            void* lightsMapped = nullptr;
+            ComPtr<ID3D12Resource> occlusion; // R8 occlusion map (PIXEL_SHADER_RESOURCE between frames)
+            ComPtr<ID3D12DescriptorHeap> occlusionRtv;
+            unsigned occlusionSize[2]{};
         };
+        void PrepareOcclusion(Slot& slot, unsigned width, unsigned height);
         ComPtr<ID3D12Device> m_Device;
         ComPtr<ID3D12RootSignature> m_Root;
-        ComPtr<ID3D12PipelineState> m_Sdr, m_Hdr;
+        ComPtr<ID3D12PipelineState> m_Sdr, m_Hdr, m_Occluder;
         std::shared_ptr<Texture> m_White;
         std::array<Slot, FrameSlots> m_Slots;
         UINT m_DescriptorSize = 0;

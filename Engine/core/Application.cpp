@@ -379,7 +379,7 @@ namespace e999
         AuthoredScene authoredBuilder;if(host.renderDevice&&host.residentAssets)authoredBuilder.SetResident(host.residentAssets);const Scene& authored=authoredBuilder.Get();std::uint64_t failedAuthoredRevision=0,authoredStructure=0;
         // 2D pipeline (V4): a 2D scene draws its sprite and tilemap nodes with the 2D renderer and an orthographic camera
         // (the camera node, the script camera in Run, or the editor's own 2D view in the preview) instead of raster / RT.
-        Scene2DBuilder builder2D;std::vector<Sprite2D> sprites2D;Sprite2DFrame frame2D;Camera2D editorCamera2D,camera2D;
+        Scene2DBuilder builder2D;std::vector<Sprite2D> sprites2D,occluders2D;Sprite2DFrame frame2D;Camera2D editorCamera2D,camera2D;
         std::unique_ptr<D3D12Renderer2D> renderer2D12;std::unique_ptr<D3D11Renderer2D> renderer2D11;std::string error2D;
         auto is2D=[&]{return host.authoring&&host.authoring->scene2D;};bool applied2D=false;
         // Tile painting stroke (editor preview): press to release paints every cell the cursor crosses into the selected
@@ -882,10 +882,10 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                 // editor overlay and game UI as for 3D. HDR output scales 1.0 to paper white.
                 const auto recordStart=std::chrono::steady_clock::now();const float aspect=float(renderWidth)/float(renderHeight);
                 std::array<float,4> view{};camera2D.Bounds(aspect,view[0],view[1],view[2],view[3]);sprites2D.clear();
-                builder2D.Build(device,context,*host.authoring,view,host.authoring->effects->time+(host.previewOnly?float(status.simulationSeconds):0.f),sprites2D);
+                builder2D.Build(device,context,*host.authoring,view,host.authoring->effects->time+(host.previewOnly?float(status.simulationSeconds):0.f),sprites2D,&frame2D,&occluders2D);
                 const bool hdr=display.IsHdr();const float paper=hdr?std::clamp(control.rtHdrPaperWhite,80.f,500.f)/80:1.f;
                 for(int i=0;i<3;++i)frame2D.clear[i]=SrgbToLinear(host.authoring->background[i])*paper;frame2D.clear[3]=1;frame2D.outputScale=paper;
-                frame2D.viewProjection=camera2D.ViewProjection(aspect);frame2D.Build(sprites2D);
+                frame2D.viewProjection=camera2D.ViewProjection(aspect);frame2D.Build(sprites2D,&occluders2D);
                 if(dx11){if(!renderer2D11)renderer2D11=std::make_unique<D3D11Renderer2D>(*dx11,context);renderer2D11->Draw(display.d11->Source(),renderWidth,renderHeight,frame2D);
                     display.d11->Present(swapChain.s11->GetBackBuffer());gameUi.Composite(swapChain.s11->GetRtv(),swapChain.s11->IsHdr());status.drawCalls2D=renderer2D11->LastDrawCalls();
                     d3d11RecordMilliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-recordStart).count();}

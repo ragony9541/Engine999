@@ -75,7 +75,7 @@ private:
  QComboBox* m_SpriteImage=nullptr;QComboBox* m_Tilemap=nullptr;QPushButton* m_NewTilemap=nullptr;QPushButton* m_FitImage=nullptr;QDoubleSpinBox* m_SpriteAlpha=nullptr;QDoubleSpinBox* m_Pivot[2]{};QDoubleSpinBox* m_AnimFps=nullptr;QDoubleSpinBox* m_OrthoSize=nullptr;
  QSpinBox* m_Columns=nullptr;QSpinBox* m_Rows=nullptr;QSpinBox* m_Frame=nullptr;QSpinBox* m_AnimFirst=nullptr;QSpinBox* m_AnimCount=nullptr;QSpinBox* m_SortLayer=nullptr;QSpinBox* m_SortOrder=nullptr;QSpinBox* m_PaintTile=nullptr;
  QCheckBox* m_FlipX=nullptr;QCheckBox* m_FlipY=nullptr;QCheckBox* m_PixelArt=nullptr;QCheckBox* m_AnimLoop=nullptr;QCheckBox* m_Paint=nullptr;QWidget* m_SheetRow=nullptr;QWidget* m_AnimRow=nullptr;QWidget* m_PivotRow=nullptr;QWidget* m_FlipRow=nullptr;QWidget* m_SortRow=nullptr;QWidget* m_PaintRow=nullptr;QAction* m_Scene2D=nullptr;
- QDoubleSpinBox* m_Parallax[2]{};QDoubleSpinBox* m_Slice[4]{};QDoubleSpinBox* m_SliceUnits=nullptr;QWidget* m_ParallaxRow=nullptr;QWidget* m_SliceRow=nullptr;
+ QDoubleSpinBox* m_Parallax[2]{};QDoubleSpinBox* m_Slice[4]{};QDoubleSpinBox* m_SliceUnits=nullptr;QWidget* m_ParallaxRow=nullptr;QWidget* m_SliceRow=nullptr;QCheckBox* m_Lit2D=nullptr;QCheckBox* m_Shadow2D=nullptr;QWidget* m_LightingRow=nullptr;
  void FitImage();void NewTilemap();
  QComboBox* m_AudioClip=nullptr;QDoubleSpinBox* m_AudioVolume=nullptr;QCheckBox* m_AudioLoop=nullptr;QCheckBox* m_AudioSpatial=nullptr;QCheckBox* m_AudioAutoplay=nullptr;QComboBox* m_AudioBus=nullptr;
  bool m_LivePending=false;bool m_Loading=false,m_Playing=false,m_Previewing=false;std::uint64_t m_InspectorRefresh=0,m_Revision=0,m_Structure=0,m_AssetsRevision=0,m_Selected=~std::uint64_t(0);std::filesystem::path m_Root;QString m_SelectedAsset;

@@ -20,10 +20,13 @@ namespace e999
     class Scene2DBuilder
     {
     public:
-        struct Stats { unsigned sprites = 0, tiles = 0, culled = 0; };
+        struct Stats { unsigned sprites = 0, tiles = 0, culled = 0, lights = 0, occluders = 0; };
         // view: world rectangle x0 y0 x1 y1. time: seconds on the effects clock (sprite animation).
+        // lighting / occluders (optional): fills the frame's lighting (ambient, lights near the view, occlusion-map rect)
+        // and the shadow casters over that rect.
         void Build(const GraphicsDevice& device, GraphicsContext& context, const AuthoringSession& session,
-            const std::array<float, 4>& view, float time, std::vector<Sprite2D>& out);
+            const std::array<float, 4>& view, float time, std::vector<Sprite2D>& out,
+            Sprite2DFrame* lighting = nullptr, std::vector<Sprite2D>* occluders = nullptr);
         // Topmost node drawn by the last Build under a world point (editor click selection); 0 = none.
         std::uint64_t Pick(float x, float y) const;
         const Stats& LastStats() const { return m_Stats; }
@@ -41,7 +44,8 @@ namespace e999
         struct CachedMap { std::filesystem::file_time_type time{}; std::shared_ptr<const TilemapData> map; };
         // A drawn node for picking: its quad (centre, half axes) and draw order.
         struct Hit { std::uint64_t id = 0; int layer = 0, order = 0; std::size_t sequence = 0; float center[2]{}, axisX[2]{}, axisY[2]{}; };
-        const Texture* Image(const GraphicsDevice&, GraphicsContext&, const std::filesystem::path& root, const std::string& reference);
+        // linear: data images (normal maps) skip the sRGB decode and are cached apart from colour use of the same file.
+        const Texture* Image(const GraphicsDevice&, GraphicsContext&, const std::filesystem::path& root, const std::string& reference, bool linear = false);
         std::shared_ptr<const TilemapData> Map(const std::filesystem::path& root, const std::string& reference);
         std::map<std::string, CachedImage> m_Images;
         std::map<std::string, CachedMap> m_Maps;

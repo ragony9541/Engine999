@@ -4,10 +4,11 @@
 
 namespace e999
 {
-    void Sprite2DFrame::Build(std::vector<Sprite2D>& sprites)
+    void Sprite2DFrame::Build(std::vector<Sprite2D>& sprites, const std::vector<Sprite2D>* occluders)
     {
         instances.clear();
         batches.clear();
+        occluderBatches.clear();
         dropped = 0;
         std::stable_sort(sprites.begin(), sprites.end(), [](const Sprite2D& a, const Sprite2D& b)
         {
@@ -19,11 +20,43 @@ namespace e999
         for (std::size_t i = 0; i < count; ++i)
         {
             const auto& sprite = sprites[i];
-            if (batches.empty() || batches.back().texture != sprite.texture || batches.back().pointSampling != sprite.pointSampling)
-                batches.push_back({sprite.texture, sprite.pointSampling, std::uint32_t(instances.size()), 0});
+            const Texture* normal = lit && sprite.lit ? sprite.normal : nullptr;
+            const bool spriteLit = lit && sprite.lit;
+            if (batches.empty() || batches.back().texture != sprite.texture || batches.back().pointSampling != sprite.pointSampling ||
+                batches.back().normal != normal || batches.back().lit != spriteLit)
+                batches.push_back({sprite.texture, normal, sprite.pointSampling, spriteLit, std::uint32_t(instances.size()), 0});
             instances.push_back(sprite.instance);
             ++batches.back().count;
         }
+        if (occluders && lit && shadowSize[0] && shadowSize[1])
+            for (std::size_t i = 0; i < occluders->size() && instances.size() < 2 * MaxSprites; ++i)
+            {
+                const auto& sprite = (*occluders)[i];
+                auto& list = occluderBatches;
+                if (list.empty() || list.back().texture != sprite.texture || list.back().pointSampling != sprite.pointSampling)
+                    list.push_back({sprite.texture, nullptr, sprite.pointSampling, false, std::uint32_t(instances.size()), 0});
+                instances.push_back(sprite.instance);
+                ++list.back().count;
+            }
+    }
+
+    Sprite2DFrame::Constants Sprite2DFrame::BatchConstants(const Sprite2DBatch& batch, bool occluder) const
+    {
+        static_assert(sizeof(Constants) == 128, "Sprite2D.hlsl cbuffer Frame layout");
+        Constants values{};
+        values.viewProjection = occluder ? shadowViewProjection : viewProjection;
+        values.baseInstance = batch.first;
+        values.pointSampling = batch.pointSampling ? 1u : 0u;
+        values.outputScale = outputScale;
+        values.lit = !occluder && batch.lit ? 1u : 0u;
+        values.lightCount = values.lit ? std::uint32_t(std::min(lights.size(), MaxLights)) : 0u;
+        values.hasNormal = values.lit && batch.normal ? 1u : 0u;
+        values.lightHeight = 1;
+        values.penetration = .4f;
+        for (int i = 0; i < 3; ++i) values.ambient[i] = ambient[i];
+        if (shadowSize[0] && shadowSize[1] && !occluderBatches.empty())
+            for (int i = 0; i < 4; ++i) values.shadowRect[i] = shadowRect[i];
+        return values;
     }
 
     DirectX::XMFLOAT4X4 Camera2D::ViewProjection(float aspect) const

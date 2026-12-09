@@ -363,14 +363,16 @@ end
 
 | 물체 | Inspector에서 정하는 것 |
 |---|---|
-| Sprite | 이미지(Albedo), Fit image aspect, 스프라이트 시트 칸 수(Sheet frames), 프레임, 애니메이션, 피벗, 뒤집기, Pixel art(점 샘플링), 투명도, 그리기 순서(Layer, Order), Parallax, 9-slice |
-| Tilemap | `.e999tilemap` 파일(New tilemap...), Paint tiles로 클릭·드래그해서 칠하기(Ctrl+Z로 한 획씩 되돌림), Parallax |
+| Sprite | 이미지(Albedo), Normal map, Fit image aspect, 스프라이트 시트 칸 수(Sheet frames), 프레임, 애니메이션, 피벗, 뒤집기, Pixel art(점 샘플링), 투명도, 그리기 순서(Layer, Order), Parallax, 9-slice, 2D light(Lit, Casts shadow) |
+| Tilemap | `.e999tilemap` 파일(New tilemap...), Paint tiles로 클릭·드래그해서 칠하기(Ctrl+Z로 한 획씩 되돌림), Parallax, 2D light(Lit, Casts shadow) |
+| Point light / Spot light | 2D 장면에서는 2D 조명입니다. 색, 밝기(Intensity), 거리(Range), Spot 각도, 그림자(Casts shadow). Spot은 +X를 비추고 Rotation Z로 돌립니다 |
 
 - **크기**: Sprite는 Scale X×Y 월드 단위로 그려지고, Tilemap은 타일 하나가 Scale X×Y입니다. 16픽셀 타일을 1 단위로 두는 것이 기본입니다.
 - **충돌**: Tilemap에 Static 몸체를 주면 파일의 `solid` 목록에 있는 타일만 충돌합니다. `oneway` 목록의 타일은 one-way 발판입니다. 위에 설 수 있고, 아래에서 점프하거나 옆에서 걸어 들어오면 통과합니다.
 - **Parallax**: 카메라를 따라 움직이는 비율입니다. 1이면 보통, 0.5면 먼 배경, 0이면 화면에 고정(하늘)입니다. 그림에만 적용되고 물리 위치는 그대로입니다.
 - **9-slice**: Sprite 이미지의 테두리 폭(L, R, T, B, 픽셀)을 주면 모서리는 크기를 유지하고 가장자리와 가운데만 늘어납니다. 모서리 크기는 `px/unit`(월드 1 단위당 이미지 픽셀, 기본 16)로 정해집니다. 창, 패널, 길이가 다른 발판에 씁니다.
 - **그리기 순서**: Layer가 높은 쪽이, 같으면 Order가 높은 쪽이 위에 그려집니다.
+- **조명**: 2D 장면에 조명이 하나라도 있으면 Lit인 Sprite와 Tilemap은 ambient 색(2D 메뉴의 2D ambient light...)과 닿는 조명의 합으로 그려집니다. Casts shadow를 켠 물체가 빛을 막습니다. 스크립트에서 조명을 움직이려면 조명 물체를 `find`로 찾아 위치를 바꾸세요.
 
 <!-- run -->
 ```ruby
