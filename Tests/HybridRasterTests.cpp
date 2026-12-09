@@ -36,11 +36,11 @@ namespace
     void Check(HRESULT result, const char* what) { if (FAILED(result)) throw std::runtime_error(what); }
     void Need(bool ok, const std::string& message) { if (!ok) throw std::runtime_error(message); }
 
-    struct Options { bool hybrid = false, rays = false, ao = false, glossy = false; };
+    struct Options { bool hybrid = false, rays = false, ao = false, glossy = false, above = false; };
     // Towards the sun: shadows fall to -X / +Z, to the right of the box from the camera.
     const DirectX::XMFLOAT3 SunDirection{0.44f, 0.88f, -0.176f};
 
-    Scene MakeScene(const GraphicsDevice& device, GraphicsContext& context, bool glossy)
+    Scene MakeScene(const GraphicsDevice& device, GraphicsContext& context, bool glossy, bool above)
     {
         auto cube = std::make_shared<Mesh>(device, context, std::vector<MeshVertex>(CubeMesh::Vertices.begin(), CubeMesh::Vertices.end()),
             std::vector<std::uint16_t>(CubeMesh::Indices.begin(), CubeMesh::Indices.end()));
@@ -70,6 +70,17 @@ namespace
         panel.material.alphaMasked = true;
         panel.material.doubleSided = true;
         scene.Add(panel);
+        if (above)
+        {
+            // A red bar above the top of the view: only the floor reflection shows it (SSR has nothing on screen to find).
+            SceneObject bar;
+            bar.mesh = cube;
+            bar.transform.position = {0, 3.2f, 4.5f};
+            bar.transform.scale = {8, 1.2f, 0.5f};
+            bar.material.baseColor = {0.9f, 0.05f, 0.05f, 1};
+            bar.material.emissiveColor = {3, 0.1f, 0.1f};
+            scene.Add(bar);
+        }
         return scene;
     }
 
@@ -79,7 +90,7 @@ namespace
     {
         D3D12Device device;
         D3D12CommandContext context(device);
-        Scene scene = MakeScene(device, context, options.glossy);
+        Scene scene = MakeScene(device, context, options.glossy, options.above);
         D3D12Pipeline pipeline(device, Size, Size, nullptr, options.hybrid);
         pipeline.SetTaaEnabled(false); pipeline.SetBloomEnabled(false); pipeline.SetFogEnabled(false);
         pipeline.SetAutoExposureEnabled(false); pipeline.SetExposureEV(0);
@@ -237,6 +248,37 @@ int main()
         const double reflection = MeanDifference(hybridGlossy, maps), screenReflection = MeanDifference(mapsGlossy, maps);
         std::cout << "glossy floor vs rough: SSR " << screenReflection << "/255, RT reflections " << reflection << "/255\n";
         Need(reflection > 1.0, "hybrid: glossy floor shows no reflections");
+        // Off-screen reflection: a red bar above the view shows in the glossy floor only with ray traced hit shading.
+        Camera low;
+        low.LookAt({0, 1.2f, -2.5f}, {0, -0.5f, 0.5f});
+        {
+            const auto vp = low.GetViewProjection(1);
+            DirectX::XMFLOAT4 clip;
+            DirectX::XMStoreFloat4(&clip, DirectX::XMVector4Transform(DirectX::XMVectorSet(0, 2.6f, 4.25f, 1), DirectX::XMLoadFloat4x4(&vp)));
+            Need(clip.w > 0 && clip.y / clip.w > 1, "test bar is on screen (test geometry)");
+        }
+        const Image ssrAbove = Render(low, {false, false, false, true, true});
+        const Image rtAbove = Render(low, {true, true, false, true, true});
+        if (const char* folder = std::getenv("E999_HYBRID_SAVE"))
+        {
+            SavePng(std::filesystem::path(folder) / "above_ssr.png", ssrAbove.pixels);
+            SavePng(std::filesystem::path(folder) / "above_rt.png", rtAbove.pixels);
+        }
+        // Red excess over green over the whole image (the bar shows only as a band in the floor beside the box).
+        auto redExcess = [](const Image& image)
+        {
+            double sum = 0;
+            for (unsigned y = 0; y < Size; ++y)
+                for (unsigned x = 0; x < Size; ++x)
+                {
+                    const auto* q = image.pixels.data() + (y * Size + x) * 4;
+                    sum += double(q[0]) - double(q[1]);
+                }
+            return sum / (Size * Size);
+        };
+        const double ssrRed = redExcess(ssrAbove), rtRed = redExcess(rtAbove);
+        std::cout << "red bar above the view in the floor: SSR " << ssrRed << ", RT hit shading " << rtRed << " (red minus green)\n";
+        Need(rtRed > ssrRed + 5, "hybrid: reflections of objects off screen are missing (hit shading)");
         std::cout << "HybridRasterTests passed\n";
         return 0;
     }

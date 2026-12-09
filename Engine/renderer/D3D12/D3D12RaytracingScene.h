@@ -44,6 +44,8 @@ namespace e999
         void SetView(const DirectX::XMFLOAT3& eye,float projectionScale){m_ViewEye=eye;m_ViewScale=projectionScale;}
         struct IndexSource{ID3D12Resource* resource=nullptr;UINT count=0;DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;};
         IndexSource Indices(UINT mesh)const;
+        // Bind-pose vertices (MeshVertex, 96 bytes) of a mesh: hybrid raster hit shading reads normals and UVs here.
+        ID3D12Resource* BindPoseVertices(UINT mesh)const{return mesh<m_Meshes.size()&&!m_CurveMeshes[mesh]?SourceVertexResource(mesh):nullptr;}
         UINT LodInstances()const;UINT LodTriangles()const;UINT64 LodRebuilds()const{return m_LodRebuilds;}
 
     private:

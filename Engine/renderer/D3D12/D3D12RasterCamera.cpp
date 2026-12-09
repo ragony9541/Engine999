@@ -294,7 +294,7 @@ namespace e999
             list->SetGraphicsRootDescriptorTable(5, sceneHandle);
             auto reflectionHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
             reflectionHandle.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * m_ReflectionDescriptor;
-            list->SetGraphicsRootDescriptorTable(13, reflectionHandle);
+            list->SetGraphicsRootDescriptorTable(13, reflectionHandle); BindHybridGeometry(list); // RT reflection hit shading
             list->SetPipelineState(m_SsrComposeState.Get());
             list->DrawInstanced(3, 1, 0, 0);
             resetBindings();

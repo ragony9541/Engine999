@@ -206,7 +206,11 @@ namespace e999
         D3D12_DESCRIPTOR_RANGE reflectionRange = range;
         reflectionRange.BaseShaderRegister = 21;
         reflectionRange.NumDescriptors = 3;
-        D3D12_ROOT_PARAMETER extended[15];
+        // Hybrid hit shading: mesh vertices (space3) and indices (space4) as unbounded tables, hit materials (t41).
+        D3D12_DESCRIPTOR_RANGE hybridVertexRange = range, hybridIndexRange = range;
+        hybridVertexRange.NumDescriptors = hybridIndexRange.NumDescriptors = ~0u;
+        hybridVertexRange.RegisterSpace = 3; hybridIndexRange.RegisterSpace = 4;
+        D3D12_ROOT_PARAMETER extended[18];
         std::copy(std::begin(parameters), std::end(parameters), extended);
         extended[11] = parameters[1];
         extended[11].DescriptorTable.pDescriptorRanges = &decalRange;
@@ -220,7 +224,13 @@ namespace e999
         extended[14].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
         extended[14].Descriptor.ShaderRegister = 40;
         extended[14].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        root.NumParameters = 15;
+        extended[15] = parameters[1];
+        extended[15].DescriptorTable.pDescriptorRanges = &hybridVertexRange;
+        extended[16] = parameters[1];
+        extended[16].DescriptorTable.pDescriptorRanges = &hybridIndexRange;
+        extended[17] = extended[14];
+        extended[17].Descriptor.ShaderRegister = 41;
+        root.NumParameters = 18;
         root.pParameters = extended;
         root.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
         Microsoft::WRL::ComPtr<ID3DBlob> serialized;
@@ -939,7 +949,7 @@ namespace e999
         const bool hdri = m_Environment.IsHdriEnabled();
         // Compare with the cached textures in place first: copying ~100k shared pointers every frame
         // (atomic reference counts) cost about a millisecond on 9000-object scenes.
-        if (m_TextureDescriptorsReady && m_CachedHdri == hdri
+        if (m_TextureDescriptorsReady && m_CachedHdri == hdri && m_HybridDescriptorsFor == m_RayScene.get()
             && m_CachedTextures.size() == scene.GetObjects().size()*MaterialDescriptors + scene.GetProjectedDecals().size()*2)
         {
             const std::shared_ptr<const Texture>* cached = m_CachedTextures.data();
@@ -980,14 +990,14 @@ namespace e999
             descriptorTextures.push_back(decal.albedoTexture);
             descriptorTextures.push_back(decal.normalTexture);
         }
-        if (m_TextureDescriptorsReady && m_CachedHdri == hdri && m_CachedTextures == descriptorTextures) return;
+        if (m_TextureDescriptorsReady && m_CachedHdri == hdri && m_HybridDescriptorsFor == m_RayScene.get() && m_CachedTextures == descriptorTextures) return;
         // SRV descriptors do not own their resources. Retain the exact probe
         // versions until this frame slot's fence retires before rewriting them.
         auto& environments=m_FrameEnvironments[m_ActiveFrame];
         environments.clear();
         environments.push_back(m_Environment);
         for (const auto& probe:m_ObjectProbes) if(probe) environments.push_back(*probe);
-        m_BakedDescriptor = static_cast<UINT>(scene.GetObjects().size()) * MaterialDescriptors + 11 + static_cast<UINT>(m_ObjectProbes.size())*3; m_DecalDescriptor = m_BakedDescriptor + 3; m_ReflectionDescriptor = m_DecalDescriptor + DecalMapDescriptors; const UINT required = m_ReflectionDescriptor + 3;
+        m_BakedDescriptor = static_cast<UINT>(scene.GetObjects().size()) * MaterialDescriptors + 11 + static_cast<UINT>(m_ObjectProbes.size())*3; m_DecalDescriptor = m_BakedDescriptor + 3; m_ReflectionDescriptor = m_DecalDescriptor + DecalMapDescriptors; m_HybridDescriptor = m_ReflectionDescriptor + 3; m_HybridMeshes = m_RayScene ? m_RayScene->GetMeshCount() : 0; const UINT required = m_HybridDescriptor + 2 * std::max(m_HybridMeshes, 1u);
         if (m_ShadowSrvHeap->GetDesc().NumDescriptors < required)
         {
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
@@ -1077,6 +1087,20 @@ namespace e999
         {auto reflection=m_ShadowSrvHeap->GetCPUDescriptorHandleForHeapStart();reflection.ptr+=static_cast<SIZE_T>(m_SrvDescriptorSize)*m_ReflectionDescriptor;
          D3D12_SHADER_RESOURCE_VIEW_DESC view{};view.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;view.Texture2D.MipLevels=1;
          for(UINT i=0;i<3;++i){view.Format=ReflectionFormats[i];m_Device->CreateShaderResourceView(m_Reflection[i].Get(),&view,reflection);reflection.ptr+=m_SrvDescriptorSize;}}
+        // Hybrid hit shading: each ray traced mesh's bind-pose vertices (raw) and indices (typed), null views without a scene.
+        {auto hybrid=m_ShadowSrvHeap->GetCPUDescriptorHandleForHeapStart();hybrid.ptr+=static_cast<SIZE_T>(m_SrvDescriptorSize)*m_HybridDescriptor;
+         const UINT meshes=std::max(m_HybridMeshes,1u);
+         D3D12_SHADER_RESOURCE_VIEW_DESC view{};view.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+         for(UINT mesh=0;mesh<meshes;++mesh){
+          ID3D12Resource* vertices=m_RayScene&&mesh<m_HybridMeshes?m_RayScene->BindPoseVertices(mesh):nullptr;
+          view.Format=DXGI_FORMAT_R32_TYPELESS;view.Buffer.Flags=D3D12_BUFFER_SRV_FLAG_RAW;view.Buffer.NumElements=vertices?UINT(vertices->GetDesc().Width/4):1;
+          m_Device->CreateShaderResourceView(vertices,&view,hybrid);
+          auto indexHandle=hybrid;indexHandle.ptr+=static_cast<SIZE_T>(m_SrvDescriptorSize)*meshes;
+          const auto indices=m_RayScene&&mesh<m_HybridMeshes?m_RayScene->Indices(mesh):D3D12RaytracingScene::IndexSource{};
+          view.Format=indices.resource?indices.format:DXGI_FORMAT_R32_UINT;view.Buffer.Flags=D3D12_BUFFER_SRV_FLAG_NONE;view.Buffer.NumElements=indices.resource?indices.count:1;
+          m_Device->CreateShaderResourceView(indices.resource,&view,indexHandle);
+          hybrid.ptr+=m_SrvDescriptorSize;}
+         m_HybridDescriptorsFor=m_RayScene.get();}
         m_CachedTextures = std::move(descriptorTextures);
         m_CachedHdri = hdri;
         m_TextureDescriptorsReady = true;
@@ -1109,9 +1133,11 @@ namespace e999
             catch (const std::exception& error)
             {
                 Log::Info((std::string("Hybrid ray tracing disabled: ") + error.what()).c_str());
-                m_RayScene.reset(); m_RaySource = m_RayBuiltFor = nullptr; m_HybridFailed = true;
+                m_RetiredRayScene = std::move(m_RayScene); m_RaySource = m_RayBuiltFor = nullptr; m_HybridFailed = true;
             }
         }
+        m_HybridGeometry = m_HybridFrame && m_HybridReflections;
+        if (m_HybridGeometry) WriteHybridObjects(scene);
         RasterFrame f(list, backBuffer, rtv, scene, unjitteredViewProjection, cameraPosition);
         PrepareFrame(f);
         RecordShadows(f);
@@ -1147,7 +1173,7 @@ namespace e999
             auto next = std::make_unique<D3D12RaytracingScene>();
             m_RayBuildTime = now;
             if (!next->Build(device, context, scene, true)) { m_RayScene.reset(); m_RayBuiltFor = nullptr; return false; }
-            m_RayScene = std::move(next); m_RayBuiltFor = m_RaySource = &scene;
+            m_RetiredRayScene = std::move(m_RayScene); m_RayScene = std::move(next); m_RayBuiltFor = m_RaySource = &scene;
             return true;
         }
         catch (const std::exception& error)
@@ -1158,13 +1184,66 @@ namespace e999
         }
     }
 
-    void D3D12Pipeline::ReleaseHybrid() { m_RayScene.reset(); m_RaySource = m_RayBuiltFor = nullptr; m_HybridFrame = false; }
+    void D3D12Pipeline::ReleaseHybrid() { if (m_RayScene) m_RetiredRayScene = std::move(m_RayScene); m_RaySource = m_RayBuiltFor = nullptr; m_HybridFrame = m_HybridGeometry = false; }
 
     UINT D3D12Pipeline::HybridInstances() const { return m_RayScene ? m_RayScene->GetInstanceCount() : 0; }
 
     void D3D12Pipeline::BindHybrid(ID3D12GraphicsCommandList* list) const
     {
         if (m_HybridFrame) list->SetGraphicsRootShaderResourceView(14, m_RayScene->GetAddress());
+    }
+
+    // Hit materials for the reflection / GI rays, indexed by InstanceID (= scene object index, as the material maps):
+    // base colour, emission + roughness, UV scale, mesh table index, flags (1 albedo map, 4 mesh geometry readable,
+    // 4096 emission map), metallic. 64 bytes per object, rewritten each frame (editing changes materials in place).
+    void D3D12Pipeline::WriteHybridObjects(const Scene& scene)
+    {
+        struct HybridObjectGpu { DirectX::XMFLOAT4 color, emissiveRoughness; float uvScale[2]; UINT mesh, flags; DirectX::XMFLOAT4 options; };
+        static_assert(sizeof(HybridObjectGpu) == 64);
+        const auto& objects = scene.GetObjects();
+        const UINT64 bytes = std::max<UINT64>(objects.size(), 1) * sizeof(HybridObjectGpu);
+        auto& buffer = m_HybridObjects[m_ActiveFrame];
+        if (m_HybridObjectBytes[m_ActiveFrame] < bytes)
+        {
+            D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+            D3D12_RESOURCE_DESC desc{}; desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; desc.Width = bytes + bytes / 4; desc.Height = 1;
+            desc.DepthOrArraySize = desc.MipLevels = 1; desc.SampleDesc.Count = 1; desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            Check(m_Device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                IID_PPV_ARGS(buffer.ReleaseAndGetAddressOf())), "Hybrid hit material buffer creation failed.");
+            m_HybridObjectBytes[m_ActiveFrame] = desc.Width;
+        }
+        void* mapped = nullptr; const D3D12_RANGE none{0, 0};
+        Check(buffer->Map(0, &none, &mapped), "Hybrid hit material buffer map failed.");
+        auto* out = static_cast<HybridObjectGpu*>(mapped);
+        for (size_t i = 0; i < objects.size(); ++i)
+        {
+            const auto& m = objects[i].material;
+            const UINT mesh = m_RayScene->ObjectMeshIndex(static_cast<UINT>(i));
+            const bool geometry = mesh != UINT_MAX && m_RayScene->BindPoseVertices(mesh) != nullptr;
+            HybridObjectGpu o{};
+            o.color = m.baseColor;
+            o.emissiveRoughness = {m.emissiveColor.x, m.emissiveColor.y, m.emissiveColor.z, std::clamp(m.roughness, 0.045f, 1.0f)};
+            o.uvScale[0] = m.uvScale.x; o.uvScale[1] = m.uvScale.y;
+            o.mesh = geometry ? mesh : 0;
+            o.flags = (m.albedoTexture ? 1u : 0u) | (geometry ? 4u : 0u) | (m.emissiveTexture ? 4096u : 0u);
+            o.options = {std::clamp(m.metallic, 0.0f, 1.0f), 0, 0, 0};
+            out[i] = o;
+        }
+        buffer->Unmap(0, nullptr);
+    }
+
+    void D3D12Pipeline::BindHybridGeometry(ID3D12GraphicsCommandList* list) const
+    {
+        if (!m_HybridGeometry || m_HybridDescriptorsFor != m_RayScene.get()) return;
+        auto maps = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+        maps.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * 6; // material maps of object 0 (hit albedo / emission)
+        list->SetGraphicsRootDescriptorTable(2, maps);
+        auto table = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+        table.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * m_HybridDescriptor;
+        list->SetGraphicsRootDescriptorTable(15, table);
+        table.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * std::max(m_HybridMeshes, 1u);
+        list->SetGraphicsRootDescriptorTable(16, table);
+        list->SetGraphicsRootShaderResourceView(17, m_HybridObjects[m_ActiveFrame]->GetGPUVirtualAddress());
     }
 }
 

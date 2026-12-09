@@ -16,7 +16,7 @@ namespace e999
         if(endpoints.empty()||endpoints.size()%2||endpoints.size()>200000)throw std::invalid_argument("Native curves require 1..100000 endpoint pairs.");
         for(const auto& endpoint:endpoints){for(float position:endpoint.position)if(!std::isfinite(position))throw std::invalid_argument("Nonfinite native curve endpoint.");if(!std::isfinite(endpoint.uv[1])||endpoint.uv[1]<.00001f||endpoint.uv[1]>1)throw std::invalid_argument("Invalid native curve radius.");}
         for(size_t i=0;i<endpoints.size();i+=2){double lengthSquared=0;for(unsigned axis=0;axis<3;++axis){double delta=double(endpoints[i+1].position[axis])-endpoints[i].position[axis];lengthSquared+=delta*delta;}if(lengthSquared<1e-12)throw std::invalid_argument("Zero length native curve segment.");}
-        auto data=std::make_unique<D3D12Buffer>(device,context,endpoints.data(),UINT(endpoints.size()*sizeof(MeshVertex)),D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        auto data=std::make_unique<D3D12Buffer>(device,context,endpoints.data(),UINT(endpoints.size()*sizeof(MeshVertex)),D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         for(const auto& endpoint:endpoints){m_Min.x=std::min(m_Min.x,endpoint.position[0]-endpoint.uv[1]);m_Min.y=std::min(m_Min.y,endpoint.position[1]-endpoint.uv[1]);m_Min.z=std::min(m_Min.z,endpoint.position[2]-endpoint.uv[1]);m_Max.x=std::max(m_Max.x,endpoint.position[0]+endpoint.uv[1]);m_Max.y=std::max(m_Max.y,endpoint.position[1]+endpoint.uv[1]);m_Max.z=std::max(m_Max.z,endpoint.position[2]+endpoint.uv[1]);}
         m_NativeCurveVertices=std::move(data);
     }
@@ -57,8 +57,8 @@ namespace e999
         }
         const auto& d3d12 = D3D12Device::From(device);
         auto& list = D3D12CommandContext::From(context);
-        m_VertexBuffer = std::make_shared<const D3D12Buffer>(d3d12, list, vertices, vertexBytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        m_IndexBuffer = std::make_shared<const D3D12Buffer>(d3d12, list, indices, indexBytes, D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        m_VertexBuffer = std::make_shared<const D3D12Buffer>(d3d12, list, vertices, vertexBytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        m_IndexBuffer = std::make_shared<const D3D12Buffer>(d3d12, list, indices, indexBytes, D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
 
     Mesh::Mesh(const GraphicsDevice& device, GraphicsContext& context,
@@ -153,7 +153,7 @@ namespace e999
             if(m_HasMorphs)m_D3D11Morphs=D3D11Context::From(graphicsContext).CreateImmutableBuffer(vertices.data(),UINT(vertices.size()*sizeof(MorphVertex)),D3D11_BIND_VERTEX_BUFFER);
             return;}
         const auto& device=D3D12Device::From(graphicsDevice);auto& context=D3D12CommandContext::From(graphicsContext);
-        constexpr auto state=D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;m_HasMorphs=!vertices.empty();
+        constexpr auto state=D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;m_HasMorphs=!vertices.empty();
         if(m_HasMorphs){m_MorphBuffer=std::make_shared<D3D12Buffer>(device,context,vertices.data(),UINT(vertices.size()*sizeof(MorphVertex)),state);return;}
         // One zero buffer per device for every mesh without morphs (a level of 9000 meshes made 9000 of them).
         static std::mutex mutex;static std::map<ID3D12Device*,std::weak_ptr<const D3D12Buffer>> zeros;std::lock_guard lock(mutex);

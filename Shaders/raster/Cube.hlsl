@@ -154,6 +154,57 @@ float3 HybridOrigin(float3 position, float3 normal, float3 eye)
 {
     return position + normal * (0.01 + 0.0015 * length(position - eye));
 }
+// Hit materials (t41, by InstanceID = scene object index) and the meshes' bind-pose vertices (MeshVertex, 96 bytes:
+// position 0, normal 28, uv 40) and indices, for shading reflection hits the camera does not see.
+struct HybridObject { float4 color; float4 emissiveRoughness; float2 uvScale; uint mesh; uint flags; float4 options; };
+StructuredBuffer<HybridObject> hybridObjects : register(t41);
+ByteAddressBuffer hybridVertices[] : register(t0, space3);
+Buffer<uint> hybridIndices[] : register(t0, space4);
+struct HybridSurface { float3 position; float3 normal; float3 albedo; float3 emission; float roughness; float metallic; };
+// The closest opaque hit with its material; false on a miss. Skinned and cloth hits use their rest-pose normals.
+bool HybridTraceSurface(float3 origin, float3 direction, float distance, uint mask, out float t, out HybridSurface s)
+{
+    s = (HybridSurface)0; t = -1;
+    RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
+    RayDesc ray; ray.Origin = origin; ray.Direction = direction; ray.TMin = 0; ray.TMax = distance;
+    query.TraceRayInline(hybridScene, RAY_FLAG_NONE, mask, ray);
+    query.Proceed();
+    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+    t = query.CommittedRayT();
+    const uint id = query.CommittedInstanceID();
+    const HybridObject o = hybridObjects[id];
+    s.position = origin + direction * t;
+    s.normal = -direction;
+    float2 uv = 0;
+    [branch] if ((o.flags & 4u) != 0)
+    {
+        const uint mesh = o.mesh, primitive = query.CommittedPrimitiveIndex();
+        const uint i0 = hybridIndices[NonUniformResourceIndex(mesh)][primitive * 3], i1 = hybridIndices[NonUniformResourceIndex(mesh)][primitive * 3 + 1],
+            i2 = hybridIndices[NonUniformResourceIndex(mesh)][primitive * 3 + 2];
+        const float2 b = query.CommittedTriangleBarycentrics();
+        const float3 w = float3(1 - b.x - b.y, b.x, b.y);
+        const ByteAddressBuffer vertices = hybridVertices[NonUniformResourceIndex(mesh)];
+        const float3 n = asfloat(vertices.Load3(i0 * 96 + 28)) * w.x + asfloat(vertices.Load3(i1 * 96 + 28)) * w.y + asfloat(vertices.Load3(i2 * 96 + 28)) * w.z;
+        uv = asfloat(vertices.Load2(i0 * 96 + 40)) * w.x + asfloat(vertices.Load2(i1 * 96 + 40)) * w.y + asfloat(vertices.Load2(i2 * 96 + 40)) * w.z;
+        const float3 p0 = asfloat(vertices.Load3(i0 * 96)), p1 = asfloat(vertices.Load3(i1 * 96)), p2 = asfloat(vertices.Load3(i2 * 96));
+        const float3x3 toObject = (float3x3)query.CommittedWorldToObject3x4();
+        float3 geometric = mul(cross(p1 - p0, p2 - p0), toObject);
+        geometric = dot(geometric, geometric) > 1e-20 ? normalize(geometric) : -direction;
+        if (dot(geometric, direction) > 0) geometric = -geometric;
+        const float3 shading = mul(n, toObject);
+        s.normal = dot(shading, shading) > 1e-12 ? normalize(shading) : geometric;
+        if (dot(s.normal, geometric) < 0) s.normal = -s.normal;
+    }
+    // Texture detail falls off with distance (no ray cones): mip ~ log2 of the hit distance.
+    const float lod = clamp(log2(max(t, 0.5)) + 1, 0, 12);
+    s.albedo = o.color.rgb;
+    [branch] if ((o.flags & 1u) != 0) s.albedo *= materialMaps[NonUniformResourceIndex(id * 12)].SampleLevel(albedoSampler, uv * o.uvScale, lod).rgb;
+    s.emission = max(o.emissiveRoughness.rgb, 0);
+    [branch] if ((o.flags & 4096u) != 0) s.emission *= materialMaps[NonUniformResourceIndex(id * 12 + 4)].SampleLevel(albedoSampler, uv * o.uvScale, lod).rgb;
+    s.roughness = o.emissiveRoughness.w;
+    s.metallic = o.options.x;
+    return true;
+}
 // A direction inside a cone of half angle radius around axis (uniform over the disc, xi in 0..1).
 float3 HybridCone(float3 axis, float radius, float2 xi)
 {
@@ -1686,23 +1737,52 @@ OpaqueOutput FastDecalsPS(PixelInput input, bool frontFace : SV_IsFrontFace)
 // Hybrid reflection: one ray finds the exact hit (also behind other surfaces and toward the camera, where the screen
 // march guesses or fails); a hit the camera sees takes its lit colour from the scene, any other hit or a miss keeps the
 // probe / sky reflection already in the image.
+// Light at a reflection hit the camera does not see: emission, sky or baked light, the sun with a ray traced shadow and a
+// rough environment reflection for metals. No local lights, fog or second bounce.
+float3 HybridHitLight(HybridSurface s, float3 direction)
+{
+    const float3 n = s.normal, v = -direction;
+    float3 irradiance;
+    if (!BakedIrradiance(s.position, n, irradiance)) irradiance = irradianceMap.SampleLevel(environmentSampler, n, 0).rgb * cascadeOptions.y;
+    float3 result = s.emission + irradiance * s.albedo * (1 - s.metallic);
+    const float3 f0 = lerp(float3(0.04, 0.04, 0.04), s.albedo, s.metallic);
+    result += environmentMap.SampleLevel(environmentSampler, reflect(direction, n), s.roughness * 6).rgb * (cascadeOptions.w > 0.5 ? 1 : cascadeOptions.y) * f0;
+    [branch] if (cascadeOptions.z > 0 && dot(n, sunLight.xyz) > 0)
+    {
+        const float3 origin = s.position + n * (0.02 + 0.0015 * length(s.position - skyCameraPosition.xyz));
+        if (HybridHit(origin, sunLight.xyz, 5000, 2, true) < 0)
+            result += EvaluateCharacter(s.albedo, s.roughness, s.metallic, n, v, sunLight.xyz, 0.04, 0, 0) * 3.0 * cascadeOptions.z * sunTint.rgb;
+    }
+    return result;
+}
 float4 HybridReflection(float3 position, float3 normal, float3 ray, float roughness, float facing)
 {
     if (roughness >= 0.65 || facing <= 0.02) return 0;
-    const float hit = HybridHit(HybridOrigin(position, normal, skyCameraPosition.xyz), ray, 500, 1, false);
-    if (hit < 0) return 0;
-    const float3 surface = HybridOrigin(position, normal, skyCameraPosition.xyz) + ray * hit;
+    const float3 origin = HybridOrigin(position, normal, skyCameraPosition.xyz);
+    float hit; HybridSurface surfaceHit;
+    if (!HybridTraceSurface(origin, ray, 500, 1, hit, surfaceHit)) return 0;
+    const float fade = 1 - smoothstep(0.35, 0.65, roughness);
+    const float3 surface = surfaceHit.position;
     const float4 projected = mul(float4(surface, 1), frameViewProjection);
-    if (projected.w <= 0) return 0;
-    const float2 uv = projected.xy / projected.w * float2(0.5, -0.5) + 0.5;
-    if (any(uv <= 0) || any(uv >= 1)) return 0;
-    uint width, height;
-    sceneColor.GetDimensions(width, height);
-    // The camera must see this hit: its view depth matches the depth buffer there.
-    const float seen = LoadGeometry(int3(min(int2(uv * float2(width, height)), int2(width - 1, height - 1)), 0)).z;
-    if (abs(seen - projected.w) > max(0.05, projected.w * 0.02)) return 0;
-    const float edge = min(min(uv.x, uv.y), min(1 - uv.x, 1 - uv.y));
-    return ReflectionGather(position, normal, ray, roughness, uv, hit, 0, smoothstep(0, 0.05, edge) * (1 - smoothstep(0.35, 0.65, roughness)));
+    if (projected.w > 0)
+    {
+        const float2 uv = projected.xy / projected.w * float2(0.5, -0.5) + 0.5;
+        if (all(uv > 0) && all(uv < 1))
+        {
+            uint width, height;
+            sceneColor.GetDimensions(width, height);
+            // The camera sees this hit (its view depth matches the depth buffer there): take the lit colour from the image.
+            const float seen = LoadGeometry(int3(min(int2(uv * float2(width, height)), int2(width - 1, height - 1)), 0)).z;
+            const float edge = min(min(uv.x, uv.y), min(1 - uv.x, 1 - uv.y));
+            if (abs(seen - projected.w) <= max(0.05, projected.w * 0.02) && edge > 0.05)
+            {
+                const float4 gathered = ReflectionGather(position, normal, ray, roughness, uv, hit, 0, fade);
+                if (gathered.a > 0.5 * fade) return gathered;
+            }
+        }
+    }
+    // Off screen or hidden: shade the hit itself.
+    return float4(HybridHitLight(surfaceHit, ray), fade);
 }
 #endif
 // Screen-space reflections as one full-screen pass over the opaque pass's inputs (t21..t23) and the copied scene

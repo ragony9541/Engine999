@@ -108,6 +108,15 @@ namespace e999
         const Scene* m_RaySource = nullptr; // the scene DrawScene may refit (nullptr: no rays this frame)
         const Scene* m_RayBuiltFor = nullptr; std::chrono::steady_clock::time_point m_RayBuildTime{}; // rebuilds at most once a second
         void BindHybrid(ID3D12GraphicsCommandList* list) const;
+        // Hit shading (reflection / GI rays): mesh vertex (space3) and index (space4) tables in the scene heap at
+        // m_HybridDescriptor (written with the texture descriptors for the scene m_HybridDescriptorsFor), and per-object
+        // hit materials (t41, one upload buffer per frame). Root parameters 15..17; BindHybridGeometry sets them.
+        std::unique_ptr<D3D12RaytracingScene> m_RetiredRayScene; // kept one rebuild longer: frames in flight still read it
+        UINT m_HybridDescriptor = 0, m_HybridMeshes = 0; const D3D12RaytracingScene* m_HybridDescriptorsFor = nullptr;
+        std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, FrameCount> m_HybridObjects; std::array<UINT64, FrameCount> m_HybridObjectBytes{};
+        bool m_HybridGeometry = false; // this frame's hit tables are valid
+        void WriteHybridObjects(const Scene& scene);
+        void BindHybridGeometry(ID3D12GraphicsCommandList* list) const;
         unsigned m_PostFrame=0;DirectX::XMFLOAT4X4 m_RainRendered{};bool m_RainCacheValid=false;std::uint64_t m_RainSignature=0;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_PrecipitationState;
         Microsoft::WRL::ComPtr<ID3D12Resource> m_OitAccumulation, m_OitRevealage;
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_OitRtv, m_OitSrv;
