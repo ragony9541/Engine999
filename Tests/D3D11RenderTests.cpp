@@ -264,6 +264,9 @@ namespace
         }
         if (exposure) *exposure = pipeline.GetExposureEV();
         draws = pipeline.GetDrawCount();
+        // GTAO + TAA cases run screen-space GI on D3D11 as on D3D12 (the image comparison then covers it).
+        if (pipeline.IsGtaoEnabled() && pipeline.IsSsaoEnabled() && pipeline.IsTaaEnabled() && !pipeline.GiActive())
+            throw std::runtime_error("D3D11 screen-space GI did not run with GTAO and TAA");
         desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         ComPtr<ID3D11Texture2D> staging; Check(device.GetDevice()->CreateTexture2D(&desc, nullptr, &staging), "D3D11 staging");
         device.GetContext()->CopyResource(staging.Get(), target.Get());

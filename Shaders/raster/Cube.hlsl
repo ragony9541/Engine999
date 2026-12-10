@@ -138,8 +138,7 @@ float HybridNoise(float2 pixel, float salt)
 bool HybridShadowsOn() { return frac(hybridOptions.x * 0.5) >= 0.25; }
 bool HybridGiOn() { return frac(hybridOptions.x * 0.25) >= 0.375; }
 bool ScreenGiOn() { return hybridOptions.x >= 3.5; }
-#ifndef E999_D3D11
-// GI (D3D12): last frame's view-projection (reprojection), x = history valid, y = screen-space trace, z = previous
+// GI: last frame's view-projection (reprojection), x = history valid, y = screen-space trace, z = previous
 // colour valid; GI history / input (t42), the filtered result the camera pass reads (t43), half resolution,
 // rgb = irradiance / pi, a = view depth; last frame's lit HDR colour (t44, TAA output) for screen-space hits.
 cbuffer HybridFrame : register(b4)
@@ -147,9 +146,15 @@ cbuffer HybridFrame : register(b4)
     row_major float4x4 hybridPreviousViewProjection;
     float4 giOptions;
 };
+#ifdef E999_D3D11
+Texture2D<float4> giInput : register(t15); // D3D11: t36..t67 hold the decal maps
+Texture2D<float4> giFiltered : register(t16);
+Texture2D<float4> giPreviousColor : register(t17);
+#else
 Texture2D<float4> giInput : register(t42);
 Texture2D<float4> giFiltered : register(t43);
 Texture2D<float4> giPreviousColor : register(t44);
+#endif
 // The filtered GI at a full-resolution pixel: bilinear over the four nearest half-resolution texels, weighted by view depth
 // so silhouettes do not take light from the surface behind them.
 float3 HybridGiAt(float4 svPosition)
@@ -172,7 +177,6 @@ float3 HybridGiAt(float4 svPosition)
     }
     return sum / max(weightSum, 1e-8);
 }
-#endif
 #ifdef E999_HYBRID
 // Hybrid tier (V4): the DXIL build of these shaders (E999_HYBRID, SM 6.5) traces inline rays against the scene's
 // acceleration structure (t40). Rays skip non-opaque instances (alpha-tested and glass materials): those casters stay
@@ -1720,7 +1724,6 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool fastPass, out Reflect
     if (baked) { float3 bakedReflection; BakedIrradiance(input.worldPosition, reflected, bakedReflection);
         const float3 panorama = irradianceMap.SampleLevel(environmentSampler, reflected, 0).rgb * cascadeOptions.y;
         radiance *= min(bakedReflection / max(panorama, 1e-4), 16); irradiance = bakedLight; diffuseScale = 1; }
-#ifndef E999_D3D11
     // GI (opaque camera pass; ray traced in the hybrid tier, screen-space otherwise): the filtered one-bounce irradiance replaces the sky / baked light;
     // reflections are dimmed by GI against the sky light along the normal (rooms the panorama does not see into).
     [branch] if (HybridGiOn() && !fastPass && glassSettings.w != 1)
@@ -1737,7 +1740,6 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool fastPass, out Reflect
         if (!baked) radiance *= min(dot(gi, float3(0.2126, 0.7152, 0.0722)) / max(dot(sky, float3(0.2126, 0.7152, 0.0722)), 1e-4), 1);
         irradiance = gi; diffuseScale = 1;
     }
-#endif
     // Toon: flat sky light (mostly from above, so shadowed sides stay one shade) scaled by the shade setting.
     if(characterType==4){if(!baked)irradiance=lerp(irradiance,irradianceMap.SampleLevel(environmentSampler,float3(0,1,0),0).rgb,.7);irradiance*=(.4+1.2*characterSettings.y)*lerp(1,saturate(color.rgb*1.3+.15),.5);radiance*=.3;} // saturated anime shadow colour
     reflection.base = radiance;
@@ -1890,7 +1892,6 @@ float4 HybridReflection(float3 position, float3 normal, float3 ray, float roughn
 // Ray traced diffuse GI (hybrid tier), half resolution: one cosine-weighted ray per pixel, the hit lit by HybridHitLight
 // (its sky or baked light stands in for further bounces), sky irradiance on a miss; blended 1:9 with last frame's
 // reprojected result where the view depth agrees. HybridGiBlurPS then filters it by depth and normal.
-#ifndef E999_D3D11
 // Screen-space GI ray (raster tier without rays): march the depth buffer along the ray; a hit takes last frame's lit
 // colour at the reprojected hit point (the TAA output, so light keeps bouncing frame after frame), a miss the light the
 // raster tier already uses (baked irradiance at the pixel, or the sky along the ray), so a view with nothing to hit looks
@@ -1933,11 +1934,9 @@ float3 ScreenGiRadiance(float3 p, float3 n, float3 direction, float2 halfPixel, 
     }
     return missRadiance;
 }
-#endif
 
 float4 HybridGiPS(SkyInput input) : SV_TARGET
 {
-#ifndef E999_D3D11
     uint width, height;
     sceneDepth.GetDimensions(width, height);
     const int2 halfPixel = int2(input.position.xy);
@@ -1986,12 +1985,8 @@ float4 HybridGiPS(SkyInput input) : SV_TARGET
         }
     }
     return float4(lerp(history, radiance, weight), geometry.z);
-#else
-    return 0;
-#endif
 }float4 HybridGiBlurPS(SkyInput input) : SV_TARGET
 {
-#ifndef E999_D3D11
     const int2 pixel = int2(input.position.xy);
     uint fullWidth, fullHeight;
     aoGeometry.GetDimensions(fullWidth, fullHeight);
@@ -2016,9 +2011,6 @@ float4 HybridGiPS(SkyInput input) : SV_TARGET
         weightSum += weight;
     }
     return float4(sum / max(weightSum, 1e-5), center.z);
-#else
-    return 0;
-#endif
 }
 // Screen-space reflections as one full-screen pass over the opaque pass's inputs (t21..t23) and the copied scene
 // colour / depth: the same trace and blend the per-object reflection pass did, base + a * (hit - base reflection) * weight.

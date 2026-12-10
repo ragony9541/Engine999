@@ -43,6 +43,8 @@ namespace e999
         // Reads the exposure meter of an earlier frame when the GPU has finished it (never waits).
         void CompleteExposure() override;
         bool UsesConstantRing() const { return m_Context1 != nullptr; }
+        bool GiActive() const override { return m_GiFrame; }
+        bool ScreenGiActive() const override { return m_GiFrame; }
 
     private:
         template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
@@ -124,5 +126,14 @@ namespace e999
         std::uint64_t m_RainSignature = 0, m_LocalShadowSignature = 0;
         bool m_RainCacheValid = false;
         unsigned m_PostFrame = 0;
+        // Screen-space GI (as D3D12 without rays): half-resolution history pair + filtered result (t15..t16), last
+        // frame's TAA output (t17), HybridFrame constants (b4). Runs with GTAO and TAA.
+        std::array<Target, 3> m_Gi;
+        ComPtr<ID3D11PixelShader> m_GiPs, m_GiBlurPs;
+        ComPtr<ID3D11Buffer> m_GiBuffer;
+        unsigned m_GiCurrent = 0;
+        bool m_GiFrame = false, m_GiHistoryValid = false;
+        DirectX::XMFLOAT4X4 m_GiPreviousViewProjection{};
+        void RecordScreenGi();
     };
 }

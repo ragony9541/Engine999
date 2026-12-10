@@ -155,7 +155,8 @@ namespace e999
             {"FogComposePS", &m_FogComposePs}, {"FogReferencePS", &m_FogReferencePs}, {"FogComposeReferencePS", &m_FogComposeReferencePs},
             {"PrecipitationPS", &m_PrecipitationPs}, {"SsaoPS", &m_SsaoPs}, {"SsaoBlurPS", &m_SsaoBlurPs}, {"SsaoDebugPS", &m_SsaoDebugPs},
             {"MotionPS", &m_MotionPs}, {"PrepassSolidPS", &m_PrepassPs[0][0]}, {"PrepassSolidMotionPS", &m_PrepassPs[0][1]},
-            {"PrepassMaskPS", &m_PrepassPs[1][0]}, {"PrepassMaskMotionPS", &m_PrepassPs[1][1]}, {"ProbeFilterPS", &m_ProbeFilterPs}};
+            {"PrepassMaskPS", &m_PrepassPs[1][0]}, {"PrepassMaskMotionPS", &m_PrepassPs[1][1]}, {"ProbeFilterPS", &m_ProbeFilterPs},
+            {"HybridGiPS", &m_GiPs}, {"HybridGiBlurPS", &m_GiBlurPs}};
         for (const auto& [entry, shader] : cubeShaders) pixelShader(cube, entry, *shader);
         const std::pair<const char*, ComPtr<ID3D11PixelShader>*> postShaders[] = {
             {"PostPS", &m_PostPs}, {"BloomExtractPS", &m_BloomExtractPs}, {"BloomBlurPS", &m_BloomBlurPs},
@@ -279,6 +280,7 @@ namespace e999
         m_LightBuffer = DynamicConstants(m_Device, sizeof(RasterPlan::LightConstants));
         m_DecalBuffer = DynamicConstants(m_Device, sizeof(RasterPlan::ProjectedDecalConstants));
         m_PostBuffer = DynamicConstants(m_Device, sizeof(PostConstants));
+        m_GiBuffer = DynamicConstants(m_Device, 80);
         const MorphVertex zero{};
         D3D11_BUFFER_DESC morphs{};
         morphs.ByteWidth = sizeof(MorphVertex);
@@ -311,6 +313,8 @@ namespace e999
         m_AoGeometry = MakeTarget(m_Device, m_Width, m_Height, AoGeometryFormat);
         for (auto& ao : m_Ao) ao = MakeTarget(m_Device, halfWidth, halfHeight, DXGI_FORMAT_R16_FLOAT);
         m_HalfFogTarget = MakeTarget(m_Device, halfWidth, halfHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        for (auto& gi : m_Gi) gi = MakeTarget(m_Device, halfWidth, halfHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        m_GiHistoryValid = false;
         m_BloomWidth = std::max(1u, halfWidth);
         m_BloomHeight = std::max(1u, halfHeight);
         for (auto& bloom : m_Bloom) bloom = MakeTarget(m_Device, m_BloomWidth, m_BloomHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
@@ -810,6 +814,7 @@ namespace e999
                 m_Context->OMSetRenderTargets(0, nullptr, nullptr);
                 ID3D11ShaderResourceView* filteredView[1] = {m_Ao[1].srv.Get()};
                 m_Context->PSSetShaderResources(14, 1, filteredView);
+                if (m_GiFrame) RecordScreenGi(); // half-resolution viewport, depth / geometry / AO bound
                 m_Context->RSSetViewports(1, &viewport);
                 f.boundRaster = nullptr;
             }
@@ -1142,6 +1147,10 @@ namespace e999
             if (desc.Width != m_Width || desc.Height != m_Height) throw std::invalid_argument("Scene target dimensions do not match the HDR buffer.");
         }
         CompleteExposure(); // an earlier frame's meter, when the GPU has finished it
+        // Screen-space GI needs GTAO (geometry prepass) and TAA (last frame's output); decided before PlanView writes
+        // the lighting constants (hybridOptions).
+        m_GiFrame = m_ScreenGi && m_GtaoEnabled && m_SsaoEnabled && m_TaaEnabled && !m_ProbeCapture && m_GiPs && m_GiBlurPs;
+        if (!m_GiFrame) m_GiHistoryValid = false;
         Frame f(scene, unjitteredViewProjection, cameraPosition);
         PlanVisibility(f);
         CpuMark(f, 0);
@@ -1162,7 +1171,36 @@ namespace e999
         RecordCamera(f);
         RecordPost(f, target);
         FinishHistory(f);
+        m_GiPreviousViewProjection = unjitteredViewProjection; m_GiHistoryValid = m_GiFrame;
         if (m_TaaEnabled) m_TaaWrite = 1 - m_TaaWrite;
         CpuMark(f, 5);
+    }
+
+    // Screen-space GI, the D3D12 GI passes without rays: trace + temporal into this frame's history target (t15 = last
+    // frame's, t17 = last frame's TAA output), then the depth / normal filter into the result the opaque pass reads (t16).
+    void D3D11Pipeline::RecordScreenGi()
+    {
+        struct { DirectX::XMFLOAT4X4 previousViewProjection; DirectX::XMFLOAT4 options; } constants{
+            m_GiPreviousViewProjection, {m_GiHistoryValid ? 1.f : 0.f, 1.f, m_TaaHistoryValid ? 1.f : 0.f, 0.f}};
+        Upload(m_Context, m_GiBuffer.Get(), &constants, sizeof(constants));
+        ID3D11Buffer* buffer = m_GiBuffer.Get();
+        m_Context->PSSetConstantBuffers(4, 1, &buffer);
+        const unsigned previous = m_GiCurrent, current = m_GiCurrent ^ 1u;
+        ID3D11ShaderResourceView* none[3] = {};
+        m_Context->PSSetShaderResources(15, 3, none); // the filtered result and both histories become targets below
+        ID3D11RenderTargetView* target = m_Gi[current].rtv.Get();
+        m_Context->OMSetRenderTargets(1, &target, nullptr);
+        ID3D11ShaderResourceView* traceInputs[3] = {m_Gi[previous].srv.Get(), nullptr, m_TaaHistory[1 - m_TaaWrite].srv.Get()};
+        m_Context->PSSetShaderResources(15, 3, traceInputs);
+        FullScreen(m_GiPs.Get());
+        target = m_Gi[2].rtv.Get();
+        m_Context->OMSetRenderTargets(1, &target, nullptr);
+        ID3D11ShaderResourceView* filterInputs[3] = {m_Gi[current].srv.Get(), nullptr, nullptr};
+        m_Context->PSSetShaderResources(15, 3, filterInputs);
+        FullScreen(m_GiBlurPs.Get());
+        m_Context->OMSetRenderTargets(0, nullptr, nullptr);
+        ID3D11ShaderResourceView* result[3] = {nullptr, m_Gi[2].srv.Get(), nullptr};
+        m_Context->PSSetShaderResources(15, 3, result);
+        m_GiCurrent = current;
     }
 }
