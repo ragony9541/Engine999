@@ -30,7 +30,7 @@ PureRtNrcComposite.cso 9472
 PureRtNrcQuery.cso 1161407
 PureRtNrcSer.cso 1231294
 PureRtNrcUpdate.cso 768182
-PureRtNrdComposite.cso 7904
+PureRtNrdComposite.cso 9650
 PureRtNtc.cso 1492401
 PureRtPtFinal.cso 401241
 PureRtPtInitial.cso 148668
@@ -66,3 +66,6 @@ ClothCompute.cso 20186
 # 2026-11-22: RT face shadow map, procedural weave / pore detail ([loop] cells) and clear coat normal map:
 # GiSpatial, HistorySurface and Neural raised to current + 5%.
 # 2026-12-05: storm lightning (bolt and sky flash, +0.35% PureRt); exceeded entries set to actual x 1.005.
+# 2026-12-10: DI denoiser (direct light apart from NRD on the path without DLSS RR); composite adds DI, current + 5%.
+PureRtDiTemporal.cso 19530
+PureRtDiAtrous.cso 94600

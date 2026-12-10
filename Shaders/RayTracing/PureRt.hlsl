@@ -121,6 +121,15 @@ RWTexture2D<float4> motionBlurImage:register(u29);
 RWTexture2D<float4> volumeHistory:register(u30);
 RWTexture2D<float4> giWeights:register(u31);
 RWTexture2D<float4> nrcFactors:register(u32);
+// DI denoiser (Engine999, NRD path without DLSS RR): noisy demodulated direct light, history (rgb + length), two scratch pairs,
+// last frame's guide (normal, view Z).
+RWTexture2D<float4> diInDiffuse:register(u36);RWTexture2D<float4> diInSpecular:register(u37);
+RWTexture2D<float4> diHistoryDiffuse:register(u38);RWTexture2D<float4> diHistorySpecular:register(u39);
+RWTexture2D<float4> diADiffuse:register(u40);RWTexture2D<float4> diASpecular:register(u41);
+RWTexture2D<float4> diBDiffuse:register(u42);RWTexture2D<float4> diBSpecular:register(u43);
+RWTexture2D<float4> diPreviousGuide:register(u44);
+// Luminance moments of the noisy input (diffuse mean, mean square, specular mean, mean square): last frame's and this frame's.
+RWTexture2D<float4> diPreviousMoments:register(u45);RWTexture2D<float4> diMoments:register(u46);
 cbuffer BloomDispatch : register(b1){uint bloomLevel;};
 float Random(inout uint state) {
     state ^= state << 13; state ^= state >> 17; state ^= state << 5;
@@ -430,6 +439,8 @@ static bool rtIndirectLights=false;
 // floor is the light's mirror image, so it is DLSS RR's specular hit distance where no specular ray was
 // traced; with 0 RR moved highlights with the floor and they tore and trailed while the camera moved.
 static float rtLightSpecularPeak=0,rtLightSpecularDistance=0;
+// Primary direct lighting (diffuse / specular) of the last TraceImage call: the DI denoiser gets it apart from NRD (indirect only).
+static float3 rtPrimaryDirectDiffuse=0,rtPrimaryDirectSpecular=0;
 void NoteLightHighlight(float3 specular,float distance){const float peak=dot(specular,float3(.2126,.7152,.0722));if(peak>rtLightSpecularPeak){rtLightSpecularPeak=peak;rtLightSpecularDistance=distance;}}
 // The list is the point's light-grid cell when the scene has more than RT_FULL_LIGHT_LOOP lights, so a point
 // reached by at most 32 of 10000 lights is still shaded exactly.
@@ -895,6 +906,7 @@ uint flags=(uint)o.uvMesh.w;
 #if E999_NRC_SHADER
     giDiffuseFraction=primaryDiffuseFraction;
 #endif
+    rtPrimaryDirectDiffuse=max(primaryDiffuse,0);rtPrimaryDirectSpecular=max(primarySpecularRadiance,0);
     float3 indirect=radiance-primaryDiffuse-primarySpecularRadiance-primaryEmission;diffuseRadiance=max(primaryDiffuse+primaryDiffuseFraction*indirect,0);specularRadiance=max(primarySpecularRadiance+(1-primaryDiffuseFraction)*indirect,0);
     if(nrdOptions.x<.5&&rtLightSpecularPeak>0)specularDistance=rtLightSpecularDistance;
     return min(radiance,10000);
@@ -951,12 +963,14 @@ void Main(uint3 dispatch : SV_DispatchThreadID) {
     nrcFactors[pixel]=float4(saturate(giFraction),surfaceTransmission);
 #endif
     if(giOptions.z>.5)giWeights[pixel]=float4(giFraction,surfaceTransmission);
-    if(nrdOptions.x>.5&&!ptPrimary){float fogTransmission=exp(-fogOptions.x*max(primaryDistance-fogOptions.y,0));diffuseRadiance*=fogTransmission;specularRadiance*=fogTransmission;bool opaque=primaryId!=0&&objects[primaryId-1].emissionGlass.w<.5;nrdDiffuse[pixel]=RELAX_FrontEnd_PackRadianceAndHitDist(diffuseRadiance/max(diffuseGuide,1e-4),diffuseDistance,true);nrdSpecular[pixel]=RELAX_FrontEnd_PackRadianceAndHitDist(specularRadiance/max(specularGuide,1e-4),specularDistance,true);nrdViewZ[pixel]=opaque?primaryDistance*max(dot(ray.Direction,cameraForward.xyz),.001):10000;nrdResidual[pixel]=float4(VolumeResidual(pixel,opaque?color-diffuseRadiance-specularRadiance:color),opaque?1:0);}
+    if(nrdOptions.x>.5&&!ptPrimary){float fogTransmission=exp(-fogOptions.x*max(primaryDistance-fogOptions.y,0));diffuseRadiance*=fogTransmission;specularRadiance*=fogTransmission;bool opaque=primaryId!=0&&objects[primaryId-1].emissionGlass.w<.5;/* nrdOptions.y: direct light goes to the DI denoiser (sharp shadows), NRD gets the indirect rest. */const bool splitDi=nrdOptions.y>.5&&opaque;const float3 directDiffuse=splitDi?min(rtPrimaryDirectDiffuse*fogTransmission,diffuseRadiance):0,directSpecular=splitDi?min(rtPrimaryDirectSpecular*fogTransmission,specularRadiance):0;
+        diInDiffuse[pixel]=float4(directDiffuse/max(diffuseGuide,1e-4),0);diInSpecular[pixel]=float4(directSpecular/max(specularGuide,1e-4),0);
+        nrdDiffuse[pixel]=RELAX_FrontEnd_PackRadianceAndHitDist((diffuseRadiance-directDiffuse)/max(diffuseGuide,1e-4),diffuseDistance,true);nrdSpecular[pixel]=RELAX_FrontEnd_PackRadianceAndHitDist((specularRadiance-directSpecular)/max(specularGuide,1e-4),specularDistance,true);nrdViewZ[pixel]=opaque?primaryDistance*max(dot(ray.Direction,cameraForward.xyz),.001):10000;nrdResidual[pixel]=float4(VolumeResidual(pixel,opaque?color-diffuseRadiance-specularRadiance:color),opaque?1:0);}
 
     if(pathOptions.w>.5||nrdOptions.x>.5){rrNormalRoughness[pixel]=nrdOptions.x>.5?NRD_FrontEnd_PackNormalAndRoughness(primaryId!=0?materialNormal.xyz:float3(0,1,0),primaryId!=0?materialNormal.w:1,0):materialNormal;rrDiffuseAlbedo[pixel]=float4(diffuseGuide,1);rrSpecularAlbedo[pixel]=float4(specularGuide,1);rrSpecularDistance[pixel]=specularDistance;}
     float3 accumulated=parameters.w>0 ? lerp(color,accumulation[pixel].rgb,parameters.w):color;
     if(!ptPrimary)accumulation[pixel]=float4(accumulated,1);
-    if(ptPrimary){accumulated=color;nrdDiffuse[pixel]=float4(diffuseRadiance,0);nrdSpecular[pixel]=float4(specularRadiance,0);nrdViewZ[pixel]=primaryDistance*max(dot(ray.Direction,cameraForward.xyz),.001);}
+    if(ptPrimary){accumulated=color;if(nrdOptions.y>.5){diInDiffuse[pixel]=0;diInSpecular[pixel]=0;}nrdDiffuse[pixel]=float4(diffuseRadiance,0);nrdSpecular[pixel]=float4(specularRadiance,0);nrdViewZ[pixel]=primaryDistance*max(dot(ray.Direction,cameraForward.xyz),.001);}
     if(frameJitter.z<.5&&pathOptions.z<.5)outputImage[pixel]=float4(Srgb(Filmic(accumulated*SceneExposure())),1);
     if(frameJitter.w>0){
         radianceImage[pixel]=float4(accumulated,1);
@@ -1182,7 +1196,82 @@ void DenoiseMain(uint3 dispatch:SV_DispatchThreadID){
    brightest / darkest neighbour of the same kind (opaque vs. not); light strips and edges span several pixels and stay. */
 {int2 limit=int2(parameters.xy)-1;float first=0,second=0,low=1e30,secondLow=1e30;uint same=0;const float l=dot(residual.rgb,float3(.2126,.7152,.0722));
  [unroll]for(int y=-1;y<=1;++y)[unroll]for(int x=-1;x<=1;++x)if(x!=0||y!=0){const float4 q=nrdResidual[uint2(clamp(int2(pixel)+int2(x,y),0,limit))];if((q.w>.5)!=(residual.w>.5))continue;++same;const float n=dot(q.rgb,float3(.2126,.7152,.0722));second=max(second,min(first,n));first=max(first,n);secondLow=min(secondLow,max(low,n));low=min(low,n);}
- if(same>=4){/* Sky / glass are smooth: tighter. */const float k=residual.w>.5?1.15:1.05,hi=second*k+1e-5,lo=secondLow/k;if(l>hi)residual.rgb*=hi/l;else if(l<lo)residual.rgb=l>1e-6?residual.rgb*(lo/l):lo.xxx;}}/* Non-opaque pixels (glass, sky) carry their full, progressively averaged colour in the residual. */float3 color=residual.rgb;if(residual.w>.5)color=nrdOutDiffuse[pixel].rgb*rrDiffuseAlbedo[pixel].rgb+nrdOutSpecular[pixel].rgb*rrSpecularAlbedo[pixel].rgb+residual.rgb;/* A still camera averages the composite progressively (the undenoised residual converges too). */if(parameters.w>0)color=lerp(color,filteredImage[pixel].rgb,parameters.w);filteredImage[pixel]=float4(max(color,0),1);}
+ if(same>=4){/* Sky / glass are smooth: tighter. */const float k=residual.w>.5?1.15:1.05,hi=second*k+1e-5,lo=secondLow/k;if(l>hi)residual.rgb*=hi/l;else if(l<lo)residual.rgb=l>1e-6?residual.rgb*(lo/l):lo.xxx;}}/* Non-opaque pixels (glass, sky) carry their full, progressively averaged colour in the residual. */float3 color=residual.rgb;if(residual.w>.5)color=nrdOutDiffuse[pixel].rgb*rrDiffuseAlbedo[pixel].rgb+nrdOutSpecular[pixel].rgb*rrSpecularAlbedo[pixel].rgb+residual.rgb;
+ if(nrdOptions.y>.5){if(residual.w>.5)color+=diADiffuse[pixel].rgb*rrDiffuseAlbedo[pixel].rgb+diASpecular[pixel].rgb*rrSpecularAlbedo[pixel].rgb;const float4 guide=NRD_FrontEnd_UnpackNormalAndRoughness(rrNormalRoughness[pixel]);diPreviousGuide[pixel]=float4(guide.xyz,residual.w>.5?nrdViewZ[pixel]:-1);diPreviousMoments[pixel]=diMoments[pixel];}/* A still camera averages the composite progressively (the undenoised residual converges too). */if(parameters.w>0)color=lerp(color,filteredImage[pixel].rgb,parameters.w);filteredImage[pixel]=float4(max(color,0),1);}
+
+/* ---- DI denoiser (Engine999; the NRD path without DLSS Ray Reconstruction) ----
+   Direct light from ReSTIR DI is already low in noise; its shadows and highlights must stay sharp. NRD RELAX (6 A-trous
+   passes) is tuned for indirect light and smeared them, so direct light is filtered here instead:
+   DiTemporalMain - reprojects last frame's filtered DI (motion vectors, normal and view-Z tests per bilinear tap), clips it to
+     the current 5x5 neighbourhood (mean +- gamma sigma) and blends; the history length (w) sets the blend.
+   DiAtrousMain   - three edge-stopping A-trous passes (step 1, 2, 4; b1 = step): view Z, normal and a luminance test scaled
+     by the local deviation, so penumbrae keep their width; glossy specular filters less. Step 1 writes the history. */
+float DiLuminance(float3 c){return dot(c,float3(.2126,.7152,.0722));}
+float4 DiGuideAt(int2 p){return NRD_FrontEnd_UnpackNormalAndRoughness(rrNormalRoughness[p]);}
+bool DiOpaque(int2 p){return nrdResidual[p].w>.5;}
+float2 DiTemporalSignal(int2 pixel,float2 previousPixel,float3 normal,float viewZ,float maximumLength,bool reset,uint channel,RWTexture2D<float4> noisy,RWTexture2D<float4> history,RWTexture2D<float4> destination){
+    const int2 size=int2(parameters.xy);const float3 current=noisy[pixel].rgb;
+    // 5x5 neighbourhood statistics of the noisy input (luminance) for history clipping.
+    float mean=0,square=0,count=0;
+    [unroll]for(int y=-2;y<=2;++y)[unroll]for(int x=-2;x<=2;++x){const int2 q=clamp(pixel+int2(x,y),0,size-1);if(!DiOpaque(q))continue;const float l=DiLuminance(noisy[q].rgb);mean+=l;square+=l*l;count+=1;}
+    mean/=max(count,1);const float sigma=sqrt(max(square/max(count,1)-mean*mean,0));
+    const float lc=DiLuminance(current);float3 previous=0;float2 moments=0;float length=0,weight=0;
+    if(!reset){
+        const float2 base=floor(previousPixel-.5);const float2 f=previousPixel-.5-base;
+        [unroll]for(int t=0;t<4;++t){const int2 o=int2(t&1,t>>1);const int2 q=int2(base)+o;if(any(q<0)||any(q>=size))continue;
+            const float4 guide=diPreviousGuide[q];if(guide.w<0)continue;
+            if(dot(guide.xyz,normal)<.9||abs(guide.w-viewZ)>.05*viewZ+.02)continue;
+            const float w=(o.x?f.x:1-f.x)*(o.y?f.y:1-f.y);const float4 h=history[q];const float4 pm=diPreviousMoments[q];previous+=h.rgb*w;length+=h.w*w;moments+=(channel?pm.zw:pm.xy)*w;weight+=w;}
+    }
+    // Few frames of history: the moments come from the 5x5 neighbourhood instead.
+    if(weight<.05){destination[pixel]=float4(current,1);return float2(mean,mean*mean+sigma*sigma);}
+    previous/=weight;length=length/weight;moments/=weight;
+    // Clip the history luminance to the neighbourhood (moving lights and shadows do not ghost).
+    const float gamma=2.,lo=max(mean-gamma*sigma,0),hi=mean+gamma*sigma,l=DiLuminance(previous);
+    if(l>hi)previous*=hi/max(l,1e-6);else if(l<lo)previous=l>1e-6?previous*(lo/l):lo.xxx;
+    length=min(length+1,maximumLength);
+    destination[pixel]=float4(lerp(previous,current,1/length),length);
+    moments=lerp(moments,float2(lc,lc*lc),max(1/length,.1));
+    return length<4?float2(mean,mean*mean+sigma*sigma):moments;
+}
+[numthreads(8,8,1)]void DiTemporalMain(uint3 thread:SV_DispatchThreadID){const int2 pixel=int2(thread.xy);if(any(pixel>=int2(parameters.xy)))return;
+    if(!DiOpaque(pixel)){diADiffuse[pixel]=0;diASpecular[pixel]=0;diMoments[pixel]=0;return;}
+    const float4 guide=DiGuideAt(pixel);const float viewZ=nrdViewZ[pixel];
+    const float2 previousPixel=(float2(pixel)+.5)+motionImage[pixel]*parameters.xy;const bool reset=nrdOptions.w>.5;
+    const float2 d=DiTemporalSignal(pixel,previousPixel,guide.xyz,viewZ,24,reset,0,diInDiffuse,diHistoryDiffuse,diADiffuse);
+    // Glossy highlights move with the view: shorter history.
+    const float2 s=DiTemporalSignal(pixel,previousPixel,guide.xyz,viewZ,lerp(6,24,saturate(guide.w*2)),reset,1,diInSpecular,diHistorySpecular,diASpecular);
+    diMoments[pixel]=float4(d,s);
+}
+void DiAtrousSignal(int2 pixel,int step,float3 normal,float viewZ,float strength,uint channel,RWTexture2D<float4> source,RWTexture2D<float4> destination){
+    const int2 size=int2(parameters.xy);const float4 center=source[pixel];const float lc=DiLuminance(center.rgb);
+    // Noise deviation from the temporal luminance moments (3x3 average; SVGF): low at a still shadow edge, so the edge stays.
+    // Each wider pass sees an already smoothed image: the stop tightens with the step.
+    float2 moments=0;float c=0;[unroll]for(int y=-1;y<=1;++y)[unroll]for(int x=-1;x<=1;++x){const int2 q=clamp(pixel+int2(x,y),0,size-1);if(!DiOpaque(q))continue;const float4 m=diMoments[q];moments+=channel?m.zw:m.xy;c+=1;}
+    moments/=max(c,1);/* The history average of n samples has 1/n of the sample variance. */const float deviation=sqrt(max(moments.y-moments.x*moments.x,0)/(float(step)*max(center.w,1)));
+    const float phiL=4*deviation*strength+1e-4;const float kernel[3]={3./8,1./4,1./16};
+    float3 sum=0;float total=0;
+    [unroll]for(int y=-2;y<=2;++y)[unroll]for(int x=-2;x<=2;++x){const int2 q=pixel+int2(x,y)*step;if(any(q<0)||any(q>=size)||!DiOpaque(q))continue;
+        const float4 g=DiGuideAt(q);const float z=nrdViewZ[q];const float3 v=source[q].rgb;
+        float w=kernel[abs(x)]*kernel[abs(y)];
+        w*=pow(saturate(dot(g.xyz,normal)),64);
+        w*=exp(-abs(z-viewZ)/(.02*viewZ*step+1e-3));
+        w*=exp(-abs(DiLuminance(v)-lc)/phiL);
+        sum+=v*w;total+=w;}
+    destination[pixel]=float4(total>1e-6?sum/total:center.rgb,center.w);
+}
+void DiAtrousPass(int2 pixel,int step,RWTexture2D<float4> sd,RWTexture2D<float4> ss,RWTexture2D<float4> dd,RWTexture2D<float4> ds){
+    if(!DiOpaque(pixel)){dd[pixel]=sd[pixel];ds[pixel]=ss[pixel];return;}
+    const float4 guide=DiGuideAt(pixel);const float viewZ=nrdViewZ[pixel];
+    DiAtrousSignal(pixel,step,guide.xyz,viewZ,1,0,sd,dd);
+    // Mirror-like specular keeps its detail (reflected light shapes).
+    DiAtrousSignal(pixel,step,guide.xyz,viewZ,lerp(.1,1,saturate(guide.w*3)),1,ss,ds);
+}
+[numthreads(8,8,1)]void DiAtrousMain(uint3 thread:SV_DispatchThreadID){const int2 pixel=int2(thread.xy);if(any(pixel>=int2(parameters.xy)))return;
+    if(bloomLevel==1)DiAtrousPass(pixel,1,diADiffuse,diASpecular,diHistoryDiffuse,diHistorySpecular);
+    else if(bloomLevel==2)DiAtrousPass(pixel,2,diHistoryDiffuse,diHistorySpecular,diBDiffuse,diBSpecular);
+    else DiAtrousPass(pixel,4,diBDiffuse,diBSpecular,diADiffuse,diASpecular);
+}
 
 #ifdef E999_RESTIR_PT_SHADER
 #include "RtxdiPtBridge.hlsli"

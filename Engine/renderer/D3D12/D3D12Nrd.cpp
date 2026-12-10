@@ -108,6 +108,8 @@ D3D12Nrd::D3D12Nrd(ID3D12Device* device):m(std::make_unique<Impl>()){
  // the camera moved (Sponza HDR -4.7% at the curtain, -3.1% in the courtyard; +0.1% / -1.8% without it). Motion error also fell
  // (courtyard mean 1.75 -> 1.30, p95 11.9 -> 5.5). The engine already clamps indirect fireflies against exposure before NRD.
  nrd::RelaxSettings settings{};settings.enableAntiFirefly=false;settings.atrousIterationNum=6;settings.diffusePhiLuminance=3;settings.specularPhiLuminance=1.5f;
+ // Direct light no longer reaches NRD (the DI denoiser filters it): indirect reflections need less pre-blur (50 px smeared mirror-like floors).
+ settings.specularPrepassBlurRadius=15;
  CheckNrd(nrd::SetDenoiserSettings(*m->instance,1,&settings),"NRD settings failed");
 }
 D3D12Nrd::~D3D12Nrd()=default;

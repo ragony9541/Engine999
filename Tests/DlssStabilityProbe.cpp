@@ -77,14 +77,14 @@ int main(int argc,char** argv){try{
     D3D12SwapChain swap(device,handle);swap.SetVsync(false);auto target=Target(device,width,height);renderer.Resize(width,height);
     // Mirror the shipped Engine.rb defaults (bloom/fog/accumulation on).
     renderer.SetBloom(true,.09f);renderer.SetFog(true,.0008f,6.f);renderer.SetAccumulationEnabled(true);renderer.SetExposureEV(exposure);
-    if(config=="default-ultra"||config=="default-no-gi"||config=="default-floor"||config=="default-floor-raw"||config=="default-floor-no-gi-history"||config=="default-floor-moving"||config=="default-floor-raw-moving"||config=="default-floor-fast-moving"||config=="default-floor-fast-raw-moving"||config=="default-floor-dlaa-moving"||config=="default-floor-no-di"||config=="default-floor-no-gi"||config=="default-floor-no-rr"){
+    if(config=="default-ultra"||config=="default-no-gi"||config=="default-floor"||config=="default-floor-raw"||config=="default-floor-no-gi-history"||config=="default-floor-moving"||config=="default-floor-raw-moving"||config=="default-floor-fast-moving"||config=="default-floor-fast-raw-moving"||config=="default-floor-dlaa-moving"||config=="default-floor-no-di"||config=="default-floor-no-gi"||config=="default-floor-no-rr"||config=="default-floor-no-rr-moving"){
         if(!device.Dlss()||!device.Dlss()->SuperResolutionSupported()||
-           (config!="default-floor-no-rr"&&!device.Dlss()->RayReconstructionSupported()))return 77;
+           (config.find("-no-rr")==std::string::npos&&!device.Dlss()->RayReconstructionSupported()))return 77;
         renderer.SetPathOptions(true,3,config.find("-raw")==std::string::npos);renderer.SetReStirEnabled(device,context,config!="default-floor-no-di");
         renderer.SetReStirGiEnabled(context,config!="default-no-gi"&&config!="default-floor-no-gi");renderer.SetNrdEnabled(context,true);
         if(config=="default-floor-no-gi-history")renderer.SetGiPtTemporalEnabled(false);
         renderer.SetTextureFilter(1);renderer.SetAdvancedGlass(true,0);
-        renderer.SetDlssOptions(device,context,config=="default-floor-dlaa-moving"?1:2,0,1,config!="default-floor-no-rr");
+        renderer.SetDlssOptions(device,context,config=="default-floor-dlaa-moving"?1:2,0,1,config.find("-no-rr")==std::string::npos);
     }
     else if(config=="custom"){
         // DLSS Quality + RR base; argv[6] adds comma-separated features: di,regir,gi,pt,b4,tf,glass

@@ -41,7 +41,7 @@
 #define RT_NO_TEXTURE 0xffffffffu
 
 #define RT_DEFORMED_VERTEX_STRIDE 112
-#define RT_UAV_COUNT 36
+#define RT_UAV_COUNT 47
 // NTC companions are indexed by the same material texture-table slot (space4).
 #define RT_NTC_TEXTURES RT_MAX_TEXTURES
 #define RT_NTC_WEIGHT_REGISTER t16384

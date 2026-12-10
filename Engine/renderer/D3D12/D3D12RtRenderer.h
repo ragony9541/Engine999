@@ -64,6 +64,9 @@ public:
     ID3D12Resource* ExposureState()const{return m_ExposureBuffer.Get();} // float4 {exposure, EV, luminance, valid} (UAV state).
     ID3D12Resource* SharcStatsBuffer()const{return m_SharcBuffers[4].Get();} // Drain before diagnostic readback.
     UINT64 NrdDispatchCount()const;
+    // DI denoiser (NRD path): direct light filtered apart from NRD so shadows stay sharp. E999_DI_DENOISE=0 turns it off.
+    bool DiDenoiserActive()const{return m_UseNrd&&m_DiDenoise;}
+    UINT64 DiDenoiseDispatchCount()const{return m_DiDispatches;}
     // All replacement operations require the calling context to drain first.
     void Prepare(const D3D12Device& device,D3D12CommandContext& context,const Scene& scene);
     void Resize(UINT width,UINT height);
@@ -214,6 +217,9 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource> m_PtReservoirs;bool m_ReStirPt=false,m_MegaGeometry=false;UINT64 m_PtDispatches=0;
     std::unique_ptr<D3D12Nrd> m_Nrd;bool m_UseNrd=false;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,6> m_NrdTextures;
+    // u36..u46: DI input (diffuse, specular), history pair, scratch A pair, scratch B pair, previous guide, previous / current moments.
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,11> m_DiTextures;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_DiTemporalState,m_DiAtrousState;
+    bool m_DiDenoise=true;UINT64 m_DiDispatches=0;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,6> m_BloomLevels;bool m_Bloom=false;float m_BloomStrength=.09f;
     bool m_Fog=false;float m_FogDensity=.0008f,m_FogStart=6.f;
     Microsoft::WRL::ComPtr<ID3D12Resource> m_Radiance,m_Depth,m_Motion,m_Upscaled,m_NormalId,m_Filtered;
