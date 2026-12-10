@@ -62,7 +62,7 @@
 
 namespace e999
 {
-    // Development: E999_HYBRID_OFF=gi,reflections,ao,shadows turns single hybrid raster features off (A/B captures).
+    // Development: E999_HYBRID_OFF=gi,reflections,ao,shadows,ssgi turns single hybrid raster features off (A/B captures).
     static bool HybridPart(const char* part)
     {
         static const std::string off = [] { const char* v = std::getenv("E999_HYBRID_OFF"); return std::string(v ? v : ""); }();
@@ -759,6 +759,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                 pipeline->SetWindEnabled(control.wind); pipeline->SetSubsurfaceEnabled(control.transmission);
                  // Hybrid tier (graphics.raster.hybrid): rays replace the opaque shadow casters, the AO kernel (1 m) and the SSR march.
                  pipeline->SetHybrid(control.rasterHybrid&&HybridPart("shadows"),control.rasterHybrid&&HybridPart("ao")?1.f:0.f,control.rasterHybrid&&HybridPart("reflections"),control.rasterHybrid&&HybridPart("gi"));
+                 pipeline->SetScreenGi(HybridPart("ssgi")); // screen-space GI with GTAO (D3D12 raster)
                 if(host.previewOnly&&!control.fullPreview){
                     pipeline->SetBloomEnabled(false);pipeline->SetSsaoEnabled(false);pipeline->SetGtaoEnabled(false);pipeline->SetSsaoDebug(false);
                     pipeline->SetSsrEnabled(false);pipeline->SetTaaEnabled(false);pipeline->SetMotionDebug(false);pipeline->SetFogEnabled(false);

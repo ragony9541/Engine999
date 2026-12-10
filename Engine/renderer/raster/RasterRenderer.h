@@ -192,6 +192,11 @@ namespace e999
         // backend whose hybrid shaders and acceleration structure are ready (HybridActive); others ignore it.
         void SetHybrid(bool shadows, float aoRadius, bool reflections, bool gi = false) { if (shadows != m_HybridShadows || aoRadius != m_HybridAoRadius || reflections != m_HybridReflections || gi != m_HybridGi) ResetTaaHistory(); m_HybridShadows = shadows; m_HybridAoRadius = std::max(aoRadius, 0.f); m_HybridReflections = reflections; m_HybridGi = gi; }
         virtual bool HybridActive() const { return false; }
+        // Screen-space GI (D3D12 raster without the hybrid GI): runs with GTAO and TAA (it reads last frame's TAA output).
+        void SetScreenGi(bool enabled) { if (enabled != m_ScreenGi) ResetTaaHistory(); m_ScreenGi = enabled; }
+        // The backend renders GI this frame (ray traced or screen-space): the opaque pass reads it.
+        virtual bool GiActive() const { return false; }
+        virtual bool ScreenGiActive() const { return false; }
 
         static constexpr unsigned ShadowSize = 4096;
         static constexpr unsigned LocalShadowSize = 1024;
@@ -238,7 +243,7 @@ namespace e999
         std::vector<const void*> m_PreviousMeshes;
         std::vector<std::array<DirectX::XMFLOAT4X4,256>> m_PreviousBones;
 
-        bool m_HybridShadows = false, m_HybridReflections = false, m_HybridGi = false;
+        bool m_HybridShadows = false, m_HybridReflections = false, m_HybridGi = false, m_ScreenGi = true;
         float m_HybridAoRadius = 0;
         unsigned m_HybridSerial = 0;
         bool m_DynamicProbeEnabled = false;

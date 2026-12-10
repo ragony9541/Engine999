@@ -43,6 +43,8 @@ namespace e999
         bool PrepareHybrid(const D3D12Device& device, D3D12CommandContext& context, const Scene& scene);
         void ReleaseHybrid();
         bool HybridActive() const override { return m_HybridFrame; }
+        bool GiActive() const override { return m_GiFrame; }
+        bool ScreenGiActive() const override { return m_GiFrame && m_GiScreen; }
         UINT HybridInstances() const;
         GraphicsBackend Backend() const override { return GraphicsBackend::D3D12; }
         // Caller must drain the GPU before replacing size-dependent targets.
@@ -115,11 +117,13 @@ namespace e999
         UINT m_HybridDescriptor = 0, m_HybridMeshes = 0; const D3D12RaytracingScene* m_HybridDescriptorsFor = nullptr;
         std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, FrameCount> m_HybridObjects; std::array<UINT64, FrameCount> m_HybridObjectBytes{};
         bool m_HybridGeometry = false; // this frame's hit tables are valid
-        void WriteHybridObjects(const Scene& scene);
+        void WriteHybridObjects(const Scene& scene, bool objects);
         void BindHybridGeometry(ID3D12GraphicsCommandList* list) const;
-        // Ray traced GI: half-resolution RGBA16F history pair (m_HybridGi[0..1], ping-pong) and the filtered result ([2]);
-        // descriptors m_GiDescriptor.. = {gi0, filtered, gi1, filtered} so one 2-wide table (t42, t43) serves every pass.
-        // The hit material buffer starts with a 256-byte HybridFrame constant block (b4, root parameter 18).
+        // GI (ray traced in the hybrid tier, screen-space otherwise): half-resolution RGBA16F history pair (ping-pong) and
+        // the filtered result ([2]); descriptors m_GiDescriptor.. = 4 tables of {gi p, filtered, TAA output t} (table
+        // 2p + t) so one 3-wide table (t42..t44) serves every pass. The hit material buffer starts with a 256-byte
+        // HybridFrame constant block (b4, root parameter 18), written every GI frame.
+        static constexpr UINT GiDescriptors = 12; bool m_GiScreen = false;
         std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 3> m_HybridGiTargets; Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_HybridGiRtv;
         Microsoft::WRL::ComPtr<ID3D12PipelineState> m_HybridGiState, m_HybridGiBlurState;
         UINT m_GiDescriptor = 0, m_GiCurrent = 0; bool m_GiFrame = false, m_GiHistoryValid = false; DirectX::XMFLOAT4X4 m_GiPreviousViewProjection{};

@@ -213,7 +213,7 @@ namespace e999
         // Ray traced GI: its history / filtered textures (t42..t43) and the HybridFrame constants (b4).
         D3D12_DESCRIPTOR_RANGE giRange = range;
         giRange.BaseShaderRegister = 42;
-        giRange.NumDescriptors = 2;
+        giRange.NumDescriptors = 3;
         D3D12_ROOT_PARAMETER extended[20];
         std::copy(std::begin(parameters), std::end(parameters), extended);
         extended[11] = parameters[1];
@@ -433,9 +433,8 @@ namespace e999
         const auto aoBlurPs = CompileShader(m_Hybrid, shaderPath,"SsaoBlurPS","ps_5_1");
         aoPipeline.PS = {aoBlurPs->GetBufferPointer(),aoBlurPs->GetBufferSize()};
         Check(m_Device->CreateGraphicsPipelineState(&aoPipeline,IID_PPV_ARGS(m_AoBlurState.GetAddressOf())),"AO blur PSO failed.");
-        if (m_Hybrid)
         {
-            // Ray traced GI (half resolution, RGBA16F): trace + temporal, then the depth / normal filter.
+            // GI (half resolution, RGBA16F): trace (rays or screen-space) + temporal, then the depth / normal filter.
             auto giPipeline = aoPipeline;
             giPipeline.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
             const auto giPs = CompileShader(m_Hybrid, shaderPath, "HybridGiPS", "ps_5_1");
@@ -1018,7 +1017,7 @@ namespace e999
         environments.clear();
         environments.push_back(m_Environment);
         for (const auto& probe:m_ObjectProbes) if(probe) environments.push_back(*probe);
-        m_BakedDescriptor = static_cast<UINT>(scene.GetObjects().size()) * MaterialDescriptors + 11 + static_cast<UINT>(m_ObjectProbes.size())*3; m_DecalDescriptor = m_BakedDescriptor + 3; m_ReflectionDescriptor = m_DecalDescriptor + DecalMapDescriptors; m_GiDescriptor = m_ReflectionDescriptor + 3; m_HybridDescriptor = m_GiDescriptor + 4; m_HybridMeshes = m_RayScene ? m_RayScene->GetMeshCount() : 0; const UINT required = m_HybridDescriptor + 2 * std::max(m_HybridMeshes, 1u);
+        m_BakedDescriptor = static_cast<UINT>(scene.GetObjects().size()) * MaterialDescriptors + 11 + static_cast<UINT>(m_ObjectProbes.size())*3; m_DecalDescriptor = m_BakedDescriptor + 3; m_ReflectionDescriptor = m_DecalDescriptor + DecalMapDescriptors; m_GiDescriptor = m_ReflectionDescriptor + 3; m_HybridDescriptor = m_GiDescriptor + GiDescriptors; m_HybridMeshes = m_RayScene ? m_RayScene->GetMeshCount() : 0; const UINT required = m_HybridDescriptor + 2 * std::max(m_HybridMeshes, 1u);
         if (m_ShadowSrvHeap->GetDesc().NumDescriptors < required)
         {
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
@@ -1108,10 +1107,10 @@ namespace e999
         {auto reflection=m_ShadowSrvHeap->GetCPUDescriptorHandleForHeapStart();reflection.ptr+=static_cast<SIZE_T>(m_SrvDescriptorSize)*m_ReflectionDescriptor;
          D3D12_SHADER_RESOURCE_VIEW_DESC view{};view.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;view.Texture2D.MipLevels=1;
          for(UINT i=0;i<3;++i){view.Format=ReflectionFormats[i];m_Device->CreateShaderResourceView(m_Reflection[i].Get(),&view,reflection);reflection.ptr+=m_SrvDescriptorSize;}}
-        // Ray traced GI textures: {gi0, filtered, gi1, filtered} (null views until the GI targets exist).
+        // GI textures: table 2p + t = {gi p, filtered, TAA output t} (null views until the GI targets exist).
         {auto gi=m_ShadowSrvHeap->GetCPUDescriptorHandleForHeapStart();gi.ptr+=static_cast<SIZE_T>(m_SrvDescriptorSize)*m_GiDescriptor;
          D3D12_SHADER_RESOURCE_VIEW_DESC view{};view.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;view.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;view.Texture2D.MipLevels=1;
-         for(const UINT target:{0u,2u,1u,2u}){m_Device->CreateShaderResourceView(m_HybridGiTargets[target].Get(),&view,gi);gi.ptr+=m_SrvDescriptorSize;}}
+         for(UINT table=0;table<4;++table){for(ID3D12Resource* resource:{m_HybridGiTargets[table/2].Get(),m_HybridGiTargets[2].Get(),m_TaaHistory[table%2].Get()}){m_Device->CreateShaderResourceView(resource,&view,gi);gi.ptr+=m_SrvDescriptorSize;}}}
         // Hybrid hit shading: each ray traced mesh's bind-pose vertices (raw) and indices (typed), null views without a scene.
         {auto hybrid=m_ShadowSrvHeap->GetCPUDescriptorHandleForHeapStart();hybrid.ptr+=static_cast<SIZE_T>(m_SrvDescriptorSize)*m_HybridDescriptor;
          const UINT meshes=std::max(m_HybridMeshes,1u);
@@ -1161,10 +1160,13 @@ namespace e999
                 m_RetiredRayScene = std::move(m_RayScene); m_RaySource = m_RayBuiltFor = nullptr; m_HybridFailed = true;
             }
         }
-        m_GiFrame = m_HybridFrame && m_HybridGi && m_HybridGiState && EnsureHybridGi();
+        // GI: rays in the hybrid tier, else screen-space with GTAO (it reads last frame's TAA output).
+        const bool rayGi = m_HybridFrame && m_HybridGi;
+        m_GiScreen = !rayGi && m_ScreenGi && m_GtaoEnabled && m_SsaoEnabled && m_TaaEnabled && !m_ProbeCapture;
+        m_GiFrame = (rayGi || m_GiScreen) && m_HybridGiState && EnsureHybridGi();
         if (!m_GiFrame) m_GiHistoryValid = false;
-        m_HybridGeometry = m_HybridFrame && (m_HybridReflections || m_GiFrame);
-        if (m_HybridGeometry) WriteHybridObjects(scene);
+        m_HybridGeometry = m_HybridFrame && (m_HybridReflections || (m_GiFrame && rayGi));
+        if (m_HybridGeometry || m_GiFrame) WriteHybridObjects(scene, m_HybridGeometry);
         RasterFrame f(list, backBuffer, rtv, scene, unjitteredViewProjection, cameraPosition);
         PrepareFrame(f);
         RecordShadows(f);
@@ -1224,12 +1226,12 @@ namespace e999
     // Hit materials for the reflection / GI rays, indexed by InstanceID (= scene object index, as the material maps):
     // base colour, emission + roughness, UV scale, mesh table index, flags (1 albedo map, 4 mesh geometry readable,
     // 4096 emission map), metallic. 64 bytes per object, rewritten each frame (editing changes materials in place).
-    void D3D12Pipeline::WriteHybridObjects(const Scene& scene)
+    void D3D12Pipeline::WriteHybridObjects(const Scene& scene, bool writeObjects)
     {
         struct HybridObjectGpu { DirectX::XMFLOAT4 color, emissiveRoughness; float uvScale[2]; UINT mesh, flags; DirectX::XMFLOAT4 options; };
         static_assert(sizeof(HybridObjectGpu) == 64);
         const auto& objects = scene.GetObjects();
-        const UINT64 bytes = 256 + std::max<UINT64>(objects.size(), 1) * sizeof(HybridObjectGpu); // HybridFrame (b4) first
+        const UINT64 bytes = 256 + std::max<UINT64>(writeObjects ? objects.size() : 0, 1) * sizeof(HybridObjectGpu); // HybridFrame (b4) first
         auto& buffer = m_HybridObjects[m_ActiveFrame];
         if (m_HybridObjectBytes[m_ActiveFrame] < bytes)
         {
@@ -1242,10 +1244,10 @@ namespace e999
         }
         void* mapped = nullptr; const D3D12_RANGE none{0, 0};
         Check(buffer->Map(0, &none, &mapped), "Hybrid hit material buffer map failed.");
-        struct HybridFrameGpu { DirectX::XMFLOAT4X4 previousViewProjection; DirectX::XMFLOAT4 giOptions; } frame{m_GiPreviousViewProjection, {m_GiHistoryValid ? 1.f : 0.f, 0, 0, 0}};
+        struct HybridFrameGpu { DirectX::XMFLOAT4X4 previousViewProjection; DirectX::XMFLOAT4 giOptions; } frame{m_GiPreviousViewProjection, {m_GiHistoryValid ? 1.f : 0.f, m_GiScreen ? 1.f : 0.f, m_TaaHistoryValid ? 1.f : 0.f, 0}};
         std::memcpy(mapped, &frame, sizeof(frame));
         auto* out = reinterpret_cast<HybridObjectGpu*>(static_cast<unsigned char*>(mapped) + 256);
-        for (size_t i = 0; i < objects.size(); ++i)
+        for (size_t i = 0; writeObjects && i < objects.size(); ++i)
         {
             const auto& m = objects[i].material;
             const UINT mesh = m_RayScene->ObjectMeshIndex(static_cast<UINT>(i));
@@ -1310,7 +1312,8 @@ namespace e999
     void D3D12Pipeline::RecordHybridGi(ID3D12GraphicsCommandList* list)
     {
         const UINT previous = m_GiCurrent, current = m_GiCurrent ^ 1u;
-        auto table = [&](UINT pair) { auto h = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart(); h.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * (m_GiDescriptor + pair * 2); return h; };
+        const UINT previousColor = 1u - m_TaaWrite; // last frame's TAA output
+        auto table = [&](UINT pair) { auto h = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart(); h.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * (m_GiDescriptor + 3 * (pair * 2 + previousColor)); return h; };
         auto barrier = [&](ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
         {
             D3D12_RESOURCE_BARRIER b{}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;

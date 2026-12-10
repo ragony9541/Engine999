@@ -339,7 +339,9 @@ namespace e999
         {const auto& w=m_Weather;lightConstants.rainMatrix=m_RainMatrix;lightConstants.weatherOptions={w.wetness,w.snowCover,w.rain,w.time};lightConstants.weatherFall={w.rain,w.snow,w.puddles,w.Active()?1.f:0.f};lightConstants.weatherLight={w.light.x,w.light.y,w.light.z,0};lightConstants.weatherLightning=w.lightning;}
         // Hybrid tier: what the shaders trace this frame (nothing unless the backend's rays are ready); the noise turns
         // each frame only while TAA averages it.
-        if (HybridActive()) lightConstants.hybridOptions = {(m_HybridShadows ? 1.f : 0.f) + (m_HybridGi ? 2.f : 0.f), m_HybridAoRadius, m_HybridReflections ? 1.f : 0.f, m_TaaEnabled ? float(m_HybridSerial++ % 64u) : 0.f};
+        // The frame number also turns the soft-shadow (PCSS) taps.
+        {const bool rays = HybridActive();
+         lightConstants.hybridOptions = {(rays && m_HybridShadows ? 1.f : 0.f) + (GiActive() ? (ScreenGiActive() ? 6.f : 2.f) : 0.f), rays ? m_HybridAoRadius : 0.f, rays && m_HybridReflections ? 1.f : 0.f, m_TaaEnabled ? float(m_HybridSerial++ % 64u) : 0.f};}
         // Stains and the visible water (physics SurfaceEffects, shared through the scene).
         if(const auto* fx=scene.GetSurfaceEffects()){lightConstants.waterOptions={fx->waterHeight,fx->water?1.f:0.f,fx->time,fx->waves};lightConstants.waterArea=fx->waterArea;for(unsigned r=0;r<16;++r)lightConstants.waterRipples[r]=fx->ripples[r];
         lightConstants.stainOptions={float(fx->stainCount),fx->time,0,0};for(unsigned s=0;s<fx->stainCount;++s){lightConstants.stains[s]=fx->stains[s].centerRadius;lightConstants.stainColors[s]=fx->stains[s].colorTime;}}

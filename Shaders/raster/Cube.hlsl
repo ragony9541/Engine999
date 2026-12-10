@@ -128,17 +128,20 @@ cbuffer Lighting : register(b2)
     float4 weatherLightning; // storm: bolt azimuth (rad), bolt seed, bolt brightness 0..1, sky flash 0..1
     float4 hybridOptions; // hybrid tier: RT shadows (0/1), RT AO radius (0 = screen-space AO), RT reflections (0/1), frame
 };
-#ifdef E999_HYBRID
-// Hybrid tier (V4): the DXIL build of these shaders (E999_HYBRID, SM 6.5) traces inline rays against the scene's
-// acceleration structure (t40). Rays skip non-opaque instances (alpha-tested and glass materials): those casters stay
-// in the shadow maps, which then hold nothing else, and a shadow is the product of both. Shadow rays use instance
-// mask 2 (casts shadows); AO and reflection rays mask 1 (visible).
-RaytracingAccelerationStructure hybridScene : register(t40);
-// hybridOptions.x = shadows (1) + GI (2).
+// Interleaved gradient noise, turned each frame (TAA averages the jitter).
+float HybridNoise(float2 pixel, float salt)
+{
+    pixel += (hybridOptions.w + salt) * float2(47, 17) * 0.695;
+    return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+}
+// hybridOptions.x = RT shadows (1) + GI (2) + screen-space GI (4, with GI).
 bool HybridShadowsOn() { return frac(hybridOptions.x * 0.5) >= 0.25; }
-bool HybridGiOn() { return hybridOptions.x >= 1.5; }
-// Ray traced GI: last frame's view-projection (reprojection), x = history valid; GI history / input (t42) and the
-// filtered result the camera pass reads (t43), half resolution, rgb = irradiance / pi, a = view depth.
+bool HybridGiOn() { return frac(hybridOptions.x * 0.25) >= 0.375; }
+bool ScreenGiOn() { return hybridOptions.x >= 3.5; }
+#ifndef E999_D3D11
+// GI (D3D12): last frame's view-projection (reprojection), x = history valid, y = screen-space trace, z = previous
+// colour valid; GI history / input (t42), the filtered result the camera pass reads (t43), half resolution,
+// rgb = irradiance / pi, a = view depth; last frame's lit HDR colour (t44, TAA output) for screen-space hits.
 cbuffer HybridFrame : register(b4)
 {
     row_major float4x4 hybridPreviousViewProjection;
@@ -146,6 +149,7 @@ cbuffer HybridFrame : register(b4)
 };
 Texture2D<float4> giInput : register(t42);
 Texture2D<float4> giFiltered : register(t43);
+Texture2D<float4> giPreviousColor : register(t44);
 // The filtered GI at a full-resolution pixel: bilinear over the four nearest half-resolution texels, weighted by view depth
 // so silhouettes do not take light from the surface behind them.
 float3 HybridGiAt(float4 svPosition)
@@ -168,12 +172,13 @@ float3 HybridGiAt(float4 svPosition)
     }
     return sum / max(weightSum, 1e-8);
 }
-// Interleaved gradient noise, turned each frame (TAA averages the jitter).
-float HybridNoise(float2 pixel, float salt)
-{
-    pixel += (hybridOptions.w + salt) * float2(47, 17) * 0.695;
-    return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
-}
+#endif
+#ifdef E999_HYBRID
+// Hybrid tier (V4): the DXIL build of these shaders (E999_HYBRID, SM 6.5) traces inline rays against the scene's
+// acceleration structure (t40). Rays skip non-opaque instances (alpha-tested and glass materials): those casters stay
+// in the shadow maps, which then hold nothing else, and a shadow is the product of both. Shadow rays use instance
+// mask 2 (casts shadows); AO and reflection rays mask 1 (visible).
+RaytracingAccelerationStructure hybridScene : register(t40);
 float HybridHit(float3 origin, float3 direction, float distance, uint mask, bool anyHit)
 {
     RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
@@ -949,7 +954,10 @@ void ShadowMaskPS(ShadowInput input)
     clip(alpha - materialSettings.w);
 }
 
-float CascadeVisibility(float3 position, uint cascade)
+// Percentage-closer soft shadows: a blocker search finds the mean caster depth, the sun disc's angle turns the
+// caster-receiver distance into a penumbra width, and that width sets the filter radius (sharp at contact, soft far
+// from the caster). Taps are a Vogel disc turned per pixel and frame (noise); TAA averages them.
+float CascadeVisibility(float3 position, uint cascade, float noise)
 {
     float4 shadowPosition = mul(float4(position,1), cascadeMatrices[cascade]);
     const float3 projected = shadowPosition.xyz / shadowPosition.w;
@@ -960,15 +968,35 @@ float CascadeVisibility(float3 position, uint cascade)
     uint layers;
     shadowMap.GetDimensions(width, height, layers);
     const float2 texel = 1.0f / float2(width, height);
-    float visibility = 0;
-    [unroll]
-    for (int y = -2; y <= 2; ++y)
+    const float4x4 m = cascadeMatrices[cascade];
+    const float texelsPerMetre = length(float3(m[0][0], m[1][0], m[2][0])) * 0.5 * width;
+    const float metresPerDepth = 1 / max(length(float3(m[0][2], m[1][2], m[2][2])), 1e-8);
+    const float receiver = projected.z - 0.00004f;
+    // Sun disc 0.53 degrees, widened 2x like the hybrid ray cone so the softening reads at a distance.
+    const float spread = 0.0185;
+    const float angle = noise * 6.2831853;
+    const float2 turn = float2(cos(angle), sin(angle));
+    const float searchTexels = clamp(6 * spread * texelsPerMetre, 1.5, 10); // casters up to ~6 m above the receiver
+    float blockerDepth = 0, blockers = 0;
+    [unroll] for (int i = 0; i < 12; ++i)
     {
-        [unroll]
-        for (int x = -2; x <= 2; ++x)
-            visibility += (3-abs(x))*(3-abs(y))*shadowMap.SampleCmpLevelZero(shadowSampler, float3(uv + float2(x, y) * texel,cascade), projected.z - 0.00004f);
+        const float r = sqrt((i + 0.5) / 12), a = i * 2.39996323;
+        const float2 o = float2(cos(a) * turn.x - sin(a) * turn.y, sin(a) * turn.x + cos(a) * turn.y) * r * searchTexels;
+        const int2 t = clamp(int2((uv + o * texel) * float2(width, height)), int2(0, 0), int2(width, height) - 1);
+        const float d = shadowMap.Load(int4(t, cascade, 0));
+        if (d < receiver) { blockerDepth += d; blockers += 1; }
     }
-    return visibility / 81.0f;
+    [branch] if (blockers <= 0) return 1;
+    const float distance = (receiver - blockerDepth / blockers) * metresPerDepth;
+    const float radius = clamp(distance * spread * 0.5 * texelsPerMetre, 1.25, 14);
+    float visibility = 0;
+    [unroll] for (int j = 0; j < 16; ++j)
+    {
+        const float r = sqrt((j + 0.5) / 16), a = j * 2.39996323 + 1.3;
+        const float2 o = float2(cos(a) * turn.x - sin(a) * turn.y, sin(a) * turn.x + cos(a) * turn.y) * r * radius;
+        visibility += shadowMap.SampleCmpLevelZero(shadowSampler, float3(uv + o * texel, cascade), receiver);
+    }
+    return visibility / 16;
 }
 
 uint CascadeIndex(float depth)
@@ -978,14 +1006,18 @@ uint CascadeIndex(float depth)
 
 float ShadowVisibility(float3 position)
 {
-    float depth = mul(float4(position,1),sceneViewProjection).w;
+    const float4 clip = mul(float4(position,1),sceneViewProjection);
+    float depth = clip.w;
     if (depth >= cascadeSplits.w) return 1;
     uint cascade = CascadeIndex(depth);
     float start = cascade == 0 ? 0.1 : cascadeSplits[cascade-1];
     float blend = smoothstep(lerp(start,cascadeSplits[cascade],0.85),cascadeSplits[cascade],depth);
-    float current = CascadeVisibility(position,cascade);
+    uint screenWidth, screenHeight;
+    sceneDepth.GetDimensions(screenWidth, screenHeight);
+    const float noise = HybridNoise((clip.xy / max(clip.w, 1e-4) * float2(0.5, -0.5) + 0.5) * float2(screenWidth, screenHeight), 3.7);
+    float current = CascadeVisibility(position,cascade,noise);
     if (blend <= 0) return current;
-    float next = cascade == 3 ? 1 : CascadeVisibility(position,min(cascade+1,3u));
+    float next = cascade == 3 ? 1 : CascadeVisibility(position,min(cascade+1,3u),noise);
     return lerp(current,next,blend);
 }
 
@@ -1688,13 +1720,20 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool fastPass, out Reflect
     if (baked) { float3 bakedReflection; BakedIrradiance(input.worldPosition, reflected, bakedReflection);
         const float3 panorama = irradianceMap.SampleLevel(environmentSampler, reflected, 0).rgb * cascadeOptions.y;
         radiance *= min(bakedReflection / max(panorama, 1e-4), 16); irradiance = bakedLight; diffuseScale = 1; }
-#ifdef E999_HYBRID
-    // Hybrid ray traced GI (opaque camera pass): the filtered one-bounce irradiance replaces the sky / baked light;
+#ifndef E999_D3D11
+    // GI (opaque camera pass; ray traced in the hybrid tier, screen-space otherwise): the filtered one-bounce irradiance replaces the sky / baked light;
     // reflections are dimmed by GI against the sky light along the normal (rooms the panorama does not see into).
     [branch] if (HybridGiOn() && !fastPass && glassSettings.w != 1)
     {
-        const float3 gi = HybridGiAt(input.position);
+        float3 gi = HybridGiAt(input.position);
         const float3 sky = baked ? irradiance : irradiance * cascadeOptions.y;
+        // Screen-space hits are last frame's colour toward the camera, glossy reflections included: over baked light
+        // (which already holds the bounces) they only darken and tint; over sky light they may brighten up to 4x.
+        [branch] if (ScreenGiOn())
+        {
+            const float giLuminance = dot(gi, float3(0.2126, 0.7152, 0.0722)), skyLuminance = dot(sky, float3(0.2126, 0.7152, 0.0722));
+            gi *= min(1, (baked ? 1 : 4) * skyLuminance / max(giLuminance, 1e-5));
+        }
         if (!baked) radiance *= min(dot(gi, float3(0.2126, 0.7152, 0.0722)) / max(dot(sky, float3(0.2126, 0.7152, 0.0722)), 1e-4), 1);
         irradiance = gi; diffuseScale = 1;
     }
@@ -1851,9 +1890,54 @@ float4 HybridReflection(float3 position, float3 normal, float3 ray, float roughn
 // Ray traced diffuse GI (hybrid tier), half resolution: one cosine-weighted ray per pixel, the hit lit by HybridHitLight
 // (its sky or baked light stands in for further bounces), sky irradiance on a miss; blended 1:9 with last frame's
 // reprojected result where the view depth agrees. HybridGiBlurPS then filters it by depth and normal.
+#ifndef E999_D3D11
+// Screen-space GI ray (raster tier without rays): march the depth buffer along the ray; a hit takes last frame's lit
+// colour at the reprojected hit point (the TAA output, so light keeps bouncing frame after frame), a miss the light the
+// raster tier already uses (baked irradiance at the pixel, or the sky along the ray), so a view with nothing to hit looks
+// as before.
+float3 ScreenGiRadiance(float3 p, float3 n, float3 direction, float2 halfPixel, float3 missRadiance)
+{
+    uint width, height;
+    sceneDepth.GetDimensions(width, height);
+    const float viewDepth = mul(float4(p, 1), frameViewProjection).w;
+    const float reach = clamp(viewDepth * 0.25, 1.5, 6);
+    const float jitter = HybridNoise(halfPixel, 31.7);
+    const float3 origin = p + n * (0.02 + 0.002 * viewDepth);
+    [loop] for (int i = 0; i < 14; ++i)
+    {
+        const float s = (i + jitter) / 14;
+        const float3 q = origin + direction * (reach * s * s + 0.03);
+        float2 uv; float gap;
+        if (!SsrDepth(mul(float4(q, 1), frameViewProjection), uv, gap)) break;
+        const float4 clip = mul(float4(q, 1), frameViewProjection);
+        if (gap > 0 && gap < 0.15 + 0.03 * clip.w)
+        {
+            const int2 hitPixel = min(int2(uv * float2(width, height)), int2(width, height) - 1);
+            const float4 hitGeometry = LoadGeometry(int3(hitPixel, 0));
+            const float3 surface = ReflectionSurfacePosition(hitPixel, uint2(width, height));
+            float3 hitNormal = DecodeGeometryNormal(hitGeometry.xy);
+            if (dot(hitNormal, skyCameraPosition.xyz - surface) < 0) hitNormal = -hitNormal;
+            const float facing = smoothstep(0.0, 0.25, -dot(hitNormal, direction));
+            float3 hitRadiance = 0;
+            [branch] if (giOptions.z > 0.5)
+            {
+                const float4 previous = mul(float4(surface, 1), hybridPreviousViewProjection);
+                const float2 previousUv = previous.xy / max(previous.w, 1e-4) * float2(0.5, -0.5) + 0.5;
+                if (previous.w <= 0 || any(previousUv <= 0) || any(previousUv >= 1)) return missRadiance;
+                hitRadiance = giPreviousColor.SampleLevel(environmentSampler, previousUv, 0).rgb;
+            }
+            else return missRadiance;
+            // A back face blocks the light without lending its colour.
+            return hitRadiance * facing;
+        }
+    }
+    return missRadiance;
+}
+#endif
+
 float4 HybridGiPS(SkyInput input) : SV_TARGET
 {
-#ifdef E999_HYBRID
+#ifndef E999_D3D11
     uint width, height;
     sceneDepth.GetDimensions(width, height);
     const int2 halfPixel = int2(input.position.xy);
@@ -1869,10 +1953,20 @@ float4 HybridGiPS(SkyInput input) : SV_TARGET
     const float3 t = normalize(cross(n, abs(n.y) < 0.99 ? float3(0, 1, 0) : float3(1, 0, 0))), b = cross(n, t);
     const float r = sqrt(u), a = 6.2831853 * v;
     const float3 direction = normalize(t * (r * cos(a)) + b * (r * sin(a)) + n * sqrt(max(1 - u, 0)));
-    float3 radiance;
-    float hit; HybridSurface s;
-    if (HybridTraceSurface(HybridOrigin(p, n, skyCameraPosition.xyz), direction, 100, 1, hit, s)) radiance = HybridHitLight(s, direction);
-    else radiance = irradianceMap.SampleLevel(environmentSampler, direction, 0).rgb * cascadeOptions.y;
+    float3 radiance = irradianceMap.SampleLevel(environmentSampler, direction, 0).rgb * cascadeOptions.y;
+    [branch] if (giOptions.y > 0.5)
+    {
+        float3 baked;
+        if (BakedIrradiance(p, n, baked)) radiance = baked;
+        radiance = ScreenGiRadiance(p, n, direction, float2(halfPixel), radiance);
+    }
+#ifdef E999_HYBRID
+    else
+    {
+        float hit; HybridSurface s;
+        if (HybridTraceSurface(HybridOrigin(p, n, skyCameraPosition.xyz), direction, 100, 1, hit, s)) radiance = HybridHitLight(s, direction);
+    }
+#endif
     // Fireflies (a sunlit hit seen through a small gap) would ring for many frames in the history.
     const float luminance = dot(radiance, float3(0.2126, 0.7152, 0.0722));
     radiance *= min(1, 8 / max(luminance, 1e-4));
@@ -1895,10 +1989,9 @@ float4 HybridGiPS(SkyInput input) : SV_TARGET
 #else
     return 0;
 #endif
-}
-float4 HybridGiBlurPS(SkyInput input) : SV_TARGET
+}float4 HybridGiBlurPS(SkyInput input) : SV_TARGET
 {
-#ifdef E999_HYBRID
+#ifndef E999_D3D11
     const int2 pixel = int2(input.position.xy);
     uint fullWidth, fullHeight;
     aoGeometry.GetDimensions(fullWidth, fullHeight);

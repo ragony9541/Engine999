@@ -36,7 +36,7 @@ namespace
     void Check(HRESULT result, const char* what) { if (FAILED(result)) throw std::runtime_error(what); }
     void Need(bool ok, const std::string& message) { if (!ok) throw std::runtime_error(message); }
 
-    struct Options { bool hybrid = false, rays = false, ao = false, glossy = false, above = false, gi = false; };
+    struct Options { bool hybrid = false, rays = false, ao = false, glossy = false, above = false, gi = false, ssgi = false, screenGi = true; };
     // Towards the sun: shadows fall to -X / +Z, to the right of the box from the camera.
     const DirectX::XMFLOAT3 SunDirection{0.44f, 0.88f, -0.176f};
 
@@ -92,12 +92,14 @@ namespace
         D3D12CommandContext context(device);
         Scene scene = MakeScene(device, context, options.glossy, options.above);
         D3D12Pipeline pipeline(device, Size, Size, nullptr, options.hybrid);
-        pipeline.SetTaaEnabled(false); pipeline.SetBloomEnabled(false); pipeline.SetFogEnabled(false);
+        // Screen-space GI needs TAA (it reads last frame's TAA output) and GTAO.
+        pipeline.SetTaaEnabled(options.ssgi); pipeline.SetBloomEnabled(false); pipeline.SetFogEnabled(false);
+        pipeline.SetScreenGi(options.screenGi);
         pipeline.SetAutoExposureEnabled(false); pipeline.SetExposureEV(0);
         pipeline.SetSun(SunDirection, {1, 1, 1});
         // Weak sky light so shadows read clearly; the AO images are sky light only (AO darkens ambient light).
         if (options.ao) pipeline.SetSceneLighting(1.0f, 0.0f); else pipeline.SetSceneLighting(0.15f, 1.5f);
-        pipeline.SetSsaoEnabled(options.ao); pipeline.SetGtaoEnabled(options.ao); pipeline.SetSsrEnabled(options.glossy);
+        pipeline.SetSsaoEnabled(options.ao || options.ssgi); pipeline.SetGtaoEnabled(options.ao || options.ssgi); pipeline.SetSsrEnabled(options.glossy);
         pipeline.SetHybrid(options.rays, options.rays && options.ao ? 1.f : 0.f, options.rays && options.glossy, options.rays && options.gi);
         D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC desc{}; desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; desc.Width = desc.Height = Size; desc.DepthOrArraySize = desc.MipLevels = 1;
@@ -111,7 +113,7 @@ namespace
         device.GetDevice()->CreateRenderTargetView(target.Get(), &view, rtv);
         const float clear[4] = {0, 0, 0, 1};
         Image result;
-        for (int frame = 0; frame < 4; ++frame)
+        for (int frame = 0; frame < (options.ssgi ? 16 : 4); ++frame)
         {
             if (options.rays) pipeline.PrepareHybrid(device, context, scene);
             context.RenderScene(target.Get(), rtv, clear, pipeline, scene, camera.GetViewProjection(1), camera.GetPosition());
@@ -299,6 +301,16 @@ int main()
         std::cout << "GI: red bounce beside the box " << redPlain << " -> " << redGi << ", open floor " << openPlain << " -> " << openGi << '\n';
         Need(redGi > redPlain + 1.5, "hybrid GI: no colour bleeding from the sunlit red box");
         Need(openGi > 0.8 * openPlain && openGi < 1.25 * openPlain, "hybrid GI: open floor level changed too much");
+        // Screen-space GI (raster without rays): the same red bounce from the box, found in the depth buffer.
+        Options ssgiOptions; ssgiOptions.ssgi = true;
+        Options plainOptions = ssgiOptions; plainOptions.screenGi = false;
+        const Image ssgi = Render(camera, ssgiOptions), plain = Render(camera, plainOptions);
+        if (const char* folder = std::getenv("E999_HYBRID_SAVE")) { SavePng(std::filesystem::path(folder) / "ssgi.png", ssgi.pixels); SavePng(std::filesystem::path(folder) / "ssgi_off.png", plain.pixels); }
+        const double redSsgiOff = redOver(plain, besideBox), redSsgi = redOver(ssgi, besideBox);
+        const double openSsgiOff = Luminance(plain, camera, lit), openSsgi = Luminance(ssgi, camera, lit);
+        std::cout << "SSGI: red bounce beside the box " << redSsgiOff << " -> " << redSsgi << ", open floor " << openSsgiOff << " -> " << openSsgi << '\n';
+        Need(redSsgi > redSsgiOff + 1.5, "screen-space GI: no colour bleeding from the sunlit red box");
+        Need(openSsgi > 0.8 * openSsgiOff && openSsgi < 1.25 * openSsgiOff, "screen-space GI: open floor level changed too much");
         std::cout << "HybridRasterTests passed\n";
         return 0;
     }
