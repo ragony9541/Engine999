@@ -89,9 +89,10 @@ namespace e999
         }
         m_BakedMinimum = lighting->minimum; m_BakedMaximum = lighting->maximum; m_BakedCells[0] = lighting->nx; m_BakedCells[1] = lighting->ny; m_BakedCells[2] = lighting->nz; m_BakedEnabled = true;
     }
-    D3D12Pipeline::D3D12Pipeline(const D3D12Device& device, UINT width, UINT height, const EnvironmentMap* sharedEnvironment, bool hybrid)
+    D3D12Pipeline::D3D12Pipeline(const D3D12Device& device, UINT width, UINT height, const EnvironmentMap* sharedEnvironment, bool hybrid, bool probeGridCapture)
         : RasterRenderer(width, height), m_Environment(sharedEnvironment ? *sharedEnvironment : EnvironmentMap(device)), m_Device(device.GetDevice())
     {
+        if (probeGridCapture) { m_ProbeGridCapture = true; m_ShadowSize = ProbeCaptureShadowSize; m_LocalShadowSize = ProbeCaptureLocalShadowSize; }
         m_Hybrid = hybrid && HybridSupported(device);
 
         wchar_t executable[32768]{};
@@ -214,7 +215,10 @@ namespace e999
         D3D12_DESCRIPTOR_RANGE giRange = range;
         giRange.BaseShaderRegister = 42;
         giRange.NumDescriptors = 3;
-        D3D12_ROOT_PARAMETER extended[20];
+        // Reflection probe grid: the cube array (t45).
+        D3D12_DESCRIPTOR_RANGE probeGridRange = range;
+        probeGridRange.BaseShaderRegister = 45;
+        D3D12_ROOT_PARAMETER extended[21];
         std::copy(std::begin(parameters), std::end(parameters), extended);
         extended[11] = parameters[1];
         extended[11].DescriptorTable.pDescriptorRanges = &decalRange;
@@ -239,7 +243,9 @@ namespace e999
         extended[18].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         extended[19] = parameters[1];
         extended[19].DescriptorTable.pDescriptorRanges = &giRange;
-        root.NumParameters = 20;
+        extended[20] = parameters[1];
+        extended[20].DescriptorTable.pDescriptorRanges = &probeGridRange;
+        root.NumParameters = 21;
         root.pParameters = extended;
         root.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
         Microsoft::WRL::ComPtr<ID3DBlob> serialized;
@@ -556,8 +562,8 @@ namespace e999
         Check(device.GetDevice()->CreateDescriptorHeap(&heap,
             IID_PPV_ARGS(m_ShadowSrvHeap.GetAddressOf())), "Shadow shader heap creation failed.");
         depth.DepthOrArraySize = 5;
-        depth.Width = ShadowSize;
-        depth.Height = ShadowSize;
+        depth.Width = m_ShadowSize;
+        depth.Height = m_ShadowSize;
         depth.Format = DXGI_FORMAT_R32_TYPELESS;
         Check(device.GetDevice()->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE,
             &depth, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear,
@@ -582,7 +588,7 @@ namespace e999
         device.GetDevice()->CreateShaderResourceView(m_ShadowMap.Get(), &shadowSrv,
             m_ShadowSrvHeap->GetCPUDescriptorHandleForHeapStart());
         auto localDepth = depth;
-        localDepth.Width = localDepth.Height = LocalShadowSize;
+        localDepth.Width = localDepth.Height = m_LocalShadowSize;
         localDepth.DepthOrArraySize = LocalShadowSlices;
         Check(m_Device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE,
             &localDepth, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear,
@@ -799,7 +805,7 @@ namespace e999
         lightHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
         D3D12_RESOURCE_DESC lightBuffer{};
         lightBuffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        lightBuffer.Width = 9216;
+        lightBuffer.Width = RasterLightBufferBytes;
         lightBuffer.Height = lightBuffer.DepthOrArraySize = lightBuffer.MipLevels = 1;
         lightBuffer.SampleDesc.Count = 1;
         lightBuffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -964,7 +970,7 @@ namespace e999
 
     void D3D12Pipeline::PrepareTextureDescriptors(const Scene& scene)
     {
-        if (scene.GetObjects().size() > (D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 - 17 - DecalMapDescriptors - m_ObjectProbes.size()*3) / MaterialDescriptors)
+        if (scene.GetObjects().size() > (D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 - 18 - DecalMapDescriptors - m_ObjectProbes.size()*3) / MaterialDescriptors)
             throw std::runtime_error("Too many scene texture descriptors.");
         const bool hdri = m_Environment.IsHdriEnabled();
         // Compare with the cached textures in place first: copying ~100k shared pointers every frame
@@ -1017,7 +1023,7 @@ namespace e999
         environments.clear();
         environments.push_back(m_Environment);
         for (const auto& probe:m_ObjectProbes) if(probe) environments.push_back(*probe);
-        m_BakedDescriptor = static_cast<UINT>(scene.GetObjects().size()) * MaterialDescriptors + 11 + static_cast<UINT>(m_ObjectProbes.size())*3; m_DecalDescriptor = m_BakedDescriptor + 3; m_ReflectionDescriptor = m_DecalDescriptor + DecalMapDescriptors; m_GiDescriptor = m_ReflectionDescriptor + 3; m_HybridDescriptor = m_GiDescriptor + GiDescriptors; m_HybridMeshes = m_RayScene ? m_RayScene->GetMeshCount() : 0; const UINT required = m_HybridDescriptor + 2 * std::max(m_HybridMeshes, 1u);
+        m_BakedDescriptor = static_cast<UINT>(scene.GetObjects().size()) * MaterialDescriptors + 11 + static_cast<UINT>(m_ObjectProbes.size())*3; m_DecalDescriptor = m_BakedDescriptor + 3; m_ReflectionDescriptor = m_DecalDescriptor + DecalMapDescriptors; m_GiDescriptor = m_ReflectionDescriptor + 3; m_ProbeGridDescriptor = m_GiDescriptor + GiDescriptors; m_HybridDescriptor = m_ProbeGridDescriptor + 1; m_HybridMeshes = m_RayScene ? m_RayScene->GetMeshCount() : 0; const UINT required = m_HybridDescriptor + 2 * std::max(m_HybridMeshes, 1u);
         if (m_ShadowSrvHeap->GetDesc().NumDescriptors < required)
         {
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
@@ -1111,6 +1117,11 @@ namespace e999
         {auto gi=m_ShadowSrvHeap->GetCPUDescriptorHandleForHeapStart();gi.ptr+=static_cast<SIZE_T>(m_SrvDescriptorSize)*m_GiDescriptor;
          D3D12_SHADER_RESOURCE_VIEW_DESC view{};view.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;view.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;view.Texture2D.MipLevels=1;
          for(UINT table=0;table<4;++table){for(ID3D12Resource* resource:{m_HybridGiTargets[table/2].Get(),m_HybridGiTargets[2].Get(),m_TaaHistory[table%2].Get()}){m_Device->CreateShaderResourceView(resource,&view,gi);gi.ptr+=m_SrvDescriptorSize;}}}
+        // Reflection probe grid cube array (a null view until the grid exists).
+        {auto grid=m_ShadowSrvHeap->GetCPUDescriptorHandleForHeapStart();grid.ptr+=static_cast<SIZE_T>(m_SrvDescriptorSize)*m_ProbeGridDescriptor;
+         D3D12_SHADER_RESOURCE_VIEW_DESC view{};view.Format=DXGI_FORMAT_R11G11B10_FLOAT;view.ViewDimension=D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+         view.TextureCubeArray.MipLevels=ProbeGridMips;view.TextureCubeArray.NumCubes=ProbeGridSlots;
+         m_Device->CreateShaderResourceView(ProbeGridCubes(),&view,grid);}
         // Hybrid hit shading: each ray traced mesh's bind-pose vertices (raw) and indices (typed), null views without a scene.
         {auto hybrid=m_ShadowSrvHeap->GetCPUDescriptorHandleForHeapStart();hybrid.ptr+=static_cast<SIZE_T>(m_SrvDescriptorSize)*m_HybridDescriptor;
          const UINT meshes=std::max(m_HybridMeshes,1u);
@@ -1342,6 +1353,13 @@ namespace e999
         barrier(m_HybridGiTargets[2].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
         m_GiCurrent = current;
+    }
+
+    void D3D12Pipeline::BindProbeGrid(ID3D12GraphicsCommandList* list) const
+    {
+        auto h = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
+        h.ptr += static_cast<UINT64>(m_SrvDescriptorSize) * m_ProbeGridDescriptor;
+        list->SetGraphicsRootDescriptorTable(20, h);
     }
 
     void D3D12Pipeline::BindHybridGi(ID3D12GraphicsCommandList* list) const

@@ -125,10 +125,11 @@ namespace e999
         return target;
     }
 
-    D3D11Pipeline::D3D11Pipeline(const D3D11Device& device, unsigned width, unsigned height, const EnvironmentMap* sharedEnvironment)
+    D3D11Pipeline::D3D11Pipeline(const D3D11Device& device, unsigned width, unsigned height, const EnvironmentMap* sharedEnvironment, bool probeGridCapture)
         : RasterRenderer(width, height), m_Device(device.GetDevice()), m_Context(device.GetContext()),
           m_Environment(sharedEnvironment ? *sharedEnvironment : EnvironmentMap(device))
     {
+        if (probeGridCapture) { m_ProbeGridCapture = true; m_ShadowSize = ProbeCaptureShadowSize; m_LocalShadowSize = ProbeCaptureLocalShadowSize; }
         const auto shaders = ShaderDirectory();
         const auto cube = shaders / L"Cube.hlsl", post = shaders / L"PostProcess.hlsl";
         const auto vertexShader = [&](const std::filesystem::path& file, const char* entry, ComPtr<ID3D11VertexShader>& shader)
@@ -289,9 +290,9 @@ namespace e999
         const D3D11_SUBRESOURCE_DATA zeroData{&zero, 0, 0};
         Check(m_Device->CreateBuffer(&morphs, &zeroData, m_ZeroMorphs.GetAddressOf()), "Morph stream creation failed.");
 
-        DepthArray(m_Device, ShadowSize, 5, m_ShadowMap, m_ShadowDsv.data(), m_ShadowSrv); // 4 sun cascades + the rain cover map
+        DepthArray(m_Device, m_ShadowSize, 5, m_ShadowMap, m_ShadowDsv.data(), m_ShadowSrv); // 4 sun cascades + the rain cover map
         m_LocalShadowDsv.resize(LocalShadowSlices);
-        DepthArray(m_Device, LocalShadowSize, LocalShadowSlices, m_LocalShadowMap, m_LocalShadowDsv.data(), m_LocalShadowSrv);
+        DepthArray(m_Device, m_LocalShadowSize, LocalShadowSlices, m_LocalShadowMap, m_LocalShadowDsv.data(), m_LocalShadowSrv);
         // Exposure meter: 64 x 64 log2 luminance, read back a frame or more later.
         m_Meter = MakeTarget(m_Device, 64, 64, DXGI_FORMAT_R32_FLOAT);
         D3D11_TEXTURE2D_DESC readback{};
@@ -607,6 +608,8 @@ namespace e999
             if (projected[d].normalTexture && projected[d].normalTexture->Backend() == GraphicsBackend::D3D11) decals[2 * d + 1] = projected[d].normalTexture->GetD3D11View();
         }
         m_Context->PSSetShaderResources(36, DecalMapDescriptors, decals);
+        ID3D11ShaderResourceView* grid[1] = {ProbeGridView()}; // reflection probe grid (t68)
+        m_Context->PSSetShaderResources(68, 1, grid);
     }
 
     void D3D11Pipeline::RecordShadows(Frame& f)
@@ -649,9 +652,9 @@ namespace e999
                         XMStoreFloat4(&p, XMVector4Transform(XMVectorSet(corner&1 ? hi.x : lo.x, corner&2 ? hi.y : lo.y, corner&4 ? hi.z : lo.z, 1), toClip));
                         x0 = std::min(x0, p.x); x1 = std::max(x1, p.x); y0 = std::min(y0, p.y); y1 = std::max(y1, p.y);
                     }
-                    const float texels = std::max(x1 - x0, y1 - y0) * .5f * ShadowSize;
+                    const float texels = std::max(x1 - x0, y1 - y0) * .5f * m_ShadowSize;
                     if (texels < 1.0f) continue;
-                    if (m_LodEnabled && !m_ProbeCapture)
+                    if (m_LodEnabled && (!m_ProbeCapture || m_ProbeGridCapture))
                         for (const auto& lod : object.lods)
                             if (texels < lod.maximumPixelDiameter) mesh = lod.mesh.get();
                 }
@@ -661,7 +664,7 @@ namespace e999
                 DrawObject(f, i, mesh, lightViewProjection, false, masked);
             }
         };
-        const D3D11_VIEWPORT shadowViewport{0, 0, static_cast<float>(ShadowSize), static_cast<float>(ShadowSize), 0, 1};
+        const D3D11_VIEWPORT shadowViewport{0, 0, static_cast<float>(m_ShadowSize), static_cast<float>(m_ShadowSize), 0, 1};
         m_Context->RSSetViewports(1, &shadowViewport);
         const bool sunShadows = m_SunIntensity > 0 || m_CascadeDebug;
         for (unsigned cascade = 0; cascade < (sunShadows ? 4u : 0u); ++cascade)
@@ -697,7 +700,7 @@ namespace e999
         for (unsigned slice = 0; slice < f.nextShadowSlice; ++slice) hashValue(f.lightConstants.matrices[slice]);
         if (f.nextShadowSlice > 0 && (!m_LocalShadowCaching || !m_LocalShadowCacheValid || shadowSignature != m_LocalShadowSignature))
         {
-            const D3D11_VIEWPORT localViewport{0, 0, static_cast<float>(LocalShadowSize), static_cast<float>(LocalShadowSize), 0, 1};
+            const D3D11_VIEWPORT localViewport{0, 0, static_cast<float>(m_LocalShadowSize), static_cast<float>(m_LocalShadowSize), 0, 1};
             m_Context->RSSetViewports(1, &localViewport);
             for (unsigned slice = 0; slice < f.nextShadowSlice; ++slice)
                 drawCasters(m_LocalShadowDsv[slice].Get(), f.lightConstants.matrices[slice], false, false);

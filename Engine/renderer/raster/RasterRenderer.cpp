@@ -25,6 +25,108 @@ namespace e999
             throw std::invalid_argument("Invalid pipeline dimensions.");
     }
 
+    namespace
+    {
+        // Cube array slot of a grid node (its index modulo the grid size, so a moving window reuses slots in place).
+        unsigned ProbeGridSlotOf(const DirectX::XMINT3& node)
+        {
+            const auto wrap = [](int value, int size) { return unsigned(((value % size) + size) % size); };
+            return wrap(node.x, ProbeGridX) + ProbeGridX * (wrap(node.y, ProbeGridY) + ProbeGridY * wrap(node.z, ProbeGridZ));
+        }
+        DirectX::XMFLOAT3 ProbeGridPosition(const DirectX::XMINT3& node)
+        {
+            return {node.x * ProbeGridSpacing[0], node.y * ProbeGridSpacing[1] + ProbeGridLift, node.z * ProbeGridSpacing[2]};
+        }
+        bool SameNode(const DirectX::XMINT3& a, const DirectX::XMINT3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+    }
+
+    unsigned RasterRenderer::GetProbeGridReady() const
+    {
+        unsigned ready = 0;
+        if (!m_GridPlaced) return 0;
+        for (int z = 0; z < ProbeGridZ; ++z) for (int y = 0; y < ProbeGridY; ++y) for (int x = 0; x < ProbeGridX; ++x)
+        {
+            const DirectX::XMINT3 node{m_GridBase.x + x, m_GridBase.y + y, m_GridBase.z + z};
+            const auto& slot = m_GridSlots[ProbeGridSlotOf(node)];
+            if (slot.valid && SameNode(slot.node, node)) ++ready;
+        }
+        return ready;
+    }
+
+    void RasterRenderer::UpdateProbeGrid(const GraphicsDevice& device, const Scene& scene, const DirectX::XMFLOAT3& camera)
+    {
+        if (!ProbeGridActive() || !std::isfinite(camera.x) || !std::isfinite(camera.y) || !std::isfinite(camera.z)) return;
+        ++m_GridFrame;
+        // Window: two cells each side horizontally, one layer below the camera's and one above. It moves only once the
+        // camera is 0.75 cells off its centre, so standing on a cell border does not recapture a slab every frame.
+        const float cx = camera.x / ProbeGridSpacing[0], cy = (camera.y - ProbeGridLift) / ProbeGridSpacing[1], cz = camera.z / ProbeGridSpacing[2];
+        const auto clampCell = [](float v) { return int(std::clamp(v, -1e6f, 1e6f)); };
+        if (!m_GridPlaced || std::abs(cx - float(m_GridBase.x + 2)) > .75f) m_GridBase.x = clampCell(std::round(cx)) - 2;
+        if (!m_GridPlaced || cy < float(m_GridBase.y) + .75f || cy > float(m_GridBase.y) + 2.25f) m_GridBase.y = clampCell(std::floor(cy)) - 1;
+        if (!m_GridPlaced || std::abs(cz - float(m_GridBase.z + 2)) > .75f) m_GridBase.z = clampCell(std::round(cz)) - 2;
+        m_GridPlaced = true;
+        const auto inWindow = [&](const DirectX::XMINT3& n) { return n.x >= m_GridBase.x && n.x < m_GridBase.x + ProbeGridX && n.y >= m_GridBase.y
+            && n.y < m_GridBase.y + ProbeGridY && n.z >= m_GridBase.z && n.z < m_GridBase.z + ProbeGridZ; };
+        if (m_GridSlot >= 0 && !inWindow(m_GridNode)) m_GridSlot = -1; // left the window half captured
+        // Lighting or scene changes make every captured probe stale (it stays in use until recaptured).
+        {
+            const auto& w = m_Weather;
+            const std::array<float, 14> lighting{m_SunDirection.x, m_SunDirection.y, m_SunDirection.z, m_SunColor.x, m_SunColor.y, m_SunColor.z,
+                m_EnvironmentIntensity, m_SunIntensity, m_BakedEnabled ? 1.f : 0.f, m_BakedMinimum.x + m_BakedMaximum.y, w.wetness, w.snowCover, m_NightStars,
+                IsHdriEnabled() ? 1.f : 0.f};
+            bool changed = scene.GetObjects().size() != m_GridObjects;
+            for (std::size_t i = 0; i < lighting.size() && !changed; ++i) changed = std::abs(lighting[i] - m_GridLighting[i]) > 1e-3f * std::max(1.f, std::abs(lighting[i]));
+            if (changed) for (auto& slot : m_GridSlots) slot.stale = slot.valid;
+            m_GridLighting = lighting; m_GridObjects = scene.GetObjects().size();
+        }
+        const auto start = std::chrono::steady_clock::now();
+        for (unsigned faces = 0; faces < m_GridFaceBudget; )
+        {
+            const auto holds = [&](int slot) { return m_GridSlots[slot].valid && SameNode(m_GridSlots[slot].node, m_GridNode); };
+            // The nearest node whose slot does not hold it yet; with none left, a stale probe (oldest first) one face every
+            // other call. A recapture gives way to nodes not captured yet.
+            bool select = m_GridSlot < 0;
+            if (!select && holds(m_GridSlot))
+            {
+                if (faces > 0 || m_GridFrame % 2 != 0) break;
+                for (int z = 0; z < ProbeGridZ && !select; ++z) for (int y = 0; y < ProbeGridY && !select; ++y) for (int x = 0; x < ProbeGridX && !select; ++x)
+                {
+                    const DirectX::XMINT3 node{m_GridBase.x + x, m_GridBase.y + y, m_GridBase.z + z};
+                    const auto& slot = m_GridSlots[ProbeGridSlotOf(node)];
+                    select = !(slot.valid && SameNode(slot.node, node));
+                }
+            }
+            if (select)
+            {
+                float best = FLT_MAX; std::uint64_t oldest = UINT64_MAX; DirectX::XMINT3 refresh{};
+                for (int z = 0; z < ProbeGridZ; ++z) for (int y = 0; y < ProbeGridY; ++y) for (int x = 0; x < ProbeGridX; ++x)
+                {
+                    const DirectX::XMINT3 node{m_GridBase.x + x, m_GridBase.y + y, m_GridBase.z + z};
+                    const auto& slot = m_GridSlots[ProbeGridSlotOf(node)];
+                    if (slot.valid && SameNode(slot.node, node)) { if (slot.stale && slot.frame < oldest) { oldest = slot.frame; refresh = node; } continue; }
+                    const auto p = ProbeGridPosition(node);
+                    const float d = (p.x - camera.x) * (p.x - camera.x) + (p.y - camera.y) * (p.y - camera.y) + (p.z - camera.z) * (p.z - camera.z);
+                    if (d < best) { best = d; m_GridNode = node; }
+                }
+                if (best == FLT_MAX)
+                {
+                    if (faces > 0 || m_GridFrame % 2 != 0 || oldest == UINT64_MAX) break;
+                    m_GridNode = refresh;
+                }
+                m_GridSlot = int(ProbeGridSlotOf(m_GridNode)); m_GridFace = 0;
+            }
+            CaptureProbeGridFace(device, scene, m_GridFace, ProbeGridPosition(m_GridNode));
+            ++m_GridFaces; ++faces;
+            if (++m_GridFace == 6)
+            {
+                FilterProbeGrid(unsigned(m_GridSlot));
+                m_GridSlots[m_GridSlot] = {m_GridNode, true, false, m_GridFrame};
+                m_GridSlot = -1;
+            }
+            if (m_GridTimeBudget > 0 && std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count() > m_GridTimeBudget) break;
+        }
+    }
+
     void RasterRenderer::SetSun(const DirectX::XMFLOAT3& direction, const DirectX::XMFLOAT3& color)
     {
         const float length = std::sqrt(direction.x*direction.x + direction.y*direction.y + direction.z*direction.z);
@@ -162,7 +264,7 @@ namespace e999
         for (std::size_t i=0;i<sceneObjects.size();++i)
         {
             const auto& object=sceneObjects[i];
-            if (!m_LodEnabled || m_ProbeCapture || object.lods.empty()) continue;
+            if (!m_LodEnabled || (m_ProbeCapture && !m_ProbeGridCapture) || object.lods.empty()) continue; // grid probes (96 px faces) take LODs
             const float diameter=VisibilityTiles::PixelDiameter(object,XMLoadFloat4x4(&unjitteredViewProjection),m_Width,m_Height);
             unsigned selected=0;
             float previousThreshold=std::numeric_limits<float>::infinity();
@@ -188,7 +290,7 @@ namespace e999
         const auto& frameObjects = sceneObjects;
         VisibilityTiles occlusion;
         hidden.assign(frameObjects.size(), false);
-        if (m_OcclusionCulling && !m_ProbeCapture)
+        if (m_OcclusionCulling && (!m_ProbeCapture || m_ProbeGridCapture))
         {
             for (const auto& object:frameObjects) occlusion.Add(object,XMLoadFloat4x4(&unjitteredViewProjection));
             for (std::size_t i=0;i<frameObjects.size();++i)
@@ -198,7 +300,7 @@ namespace e999
                 if (hidden[i]) ++m_OcclusionCulled;
             }
         }
-        for (std::size_t i=0;i<frameObjects.size();++i) if (frameObjects[i].hidden) hidden[i]=true;
+        for (std::size_t i=0;i<frameObjects.size();++i) if (frameObjects[i].hidden || (m_ProbeGridCapture && !frameObjects[i].visibleInReflectionProbe)) hidden[i]=true;
     }
 
     void RasterRenderer::PlanView(RasterPlan& f)
@@ -279,7 +381,7 @@ namespace e999
             radius += coarse * 0.75f;
             XMFLOAT3 lightCenter;
             XMStoreFloat3(&lightCenter, XMVector3TransformCoord(center, lightView));
-            const float texel = 2.0f * radius / ShadowSize;
+            const float texel = 2.0f * radius / m_ShadowSize;
             const float grid = cascade >= 2 ? coarse : texel;
             lightCenter.x = std::floor(lightCenter.x / grid) * grid;
             lightCenter.y = std::floor(lightCenter.y / grid) * grid;
@@ -302,7 +404,7 @@ namespace e999
         });
         m_DrawCount = m_CulledCount = 0;
         // Rain cover map: 96 m top-down depth around the camera (texel-snapped), shadow array slice 4.
-        {constexpr float extent=96,range=300;const float step=extent/float(ShadowSize);const float cx=std::floor(cameraPosition.x/step)*step,cz=std::floor(cameraPosition.z/step)*step,top=std::floor(cameraPosition.y/4)*4+150;
+        {constexpr float extent=96,range=300;const float step=extent/float(m_ShadowSize);const float cx=std::floor(cameraPosition.x/step)*step,cz=std::floor(cameraPosition.z/step)*step,top=std::floor(cameraPosition.y/4)*4+150;
         const auto view=XMMatrixLookAtLH(XMVectorSet(cx,top,cz,1),XMVectorSet(cx,top-1,cz,1),XMVectorSet(0,0,1,0));XMStoreFloat4x4(&m_RainMatrix,view*XMMatrixOrthographicLH(extent,extent,0,range));}
         if (m_DecalsEnabled)
             for (const auto& decal:scene.GetDecals())
@@ -358,6 +460,24 @@ namespace e999
         }
         lightConstants.probeMinimum={m_ProbeMinimum.x,m_ProbeMinimum.y,m_ProbeMinimum.z,0};
         lightConstants.probeMaximum={m_ProbeMaximum.x,m_ProbeMaximum.y,m_ProbeMaximum.z,0};
+        // Probe grid: window origin (base node position, w = on), spacing (w = last mip), base node index and the slots
+        // that hold the node the window gives them.
+        {lightConstants.probeGridOrigin = {}; lightConstants.probeGridMask = {};
+         if (ProbeGridActive() && m_GridPlaced)
+         {
+             for (int z = 0; z < ProbeGridZ; ++z) for (int y = 0; y < ProbeGridY; ++y) for (int x = 0; x < ProbeGridX; ++x)
+             {
+                 const XMINT3 node{m_GridBase.x + x, m_GridBase.y + y, m_GridBase.z + z};
+                 const unsigned index = ProbeGridSlotOf(node);
+                 if (m_GridSlots[index].valid && SameNode(m_GridSlots[index].node, node))
+                     (index < 32 ? lightConstants.probeGridMask.x : index < 64 ? lightConstants.probeGridMask.y : lightConstants.probeGridMask.z) |= 1u << (index % 32);
+             }
+             const auto origin = ProbeGridPosition(m_GridBase);
+             const bool any = lightConstants.probeGridMask.x | lightConstants.probeGridMask.y | lightConstants.probeGridMask.z;
+             lightConstants.probeGridOrigin = {origin.x, origin.y, origin.z, any ? 1.f : 0.f};
+         }
+         lightConstants.probeGridSpacing = {ProbeGridSpacing[0], ProbeGridSpacing[1], ProbeGridSpacing[2], float(ProbeGridMips - 1)};
+         lightConstants.probeGridBase = {m_GridBase.x, m_GridBase.y, m_GridBase.z, 0};}
         lightConstants.fogColorDensity = {m_FogColor.x,m_FogColor.y,m_FogColor.z,m_FogEnabled ? m_FogDensity : 0.0f};
         lightConstants.fogHeight = {m_FogHeight,m_FogFalloff,200.0f,(m_VolumetricEnabled ? 1.0f : 0.0f) + (m_LocalVolumetricEnabled ? 2.0f : 0.0f)};
         lightConstants.fogDistance = {m_FogStart,m_FogTransition,m_Width>=3200 ? 4.f : 2.f,0};

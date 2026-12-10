@@ -60,13 +60,13 @@ namespace e999
         barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_DEPTH_WRITE;
         list->ResourceBarrier(1, &barrier);
-        const D3D12_VIEWPORT shadowViewport{ 0, 0, static_cast<float>(ShadowSize), static_cast<float>(ShadowSize), 0, 1 };
-        const D3D12_RECT shadowScissor{ 0, 0, ShadowSize, ShadowSize };
+        const D3D12_VIEWPORT shadowViewport{ 0, 0, static_cast<float>(m_ShadowSize), static_cast<float>(m_ShadowSize), 0, 1 };
+        const D3D12_RECT shadowScissor{ 0, 0, LONG(m_ShadowSize), LONG(m_ShadowSize) };
         auto shadowDsv = m_ShadowDsvHeap->GetCPUDescriptorHandleForHeapStart();
         list->RSSetViewports(1, &shadowViewport);
         list->RSSetScissorRects(1, &shadowScissor);
         ID3D12DescriptorHeap* shadowHeaps[] = { m_ShadowSrvHeap.Get() };
-        list->SetDescriptorHeaps(1, shadowHeaps);{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*3;list->SetGraphicsRootDescriptorTable(11,bakedHandle);list->SetGraphicsRootConstantBufferView(12,m_DecalConstants[m_ActiveFrame]->GetGPUVirtualAddress());}
+        list->SetDescriptorHeaps(1, shadowHeaps);{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*3;list->SetGraphicsRootDescriptorTable(11,bakedHandle);list->SetGraphicsRootConstantBufferView(12,m_DecalConstants[m_ActiveFrame]->GetGPUVirtualAddress());BindProbeGrid(list);}
         // Shadow casters: everything that changes a shadow depth map (meshes, transforms, alpha masks,
         // wind, skinned poses). Cascades and local shadow slices are re-rendered only when it or their
         // matrix changed.
@@ -109,11 +109,11 @@ namespace e999
                         XMStoreFloat4(&p, XMVector4Transform(XMVectorSet(corner&1 ? hi.x : lo.x, corner&2 ? hi.y : lo.y, corner&4 ? hi.z : lo.z, 1), toClip));
                         x0 = std::min(x0, p.x); x1 = std::max(x1, p.x); y0 = std::min(y0, p.y); y1 = std::max(y1, p.y);
                     }
-                    const float texels = std::max(x1 - x0, y1 - y0) * .5f * ShadowSize;
+                    const float texels = std::max(x1 - x0, y1 - y0) * .5f * m_ShadowSize;
                     if (texels < ShadowCasterMinimumTexels) return nullptr;
                     if ((phase == 1 && texels < ShadowOccluderTexels) || (phase == 2 && texels >= ShadowOccluderTexels)) return nullptr;
                     // Shadow LOD: the coarsest automatic LOD whose error stays under the camera bound in texels of this map.
-                    if (m_LodEnabled && !m_ProbeCapture)
+                    if (m_LodEnabled && (!m_ProbeCapture || m_ProbeGridCapture))
                         for (const auto& lod : object.lods)
                             if (texels < lod.maximumPixelDiameter) meshes[i] = lod.mesh.get();
                 }
@@ -132,7 +132,7 @@ namespace e999
                 read.Transition.StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
                 read.Transition.StateAfter = D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
                 list->ResourceBarrier(1, &read);
-                m_OcclusionCull->BuildTiles(list, m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart(), ShadowSize, ShadowSize, slice);
+                m_OcclusionCull->BuildTiles(list, m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart(), m_ShadowSize, m_ShadowSize, slice);
                 std::swap(read.Transition.StateBefore, read.Transition.StateAfter);
                 list->ResourceBarrier(1, &read);
                 phase = 2;
@@ -199,8 +199,8 @@ namespace e999
         {
             list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
             transition(m_LocalShadowMap.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-            const D3D12_VIEWPORT localViewport{0, 0, static_cast<float>(LocalShadowSize), static_cast<float>(LocalShadowSize), 0, 1};
-            const D3D12_RECT localScissor{0, 0, LocalShadowSize, LocalShadowSize};
+            const D3D12_VIEWPORT localViewport{0, 0, static_cast<float>(m_LocalShadowSize), static_cast<float>(m_LocalShadowSize), 0, 1};
+            const D3D12_RECT localScissor{0, 0, LONG(m_LocalShadowSize), LONG(m_LocalShadowSize)};
             list->RSSetViewports(1, &localViewport);
             list->RSSetScissorRects(1, &localScissor);
             auto localDsv = m_LocalShadowDsvHeap->GetCPUDescriptorHandleForHeapStart();

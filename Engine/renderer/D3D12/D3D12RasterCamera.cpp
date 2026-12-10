@@ -205,7 +205,7 @@ namespace e999
         list->SetGraphicsRootDescriptorTable(5, depthHandle);
         list->OMSetRenderTargets(1, &hdrRtv, FALSE, &dsv);
         ID3D12DescriptorHeap* heaps[] = { m_ShadowSrvHeap.Get() };
-        list->SetDescriptorHeaps(1, heaps);{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*3;list->SetGraphicsRootDescriptorTable(11,bakedHandle);list->SetGraphicsRootConstantBufferView(12,m_DecalConstants[m_ActiveFrame]->GetGPUVirtualAddress());}
+        list->SetDescriptorHeaps(1, heaps);{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*3;list->SetGraphicsRootDescriptorTable(11,bakedHandle);list->SetGraphicsRootConstantBufferView(12,m_DecalConstants[m_ActiveFrame]->GetGPUVirtualAddress());BindProbeGrid(list);}
         list->SetGraphicsRootDescriptorTable(1, m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart());
         BindHybridGi(list);
         auto environmentHandle = m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();
@@ -367,7 +367,7 @@ namespace e999
             srv.ptr+=m_SrvDescriptorSize; list->SetGraphicsRootDescriptorTable(2,srv);
             srv.ptr+=m_SrvDescriptorSize; list->SetGraphicsRootDescriptorTable(3,srv);
             list->OMSetRenderTargets(1,&hdrRtv,FALSE,nullptr); list->DrawInstanced(3,1,0,0);
-            list->SetDescriptorHeaps(1,heaps); list->SetGraphicsRootSignature(m_RootSignature.Get()); BindHybrid(list);{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*3;list->SetGraphicsRootDescriptorTable(11,bakedHandle);list->SetGraphicsRootConstantBufferView(12,m_DecalConstants[m_ActiveFrame]->GetGPUVirtualAddress());}
+            list->SetDescriptorHeaps(1,heaps); list->SetGraphicsRootSignature(m_RootSignature.Get()); BindHybrid(list);{auto bakedHandle=m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart();bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*m_BakedDescriptor;list->SetGraphicsRootDescriptorTable(10,bakedHandle);bakedHandle.ptr+=static_cast<UINT64>(m_SrvDescriptorSize)*3;list->SetGraphicsRootDescriptorTable(11,bakedHandle);list->SetGraphicsRootConstantBufferView(12,m_DecalConstants[m_ActiveFrame]->GetGPUVirtualAddress());BindProbeGrid(list);}
             list->SetGraphicsRootConstantBufferView(6,m_LightConstants->GetGPUVirtualAddress());
             list->SetGraphicsRootDescriptorTable(1,m_ShadowSrvHeap->GetGPUDescriptorHandleForHeapStart());
             list->SetGraphicsRootDescriptorTable(3,environmentHandle);

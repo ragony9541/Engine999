@@ -760,10 +760,11 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                  // Hybrid tier (graphics.raster.hybrid): rays replace the opaque shadow casters, the AO kernel (1 m) and the SSR march.
                  pipeline->SetHybrid(control.rasterHybrid&&HybridPart("shadows"),control.rasterHybrid&&HybridPart("ao")?1.f:0.f,control.rasterHybrid&&HybridPart("reflections"),control.rasterHybrid&&HybridPart("gi"));
                  pipeline->SetScreenGi(HybridPart("ssgi")); // screen-space GI with GTAO (D3D12 raster)
+                 pipeline->SetProbeGridEnabled(HybridPart("probes")); // reflection probe grid around the camera
                 if(host.previewOnly&&!control.fullPreview){
                     pipeline->SetBloomEnabled(false);pipeline->SetSsaoEnabled(false);pipeline->SetGtaoEnabled(false);pipeline->SetSsaoDebug(false);
                     pipeline->SetSsrEnabled(false);pipeline->SetTaaEnabled(false);pipeline->SetMotionDebug(false);pipeline->SetFogEnabled(false);
-                    pipeline->SetVolumetricEnabled(false);pipeline->SetLocalVolumetricEnabled(false);pipeline->SetDynamicProbeEnabled(false);pipeline->SetLocalReflectionEnabled(false);
+                    pipeline->SetVolumetricEnabled(false);pipeline->SetLocalVolumetricEnabled(false);pipeline->SetDynamicProbeEnabled(false);pipeline->SetLocalReflectionEnabled(false);pipeline->SetProbeGridEnabled(false);
                     pipeline->SetAutoExposureEnabled(false);pipeline->SetWindEnabled(false);pipeline->SetSubsurfaceEnabled(false);
                 }
                 pipeline->SetGpuProfiling(control.gpuProfiling||profile.on); pipeline->SetAutoTiming(autoActive); pipeline->SetCascadeDebug(control.cascadeDebug);
@@ -889,6 +890,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             {
                 probeTimer=0; pipeline->UpdateDynamicProbe(device,activeScene,true);
             }
+            if (!mode2D && !rtMode && pipeline) pipeline->UpdateProbeGrid(device,activeScene,eye);
             if(host.previewOnly&&host.overlay){auto snapshot=status;snapshot.width=width;snapshot.height=height;snapshot.renderWidth=renderWidth;snapshot.renderHeight=renderHeight;snapshot.preserveAspect=control.preserveAspect;snapshot.cameraPosition={eye.x,eye.y,eye.z};snapshot.cameraForward={facing.x,facing.y,facing.z};auto up=camera.GetUp();snapshot.cameraUp={up.x,up.y,up.z};snapshot.cameraFov=camera.GetFov();for(int a=0;a<4;++a)for(int b=0;b<4;++b)snapshot.viewProjection[a*4+b]=viewProjection.m[a][b];snapshot.selectedBoundsId=0;snapshot.selectedGizmoAxesValid=false;if(host.authoring&&host.authoring->selected){DirectX::XMFLOAT3 center;float radius;if(authoredBuilder.Bounds(host.authoring->selected,center,radius)){snapshot.selectedBoundsId=host.authoring->selected;snapshot.selectedBoundsRevision=host.authoring->revision;snapshot.selectedBoundsCenter={center.x,center.y,center.z};snapshot.selectedGizmoAxesValid=authoredBuilder.GizmoAxes(host.authoring->selected,snapshot.selectedGizmoAxes);}}display.SetOverlay(host.overlay(snapshot));}
             if(host.authoring&&(!host.previewOnly||control.uiPreview))gameUi.Prepare(control.gameUi,width,height,host.authoring->assetRoot,control.uiFonts);else gameUi.Prepare({},0,0,{},{});
             if(rtMode&&dlss()&&!dlssFrameBegun)dlss()->Begin(unsigned(status.frames));

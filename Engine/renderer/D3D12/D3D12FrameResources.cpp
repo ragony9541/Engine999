@@ -56,7 +56,7 @@ namespace e999
                 &desc, state, nullptr, IID_PPV_ARGS(resource.GetAddressOf()))))
                 throw std::runtime_error("Frame buffer allocation failed.");
         };
-        buffer(m_LightConstants, 9216, D3D12_HEAP_TYPE_UPLOAD);
+        buffer(m_LightConstants, RasterLightBufferBytes, D3D12_HEAP_TYPE_UPLOAD);
         buffer(m_MeterReadback, m_MeterBytes, D3D12_HEAP_TYPE_READBACK);
         if (m_TimestampHeap) buffer(m_TimestampReadback, 13 * sizeof(UINT64), D3D12_HEAP_TYPE_READBACK);
         if (!m_ShadowSrvHeap)

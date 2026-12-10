@@ -5,6 +5,8 @@
 //   sorted  - + sorted glass (no OIT), volumetric half-resolution fog, rain.
 //   deformed - core + a simulated cloth box, a particle cloud and a static reflection probe over a glossy floor.
 //   dynamic  - core + a dynamic reflection probe (GPU-filtered cube) over a glossy floor.
+//   grid     - core + the reflection probe grid around the camera over a glossy floor, under a red ceiling above the view
+//              (the floor must reflect it: compared with the same frame without the grid).
 // The D3D11 debug layer must stay silent; an auto exposure run on D3D11 must adapt without errors.
 // Display (3e): the D3D11 display scaler upscales the scene target with the editor overlay on top, and the game UI
 // composites over the result, as Engine.exe presents a D3D11 frame.
@@ -40,7 +42,7 @@ namespace
     void Check(HRESULT result, const char* what) { if (FAILED(result)) throw std::runtime_error(what); }
     void Need(bool ok, const std::string& message) { if (!ok) throw std::runtime_error(message); }
 
-    enum class Case { Core, Screen, Sorted, Exposure, Deformed, Dynamic };
+    enum class Case { Core, Screen, Sorted, Exposure, Deformed, Dynamic, Grid, GridOff };
     const char* Name(Case c)
     {
         switch (c)
@@ -50,6 +52,8 @@ namespace
         case Case::Sorted: return "sorted";
         case Case::Exposure: return "exposure";
         case Case::Deformed: return "deformed";
+        case Case::Grid: return "grid";
+        case Case::GridOff: return "grid off";
         default: return "dynamic";
         }
     }
@@ -73,7 +77,7 @@ namespace
         floor.transform.scale = {8, 0.1f, 8};
         floor.material.baseColor = {0.7f, 0.7f, 0.7f, 1};
         floor.material.roughness = c == Case::Core || c == Case::Exposure ? 0.8f : 0.15f; // glossy floor for SSR / probes
-        floor.material.metallic = c == Case::Deformed || c == Case::Dynamic ? 0.6f : 0.0f;
+        floor.material.metallic = c == Case::Deformed || c == Case::Dynamic || c == Case::Grid || c == Case::GridOff ? 0.6f : 0.0f;
         scene.Add(floor);
         SceneObject box;
         box.mesh = cube;
@@ -114,6 +118,18 @@ namespace
             particles.material.baseColor = {0.2f, 0.9f, 0.4f, 1};
             particles.particles = cloud;
             scene.Add(particles);
+        }
+        if (c == Case::Grid || c == Case::GridOff)
+        {
+            // A red ceiling above the top of the view (casting no shadow): only off-screen reflections can show it.
+            SceneObject ceiling;
+            ceiling.mesh = cube;
+            ceiling.transform.position = {0, 3.6f, 0};
+            ceiling.transform.scale = {16, 0.1f, 16};
+            ceiling.material.baseColor = {0.9f, 0.1f, 0.1f, 1};
+            ceiling.material.emissiveColor = {1.5f, 0.05f, 0.05f};
+            ceiling.castsShadow = false;
+            scene.Add(ceiling);
         }
         if (ScreenCase(c))
         {
@@ -181,8 +197,15 @@ namespace
     }
 
     // Reflection probes over the scene centre: static (deformed) or dynamic, captured once before the frames.
-    template <class Pipeline> void Probe(Pipeline& pipeline, const GraphicsDevice& device, const Scene& scene, Case c)
+    template <class Pipeline> void Probe(Pipeline& pipeline, const GraphicsDevice& device, const Scene& scene, Case c, const Camera& camera)
     {
+        if (c == Case::Grid)
+        {
+            pipeline.SetProbeGridBudget(6 * ProbeGridSlots, 0);
+            pipeline.UpdateProbeGrid(device, scene, camera.GetPosition());
+            Need(pipeline.GetProbeGridReady() == ProbeGridSlots, std::string("probe grid not captured (") + Name(c) + ")");
+            return;
+        }
         const DirectX::XMFLOAT3 position{0, 0.4f, 0}, minimum{-4, -1, -4}, maximum{4, 3, 4};
         if (c == Case::Deformed) pipeline.CaptureReflectionProbe(device, scene, position, minimum, maximum);
         if (c != Case::Dynamic) return;
@@ -201,7 +224,7 @@ namespace
         Scene scene = MakeScene(device, context, c);
         D3D12Pipeline pipeline(device, Size, Size);
         Configure(pipeline, c);
-        Probe(pipeline, device, scene, c);
+        Probe(pipeline, device, scene, c, camera);
         D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC desc{}; desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; desc.Width = desc.Height = Size; desc.DepthOrArraySize = desc.MipLevels = 1;
         desc.SampleDesc.Count = 1; desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
@@ -251,7 +274,7 @@ namespace
         Scene scene = MakeScene(device, context, c);
         D3D11Pipeline pipeline(device, Size, Size);
         Configure(pipeline, c);
-        Probe(pipeline, device, scene, c);
+        Probe(pipeline, device, scene, c, camera);
         D3D11_TEXTURE2D_DESC desc{}; desc.Width = desc.Height = Size; desc.MipLevels = desc.ArraySize = 1; desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
         desc.SampleDesc.Count = 1; desc.BindFlags = D3D11_BIND_RENDER_TARGET;
         ComPtr<ID3D11Texture2D> target; Check(device.GetDevice()->CreateTexture2D(&desc, nullptr, &target), "D3D11 target");
@@ -388,7 +411,14 @@ int main()
         Camera camera;
         camera.LookAt({1.2f, 2.2f, -3.2f}, {0, -0.2f, 0});
         DisplayPath();
-        for (const Case c : {Case::Core, Case::Screen, Case::Sorted, Case::Deformed, Case::Dynamic}) Compare(camera, c);
+        for (const Case c : {Case::Core, Case::Screen, Case::Sorted, Case::Deformed, Case::Dynamic, Case::Grid}) Compare(camera, c);
+        // Probe grid: the glossy floor (lower half of the image) reflects the red ceiling above the view.
+        {
+            const auto grid = RenderD3D12(camera, Case::Grid), plain = RenderD3D12(camera, Case::GridOff);
+            const auto red = [](const std::vector<unsigned char>& image) { return Mean(image, 0, Size / 2, Size, Size, 0) - Mean(image, 0, Size / 2, Size, Size, 1); };
+            std::cout << "probe grid: floor red minus green " << red(plain) << " -> " << red(grid) << '\n';
+            Need(red(grid) > red(plain) + 3, "probe grid: the floor does not reflect the red ceiling above the view");
+        }
         // Auto exposure: the meter is read back without stalls and moves the exposure away from EV 0.
         unsigned draws = 0;
         float exposure = 0;

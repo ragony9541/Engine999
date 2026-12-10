@@ -341,5 +341,203 @@ void D3D12Pipeline::CaptureReflectionProbe(const GraphicsDevice& graphicsDevice,
     }
     InvalidateTextureDescriptors(); ResetTaaHistory();
 }
+
+// Reflection probe grid. Each face renders with the capture renderer's own command context into `target`, is copied into
+// one face of `staging` (lists 0..5, one per face so a call can capture several faces), and after the sixth face list 6
+// runs ProbeFilterPS for every face and mip of the slot. All on the rendering queue, so frames submitted later read the
+// finished slot and frames submitted earlier are done with what it overwrites.
+struct D3D12Pipeline::ProbeGrid
+{
+    const D3D12Device* device=nullptr;
+    std::shared_ptr<D3D12Pipeline> capture;
+    std::unique_ptr<D3D12CommandContext> context;
+    Microsoft::WRL::ComPtr<ID3D12Resource> target,staging,cubes;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtvs,srv;
+    Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> filter;
+    std::array<Microsoft::WRL::ComPtr<ID3D12CommandAllocator>,7> allocators;
+    std::array<Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList>,7> lists;
+    Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+    std::array<UINT64,7> used{};
+    UINT64 fenceValue=0;
+    ID3D12GraphicsCommandList* Begin(UINT index)
+    {
+        if (fence->GetCompletedValue()<used[index]) fence->SetEventOnCompletion(used[index],nullptr); // blocks until done
+        if (FAILED(allocators[index]->Reset()) || FAILED(lists[index]->Reset(allocators[index].Get(),nullptr)))
+            throw std::runtime_error("Probe grid command list reset failed.");
+        return lists[index].Get();
+    }
+    void Submit(UINT index)
+    {
+        if (FAILED(lists[index]->Close())) throw std::runtime_error("Probe grid command list close failed.");
+        ID3D12CommandList* submitted[]={lists[index].Get()};
+        device->GetCommandQueue()->ExecuteCommandLists(1,submitted);
+        if (FAILED(device->GetCommandQueue()->Signal(fence.Get(),++fenceValue))) throw std::runtime_error("Probe grid fence signal failed.");
+        used[index]=fenceValue;
+    }
+};
+
+namespace
+{
+    // D3D cube face order and orientation (+X -X +Y -Y +Z -Z), as the dynamic probe.
+    const DirectX::XMFLOAT3 GridFaceDirections[6]={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+    const DirectX::XMFLOAT3 GridFaceUps[6]={{0,1,0},{0,1,0},{0,0,-1},{0,0,1},{0,1,0},{0,1,0}};
+    void GridTransition(ID3D12GraphicsCommandList* list,ID3D12Resource* resource,D3D12_RESOURCE_STATES before,D3D12_RESOURCE_STATES after)
+    {
+        D3D12_RESOURCE_BARRIER barrier{}; barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Transition={resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,before,after}; list->ResourceBarrier(1,&barrier);
+    }
+}
+
+ID3D12Resource* D3D12Pipeline::ProbeGridCubes() const { return m_ProbeGrid ? m_ProbeGrid->cubes.Get() : nullptr; }
+
+void D3D12Pipeline::CaptureProbeGridFace(const GraphicsDevice& graphicsDevice,const Scene& scene,unsigned face,const DirectX::XMFLOAT3& position)
+{
+    using namespace DirectX;
+    using Microsoft::WRL::ComPtr;
+    const auto& device=D3D12Device::From(graphicsDevice);
+    auto* gpu=device.GetDevice();
+    const auto check=[](HRESULT hr){if(FAILED(hr))throw std::runtime_error("Reflection probe grid GPU operation failed.");};
+    if (!m_ProbeGrid)
+    {
+        auto grid=std::make_shared<ProbeGrid>();
+        grid->device=&device;
+        grid->capture=std::make_shared<D3D12Pipeline>(device,ProbeGridSize,ProbeGridSize,&m_Environment,false,true);
+        auto& capture=*grid->capture;
+        capture.m_ProbeCapture=true; capture.SetLocalReflectionEnabled(false);
+        capture.SetTaaEnabled(false); capture.SetSsrEnabled(false); capture.SetSsaoEnabled(false);
+        capture.SetFogEnabled(false); capture.SetAutoExposureEnabled(false); capture.SetBloomEnabled(false);
+        grid->context=std::make_unique<D3D12CommandContext>(device);
+        D3D12_HEAP_PROPERTIES heap{}; heap.Type=D3D12_HEAP_TYPE_DEFAULT;
+        auto desc=capture.m_HdrColor->GetDesc();
+        check(gpu->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&grid->target)));
+        desc.DepthOrArraySize=6; desc.MipLevels=1; desc.Flags=D3D12_RESOURCE_FLAG_NONE;
+        check(gpu->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,nullptr,IID_PPV_ARGS(&grid->staging)));
+        desc.DepthOrArraySize=UINT16(6*ProbeGridSlots); desc.MipLevels=ProbeGridMips; desc.Format=DXGI_FORMAT_R11G11B10_FLOAT; desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        check(gpu->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,nullptr,IID_PPV_ARGS(&grid->cubes)));
+        D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV; hd.NumDescriptors=1+6*ProbeGridSlots*ProbeGridMips;
+        check(gpu->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&grid->rtvs)));
+        auto rtv=grid->rtvs->GetCPUDescriptorHandleForHeapStart(); const UINT stride=gpu->GetDescriptorHandleIncrementSize(hd.Type);
+        gpu->CreateRenderTargetView(grid->target.Get(),nullptr,rtv); rtv.ptr+=stride;
+        for (UINT slice=0;slice<6*ProbeGridSlots;++slice) for (UINT mip=0;mip<ProbeGridMips;++mip)
+        {
+            D3D12_RENDER_TARGET_VIEW_DESC view{}; view.Format=DXGI_FORMAT_R11G11B10_FLOAT; view.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
+            view.Texture2DArray.MipSlice=mip; view.Texture2DArray.FirstArraySlice=slice; view.Texture2DArray.ArraySize=1;
+            gpu->CreateRenderTargetView(grid->cubes.Get(),&view,rtv); rtv.ptr+=stride;
+        }
+        hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors=1; hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        check(gpu->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&grid->srv)));
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{}; view.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+        view.ViewDimension=D3D12_SRV_DIMENSION_TEXTURECUBE; view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; view.TextureCube.MipLevels=1;
+        gpu->CreateShaderResourceView(grid->staging.Get(),&view,grid->srv->GetCPUDescriptorHandleForHeapStart());
+        D3D12_DESCRIPTOR_RANGE range{}; range.RangeType=D3D12_DESCRIPTOR_RANGE_TYPE_SRV; range.NumDescriptors=1; range.BaseShaderRegister=5;
+        D3D12_ROOT_PARAMETER parameters[2]{};
+        parameters[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        parameters[0].DescriptorTable={1,&range}; parameters[0].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
+        parameters[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        parameters[1].Constants={1,0,20}; parameters[1].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_STATIC_SAMPLER_DESC sampler{}; sampler.Filter=D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        sampler.ShaderRegister=2; sampler.MaxLOD=D3D12_FLOAT32_MAX; sampler.ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_ROOT_SIGNATURE_DESC root{}; root.NumParameters=2; root.pParameters=parameters; root.NumStaticSamplers=1; root.pStaticSamplers=&sampler;
+        ComPtr<ID3DBlob> blob,error;
+        check(D3D12SerializeRootSignature(&root,D3D_ROOT_SIGNATURE_VERSION_1,&blob,&error));
+        check(gpu->CreateRootSignature(0,blob->GetBufferPointer(),blob->GetBufferSize(),IID_PPV_ARGS(&grid->root)));
+        wchar_t executable[32768]{}; GetModuleFileNameW(nullptr,executable,32768);
+        const auto shader=std::filesystem::path(executable).parent_path()/L"Shaders"/L"Cube.hlsl";
+        const ComPtr<ID3DBlob> vs=LoadRasterShader(shader,"SkyVS","vs_5_1"),ps=LoadRasterShader(shader,"ProbeFilterPS","ps_5_1");
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC state{}; state.pRootSignature=grid->root.Get();
+        state.VS={vs->GetBufferPointer(),vs->GetBufferSize()}; state.PS={ps->GetBufferPointer(),ps->GetBufferSize()};
+        state.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID; state.RasterizerState.CullMode=D3D12_CULL_MODE_NONE; state.RasterizerState.DepthClipEnable=TRUE;
+        auto& blend=state.BlendState.RenderTarget[0]; blend.SrcBlend=blend.SrcBlendAlpha=D3D12_BLEND_ONE;
+        blend.DestBlend=blend.DestBlendAlpha=D3D12_BLEND_ZERO; blend.BlendOp=blend.BlendOpAlpha=D3D12_BLEND_OP_ADD;
+        blend.LogicOp=D3D12_LOGIC_OP_NOOP; blend.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
+        state.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_ALWAYS;
+        state.DepthStencilState.StencilReadMask=state.DepthStencilState.StencilWriteMask=D3D12_DEFAULT_STENCIL_READ_MASK;
+        state.DepthStencilState.FrontFace={D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_COMPARISON_FUNC_ALWAYS};
+        state.DepthStencilState.BackFace=state.DepthStencilState.FrontFace;
+        state.SampleMask=UINT_MAX; state.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        state.NumRenderTargets=1; state.RTVFormats[0]=DXGI_FORMAT_R11G11B10_FLOAT; state.SampleDesc.Count=1;
+        check(gpu->CreateGraphicsPipelineState(&state,IID_PPV_ARGS(&grid->filter)));
+        for (UINT i=0;i<grid->lists.size();++i)
+        {
+            check(gpu->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&grid->allocators[i])));
+            check(gpu->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,grid->allocators[i].Get(),nullptr,IID_PPV_ARGS(&grid->lists[i])));
+            check(grid->lists[i]->Close());
+        }
+        check(gpu->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&grid->fence)));
+        m_ProbeGrid=std::move(grid);
+        InvalidateTextureDescriptors(); // the shaders' cube array view
+    }
+    auto& grid=*m_ProbeGrid;
+    auto& capture=*grid.capture;
+    if (face==0)
+    {
+        // A probe starts: the capture renderer lights the scene as this one does (sky, sun, baked light, weather).
+        capture.SetSceneLighting(m_EnvironmentIntensity,m_SunIntensity);
+        capture.SetHdriEnabled(m_Environment.IsHdriEnabled());
+        capture.SetWindEnabled(m_WindEnabled); capture.m_WindTime=m_WindTime;
+        capture.SetSubsurfaceEnabled(m_SubsurfaceEnabled);
+        capture.SetDecalsEnabled(m_DecalsEnabled);
+        capture.SetOrderIndependentTransparency(m_OitEnabled);
+        capture.SetSun(m_SunDirection,m_SunColor);
+        capture.m_Weather=m_Weather; capture.m_NightStars=m_NightStars;
+        if (capture.m_Baked!=m_Baked || capture.m_BakedEnabled!=m_BakedEnabled)
+        {
+            capture.m_Baked=m_Baked; capture.m_BakedEnabled=m_BakedEnabled;
+            capture.InvalidateTextureDescriptors();
+        }
+        capture.m_BakedMinimum=m_BakedMinimum; capture.m_BakedMaximum=m_BakedMaximum;
+        std::copy(std::begin(m_BakedCells),std::end(m_BakedCells),capture.m_BakedCells);
+    }
+    const auto perspective=XMMatrixPerspectiveFovLH(XM_PIDIV2,1,.05f,150);
+    XMFLOAT4X4 vp;
+    XMStoreFloat4x4(&vp,XMMatrixLookToLH(XMLoadFloat3(&position),XMLoadFloat3(&GridFaceDirections[face]),XMLoadFloat3(&GridFaceUps[face]))*perspective);
+    const float clear[4]={0,0,0,1};
+    grid.context->RenderScene(grid.target.Get(),grid.rtvs->GetCPUDescriptorHandleForHeapStart(),clear,capture,scene,vp,position,true);
+    auto* list=grid.Begin(face);
+    GridTransition(list,grid.target.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_SOURCE);
+    GridTransition(list,grid.staging.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_TEXTURE_COPY_LOCATION from{},to{};
+    from.Type=to.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    from.pResource=grid.target.Get(); to.pResource=grid.staging.Get(); to.SubresourceIndex=face;
+    list->CopyTextureRegion(&to,0,0,0,&from,nullptr);
+    GridTransition(list,grid.target.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COMMON);
+    GridTransition(list,grid.staging.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    grid.Submit(face);
+}
+
+void D3D12Pipeline::FilterProbeGrid(unsigned slot)
+{
+    using namespace DirectX;
+    if (!m_ProbeGrid || slot>=ProbeGridSlots) return;
+    auto& grid=*m_ProbeGrid;
+    auto* gpu=grid.device->GetDevice();
+    auto* list=grid.Begin(6);
+    GridTransition(list,grid.cubes.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+    list->SetGraphicsRootSignature(grid.root.Get()); list->SetPipelineState(grid.filter.Get());
+    ID3D12DescriptorHeap* heaps[]={grid.srv.Get()}; list->SetDescriptorHeaps(1,heaps);
+    list->SetGraphicsRootDescriptorTable(0,grid.srv->GetGPUDescriptorHandleForHeapStart());
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const auto perspective=XMMatrixPerspectiveFovLH(XM_PIDIV2,1,.1f,300);
+    const UINT stride=gpu->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    // Mip m is the GGX lobe of roughness m / (mips - 1); mip 0 (roughness 0) is the capture itself.
+    for (UINT face=0;face<6;++face) for (UINT mip=0;mip<ProbeGridMips;++mip)
+    {
+        const UINT extent=ProbeGridSize>>mip;
+        D3D12_VIEWPORT viewport{0,0,float(extent),float(extent),0,1}; D3D12_RECT scissor{0,0,LONG(extent),LONG(extent)};
+        list->RSSetViewports(1,&viewport); list->RSSetScissorRects(1,&scissor);
+        struct Constants { XMFLOAT4X4 inverse; XMFLOAT4 camera; } constants{};
+        XMStoreFloat4x4(&constants.inverse,XMMatrixInverse(nullptr,XMMatrixLookToLH(XMVectorZero(),XMLoadFloat3(&GridFaceDirections[face]),XMLoadFloat3(&GridFaceUps[face]))*perspective));
+        constants.camera.w=float(mip)/(ProbeGridMips-1);
+        list->SetGraphicsRoot32BitConstants(1,20,&constants,0);
+        auto rtv=grid.rtvs->GetCPUDescriptorHandleForHeapStart();
+        rtv.ptr+=SIZE_T(stride)*(1+(slot*6+face)*ProbeGridMips+mip);
+        list->OMSetRenderTargets(1,&rtv,FALSE,nullptr); list->DrawInstanced(3,1,0,0);
+    }
+    list->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
+    GridTransition(list,grid.cubes.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    grid.Submit(6);
+}
 }
 

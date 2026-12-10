@@ -39,7 +39,7 @@ namespace e999
         // The light constant buffer (Cube.hlsl LightConstants).
         struct GpuLight { DirectX::XMFLOAT4 positionRange, colorIntensity, directionInner, outerType; };
         struct GpuDecal { DirectX::XMFLOAT4X4 worldToDecal; DirectX::XMFLOAT4 color,settings; };
-        struct LightConstants { DirectX::XMFLOAT4 count; GpuLight lights[Scene::MaxRasterLights]; DirectX::XMFLOAT4X4 matrices[RasterLocalShadowSlices]; DirectX::XMFLOAT4X4 cascades[4]; DirectX::XMFLOAT4 splits; DirectX::XMFLOAT4 options; DirectX::XMFLOAT4 fogColorDensity; DirectX::XMFLOAT4 fogHeight; DirectX::XMFLOAT4 fogDistance; DirectX::XMFLOAT4X4 frameViewProjection; DirectX::XMFLOAT4 probePosition, probeMinimum, probeMaximum; DirectX::XMFLOAT4 aoKernelOptions; DirectX::XMFLOAT4 aoKernel[64]; DirectX::XMFLOAT4 decalCount; GpuDecal decals[Scene::MaxDecals]; DirectX::XMFLOAT4 sunLight, sunTint, bakedMinimum, bakedMaximum, bakedCells; DirectX::XMFLOAT4X4 rainMatrix; DirectX::XMFLOAT4 weatherOptions, weatherFall, weatherLight; DirectX::XMFLOAT4 waterOptions, waterArea, waterRipples[16], stainOptions, stains[64], stainColors[64], weatherLightning, hybridOptions; } lightConstants{};
+        struct LightConstants { DirectX::XMFLOAT4 count; GpuLight lights[Scene::MaxRasterLights]; DirectX::XMFLOAT4X4 matrices[RasterLocalShadowSlices]; DirectX::XMFLOAT4X4 cascades[4]; DirectX::XMFLOAT4 splits; DirectX::XMFLOAT4 options; DirectX::XMFLOAT4 fogColorDensity; DirectX::XMFLOAT4 fogHeight; DirectX::XMFLOAT4 fogDistance; DirectX::XMFLOAT4X4 frameViewProjection; DirectX::XMFLOAT4 probePosition, probeMinimum, probeMaximum; DirectX::XMFLOAT4 aoKernelOptions; DirectX::XMFLOAT4 aoKernel[64]; DirectX::XMFLOAT4 decalCount; GpuDecal decals[Scene::MaxDecals]; DirectX::XMFLOAT4 sunLight, sunTint, bakedMinimum, bakedMaximum, bakedCells; DirectX::XMFLOAT4X4 rainMatrix; DirectX::XMFLOAT4 weatherOptions, weatherFall, weatherLight; DirectX::XMFLOAT4 waterOptions, waterArea, waterRipples[16], stainOptions, stains[64], stainColors[64], weatherLightning, hybridOptions; DirectX::XMFLOAT4 probeGridOrigin, probeGridSpacing; DirectX::XMINT4 probeGridBase; DirectX::XMUINT4 probeGridMask; } lightConstants{};
         // Projected decals (same packing as the RT renderer): world -> unit box rows, colour,
         // roughness / metallic / normal strength / fade, map slots (2i albedo, 2i+1 normal), U / V axes.
         struct ProjectedDecal { DirectX::XMFLOAT4 rows[3]; DirectX::XMFLOAT4 color, material; DirectX::XMUINT4 textures; DirectX::XMFLOAT4 axisU, axisV; };
@@ -72,8 +72,17 @@ namespace e999
         unsigned nextShadowSlice = 0;
 
         static_assert(sizeof(ProjectedDecal) == 128);
-        static_assert(sizeof(LightConstants) == 9216); // the light buffer holds 9216 bytes
+        static_assert(sizeof(LightConstants) == 9280); // the light buffer holds RasterLightBufferBytes
     };
+    inline constexpr unsigned RasterLightBufferBytes = (sizeof(RasterPlan::LightConstants) + 255) & ~255u;
+
+    // Reflection probe grid (raster tiers): ProbeGridX x Y x Z probes on a world grid around the camera, ProbeGridSpacing
+    // metres apart (layers ProbeGridLift above each multiple of the vertical spacing), in one cube array of ProbeGridSize
+    // faces with ProbeGridMips GGX mips. A node's slot is its grid index modulo the grid size, so the window moves without
+    // copies; a slot is used only once it holds the node the window assigns to it (probeGridMask).
+    inline constexpr int ProbeGridX = 5, ProbeGridY = 3, ProbeGridZ = 5;
+    inline constexpr unsigned ProbeGridSlots = ProbeGridX * ProbeGridY * ProbeGridZ, ProbeGridSize = 96, ProbeGridMips = 6;
+    inline constexpr float ProbeGridSpacing[3] = {6.f, 3.5f, 6.f}, ProbeGridLift = 1.25f;
 
     class RasterRenderer
     {
@@ -197,6 +206,19 @@ namespace e999
         // The backend renders GI this frame (ray traced or screen-space): the opaque pass reads it.
         virtual bool GiActive() const { return false; }
         virtual bool ScreenGiActive() const { return false; }
+        // Reflection probe grid (ProbeGridX..): local reflections around the camera for every raster tier. Off while a room
+        // probe (SetLocalReflectionEnabled) is used and in probe captures. UpdateProbeGrid captures a few probe faces per
+        // call (nearest uncaptured nodes first, then a slow refresh of the oldest); call it once per frame before rendering,
+        // on the rendering queue / context.
+        void SetProbeGridEnabled(bool enabled) { if (enabled != m_ProbeGridEnabled) ResetTaaHistory(); m_ProbeGridEnabled = enabled; }
+        bool IsProbeGridEnabled() const { return m_ProbeGridEnabled; }
+        void UpdateProbeGrid(const GraphicsDevice& device, const Scene& scene, const DirectX::XMFLOAT3& camera);
+        // Probes of the current window that are captured, and faces captured so far.
+        unsigned GetProbeGridReady() const;
+        std::uint64_t GetProbeGridFaces() const { return m_GridFaces; }
+        // At most this many faces per UpdateProbeGrid call while filling, and no more once milliseconds of CPU time have
+        // passed (0 = no time limit; tests capture a whole window at once).
+        void SetProbeGridBudget(unsigned faces, float milliseconds = 2.5f) { m_GridFaceBudget = std::max(faces, 1u); m_GridTimeBudget = std::max(milliseconds, 0.f); }
 
         static constexpr unsigned ShadowSize = 4096;
         static constexpr unsigned LocalShadowSize = 1024;
@@ -239,6 +261,26 @@ namespace e999
         // panorama for EnvironmentMap::BuildLocalReflection; the capture view of each face is ProbeFaceView.
         static void CubeFacesToPanorama(const std::array<std::vector<float>, 6>& faces, unsigned size, HdrImage& panorama);
         static DirectX::XMMATRIX ProbeFaceView(const DirectX::XMFLOAT3& position, unsigned face);
+        // Probe grid backend work: render one face (0..5, ProbeFaceView order) of the probe at position into the capture
+        // staging (face 0 starts a probe: sync the capture renderer's lighting), and after face 5 filter the staging cube
+        // into slot's mips of the cube array.
+        virtual void CaptureProbeGridFace(const GraphicsDevice& device, const Scene& scene, unsigned face, const DirectX::XMFLOAT3& position) = 0;
+        virtual void FilterProbeGrid(unsigned slot) = 0;
+        bool ProbeGridActive() const { return m_ProbeGridEnabled && !m_ProbeCapture && !IsLocalReflectionEnabled(); }
+        struct ProbeGridSlot { DirectX::XMINT3 node{}; bool valid = false, stale = false; std::uint64_t frame = 0; };
+        // What the captures depend on besides the camera: sun, sky and baked light, weather, the scene's object count.
+        // A change marks every probe stale; stale probes are recaptured one face every other call (oldest first).
+        std::array<float, 14> m_GridLighting{};
+        std::size_t m_GridObjects = 0;
+        std::array<ProbeGridSlot, ProbeGridSlots> m_GridSlots{};
+        DirectX::XMINT3 m_GridBase{}, m_GridNode{};
+        bool m_GridPlaced = false, m_ProbeGridEnabled = true;
+        bool m_ProbeGridCapture = false; // this renderer captures grid probes: objects hidden from probes are skipped
+        // Shadow map sizes of this renderer (probe grid capture renderers use small ones: ProbeCaptureShadowSize).
+        unsigned m_ShadowSize = ShadowSize, m_LocalShadowSize = LocalShadowSize;
+        static constexpr unsigned ProbeCaptureShadowSize = 1024, ProbeCaptureLocalShadowSize = 256;
+        int m_GridSlot = -1; unsigned m_GridFace = 0, m_GridFaceBudget = 3; float m_GridTimeBudget = 2.5f;
+        std::uint64_t m_GridFrame = 0, m_GridFaces = 0;
         std::vector<std::array<float,MaxMorphTargets>> m_PreviousMorphs, m_CurrentMorphs;
         std::vector<const void*> m_PreviousMeshes;
         std::vector<std::array<DirectX::XMFLOAT4X4,256>> m_PreviousBones;

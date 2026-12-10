@@ -8,6 +8,8 @@
 #include "Engine/world/Scene.h"
 
 #include <DirectXPackedVector.h>
+#include <algorithm>
+#include <memory>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -269,5 +271,149 @@ namespace e999
         probe.face = 0;
         probe.published = output;
         ++m_DynamicProbeUpdates;
+    }
+
+    // Reflection probe grid (as D3D12ReflectionProbe.cpp): each face is drawn by the capture renderer into `target` and
+    // copied into one face of `staging`; after the sixth, ProbeFilterPS writes every face and mip of the slot's cubes.
+    struct D3D11Pipeline::ProbeGrid
+    {
+        std::unique_ptr<D3D11Pipeline> capture;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> target, staging, cubes;
+        Microsoft::WRL::ComPtr<ID3D11RenderTargetView> targetRtv;
+        std::vector<Microsoft::WRL::ComPtr<ID3D11RenderTargetView>> cubeRtvs; // (slot * 6 + face) * mips + mip
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> stagingSrv, cubesSrv;
+        Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
+    };
+
+    namespace
+    {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> GridTexture(ID3D11Device* device, UINT slices, UINT mips, DXGI_FORMAT format, UINT bind, UINT misc)
+        {
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width = desc.Height = ProbeGridSize;
+            desc.MipLevels = mips;
+            desc.ArraySize = slices;
+            desc.Format = format;
+            desc.SampleDesc.Count = 1;
+            desc.BindFlags = bind;
+            desc.MiscFlags = misc;
+            Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+            Check(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()), "Reflection probe grid texture creation failed.");
+            return texture;
+        }
+    }
+
+    ID3D11ShaderResourceView* D3D11Pipeline::ProbeGridView() const { return m_ProbeGrid ? m_ProbeGrid->cubesSrv.Get() : nullptr; }
+
+    void D3D11Pipeline::CaptureProbeGridFace(const GraphicsDevice& graphicsDevice, const Scene& scene, unsigned face, const DirectX::XMFLOAT3& position)
+    {
+        using namespace DirectX;
+        const auto& device = D3D11Device::From(graphicsDevice);
+        if (!m_ProbeGrid)
+        {
+            auto grid = std::make_shared<ProbeGrid>();
+            grid->capture = std::make_unique<D3D11Pipeline>(device, ProbeGridSize, ProbeGridSize, &m_Environment, true);
+            auto& capture = *grid->capture;
+            capture.m_ProbeCapture = true;
+            capture.SetLocalReflectionEnabled(false);
+            capture.SetTaaEnabled(false); capture.SetSsrEnabled(false); capture.SetSsaoEnabled(false);
+            capture.SetFogEnabled(false); capture.SetAutoExposureEnabled(false); capture.SetBloomEnabled(false);
+            grid->target = GridTexture(m_Device, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET, 0);
+            Check(m_Device->CreateRenderTargetView(grid->target.Get(), nullptr, grid->targetRtv.GetAddressOf()), "Probe grid target view creation failed.");
+            grid->staging = GridTexture(m_Device, 6, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE, D3D11_RESOURCE_MISC_TEXTURECUBE);
+            Check(m_Device->CreateShaderResourceView(grid->staging.Get(), nullptr, grid->stagingSrv.GetAddressOf()), "Probe grid staging view creation failed.");
+            grid->cubes = GridTexture(m_Device, 6 * ProbeGridSlots, ProbeGridMips, DXGI_FORMAT_R11G11B10_FLOAT,
+                D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, D3D11_RESOURCE_MISC_TEXTURECUBE);
+            D3D11_SHADER_RESOURCE_VIEW_DESC array{};
+            array.Format = DXGI_FORMAT_R11G11B10_FLOAT;
+            array.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBEARRAY;
+            array.TextureCubeArray.MipLevels = ProbeGridMips;
+            array.TextureCubeArray.NumCubes = ProbeGridSlots;
+            Check(m_Device->CreateShaderResourceView(grid->cubes.Get(), &array, grid->cubesSrv.GetAddressOf()), "Probe grid cube array view creation failed.");
+            grid->cubeRtvs.resize(std::size_t(6) * ProbeGridSlots * ProbeGridMips);
+            for (UINT slice = 0; slice < 6 * ProbeGridSlots; ++slice)
+                for (UINT mip = 0; mip < ProbeGridMips; ++mip)
+                {
+                    D3D11_RENDER_TARGET_VIEW_DESC view{};
+                    view.Format = DXGI_FORMAT_R11G11B10_FLOAT;
+                    view.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+                    view.Texture2DArray.MipSlice = mip;
+                    view.Texture2DArray.FirstArraySlice = slice;
+                    view.Texture2DArray.ArraySize = 1;
+                    Check(m_Device->CreateRenderTargetView(grid->cubes.Get(), &view, grid->cubeRtvs[slice * ProbeGridMips + mip].GetAddressOf()), "Probe grid target view creation failed.");
+                }
+            D3D11_BUFFER_DESC constants{};
+            constants.ByteWidth = 80;
+            constants.Usage = D3D11_USAGE_DYNAMIC;
+            constants.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            constants.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            Check(m_Device->CreateBuffer(&constants, nullptr, grid->constants.GetAddressOf()), "Probe grid constant buffer creation failed.");
+            m_ProbeGrid = std::move(grid);
+        }
+        auto& grid = *m_ProbeGrid;
+        auto& capture = *grid.capture;
+        if (face == 0)
+        {
+            // A probe starts: the capture renderer lights the scene as this one does (sky, sun, baked light, weather).
+            capture.SetSceneLighting(m_EnvironmentIntensity, m_SunIntensity);
+            capture.SetHdriEnabled(m_Environment.IsHdriEnabled());
+            capture.SetWindEnabled(m_WindEnabled); capture.m_WindTime = m_WindTime;
+            capture.SetSubsurfaceEnabled(m_SubsurfaceEnabled);
+            capture.SetDecalsEnabled(m_DecalsEnabled);
+            capture.SetOrderIndependentTransparency(m_OitEnabled);
+            capture.SetSun(m_SunDirection, m_SunColor);
+            capture.m_Weather = m_Weather; capture.m_NightStars = m_NightStars;
+            capture.m_Baked = m_Baked; capture.m_BakedEnabled = m_BakedEnabled;
+            capture.m_BakedMinimum = m_BakedMinimum; capture.m_BakedMaximum = m_BakedMaximum;
+            std::copy(std::begin(m_BakedCells), std::end(m_BakedCells), capture.m_BakedCells);
+        }
+        static const XMFLOAT3 directions[] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+        static const XMFLOAT3 ups[] = {{0,1,0},{0,1,0},{0,0,-1},{0,0,1},{0,1,0},{0,1,0}};
+        XMFLOAT4X4 viewProjection;
+        XMStoreFloat4x4(&viewProjection, XMMatrixLookToLH(XMLoadFloat3(&position), XMLoadFloat3(&directions[face]), XMLoadFloat3(&ups[face]))
+            * XMMatrixPerspectiveFovLH(XM_PIDIV2, 1, .05f, 150));
+        capture.DrawScene(grid.targetRtv.Get(), scene, viewProjection, position);
+        m_Context->CopySubresourceRegion(grid.staging.Get(), D3D11CalcSubresource(0, face, 1), 0, 0, 0, grid.target.Get(), 0, nullptr);
+    }
+
+    void D3D11Pipeline::FilterProbeGrid(unsigned slot)
+    {
+        using namespace DirectX;
+        if (!m_ProbeGrid || slot >= ProbeGridSlots) return;
+        auto& grid = *m_ProbeGrid;
+        static const XMFLOAT3 directions[] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+        static const XMFLOAT3 ups[] = {{0,1,0},{0,1,0},{0,0,-1},{0,0,1},{0,1,0},{0,1,0}};
+        const auto perspective = XMMatrixPerspectiveFovLH(XM_PIDIV2, 1, .1f, 300);
+        ID3D11ShaderResourceView* none[1]{};
+        m_Context->OMSetRenderTargets(0, nullptr, nullptr);
+        m_Context->PSSetShaderResources(68, 1, none); // the cube array becomes a target
+        ID3D11ShaderResourceView* source = grid.stagingSrv.Get();
+        m_Context->PSSetShaderResources(5, 1, &source);
+        ID3D11SamplerState* clamp = m_LinearClamp.Get();
+        m_Context->PSSetSamplers(2, 1, &clamp);
+        ID3D11Buffer* constants = grid.constants.Get();
+        m_Context->VSSetConstantBuffers(1, 1, &constants);
+        m_Context->PSSetConstantBuffers(1, 1, &constants);
+        m_Context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+        // Mip m is the GGX lobe of roughness m / (mips - 1); mip 0 (roughness 0) is the capture itself.
+        for (UINT face = 0; face < 6; ++face)
+            for (UINT mip = 0; mip < ProbeGridMips; ++mip)
+            {
+                struct { XMFLOAT4X4 inverse; XMFLOAT4 camera; } values{};
+                XMStoreFloat4x4(&values.inverse, XMMatrixInverse(nullptr, XMMatrixLookToLH(XMVectorZero(), XMLoadFloat3(&directions[face]), XMLoadFloat3(&ups[face])) * perspective));
+                values.camera.w = float(mip) / (ProbeGridMips - 1);
+                D3D11_MAPPED_SUBRESOURCE mapped{};
+                Check(m_Context->Map(constants, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Probe grid constants map failed.");
+                std::memcpy(mapped.pData, &values, sizeof(values));
+                m_Context->Unmap(constants, 0);
+                const float extent = float(ProbeGridSize >> mip);
+                const D3D11_VIEWPORT viewport{0, 0, extent, extent, 0, 1};
+                m_Context->RSSetViewports(1, &viewport);
+                ID3D11RenderTargetView* rtv = grid.cubeRtvs[(slot * 6 + face) * ProbeGridMips + mip].Get();
+                m_Context->OMSetRenderTargets(1, &rtv, nullptr);
+                FullScreen(m_ProbeFilterPs.Get());
+            }
+        m_Context->OMSetRenderTargets(0, nullptr, nullptr);
+        m_Context->PSSetShaderResources(5, 1, none);
     }
 }

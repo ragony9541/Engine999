@@ -127,6 +127,11 @@ cbuffer Lighting : register(b2)
     float4 stains[64], stainColors[64]; // xyz radius; rgb time made
     float4 weatherLightning; // storm: bolt azimuth (rad), bolt seed, bolt brightness 0..1, sky flash 0..1
     float4 hybridOptions; // hybrid tier: RT shadows (0/1), RT AO radius (0 = screen-space AO), RT reflections (0/1), frame
+    // Reflection probe grid (RasterRenderer.h ProbeGridX..): base node position (w = on), spacing (w = last mip), base node
+    // index, slots holding the node the window gives them (bits).
+    float4 probeGridOrigin, probeGridSpacing;
+    int4 probeGridBase;
+    uint4 probeGridMask;
 };
 // Interleaved gradient noise, turned each frame (TAA averages the jitter).
 float HybridNoise(float2 pixel, float salt)
@@ -176,6 +181,64 @@ float3 HybridGiAt(float4 svPosition)
         weightSum += weight;
     }
     return sum / max(weightSum, 1e-8);
+}
+#ifdef E999_D3D11
+TextureCubeArray<float4> probeGrid : register(t68);
+#else
+TextureCubeArray<float4> probeGrid : register(t45);
+#endif
+// Reflection probe grid: the eight nodes around the surface (trilinear), each weighted towards the side the normal faces
+// (a node behind a wall or under the floor sees another room), sampled along the reflected ray at the roughness mip.
+// Returns the coverage 0..1 (nodes not captured yet, and positions past the outer nodes, fade to the caller's sky /
+// baked reflection).
+float ProbeGridRadiance(float3 position, float3 normal, float3 direction, float roughness, out float3 radiance)
+{
+    radiance = 0;
+    if (probeGridOrigin.w <= 0) return 0;
+    const int3 dims = int3(5, 3, 5);
+    const float3 g = (position - probeGridOrigin.xyz) / probeGridSpacing.xyz;
+    const float3 outside = max(-g, g - float3(dims - 1));
+    const float fade = saturate(1 - max(outside.x, max(outside.y, outside.z)) * 2); // half a cell past the outer nodes
+    if (fade <= 0) return 0;
+    const float3 c = clamp(g, 0, float3(dims - 1));
+    const int3 i0 = min(int3(floor(c)), dims - 2);
+    const float3 f = c - float3(i0);
+    float weights[8];
+    uint slots[8];
+    float weightSum = 0, cover = 0;
+    [unroll] for (uint corner = 0; corner < 8; ++corner)
+    {
+        const int3 o = int3(corner & 1, (corner >> 1) & 1, corner >> 2);
+        const float3 t = lerp(1 - f, f, float3(o));
+        const float trilinear = t.x * t.y * t.z;
+        const int3 local = i0 + o;
+        const int3 wrapped = ((probeGridBase.xyz + local) % dims + dims) % dims;
+        const uint slot = uint(wrapped.x + dims.x * (wrapped.y + dims.y * wrapped.z));
+        const uint bits = slot < 32 ? probeGridMask.x : slot < 64 ? probeGridMask.y : probeGridMask.z;
+        const bool captured = ((bits >> (slot & 31)) & 1) != 0;
+        const float3 toProbe = (float3(local) - g) * probeGridSpacing.xyz;
+        const float distance = length(toProbe);
+        const float side = distance > 1e-3 ? saturate(dot(toProbe / distance, normal)) + 0.02 : 1;
+        weights[corner] = captured ? trilinear * side : 0;
+        slots[corner] = slot;
+        weightSum += weights[corner];
+        cover += captured ? trilinear : 0;
+    }
+    if (weightSum <= 0) return 0;
+    // Corners below 8% of the weight are left out, fading to zero there so nothing pops: most pixels sample 2..4 probes.
+    float3 sum = 0;
+    float kept = 0;
+    [unroll] for (uint k = 0; k < 8; ++k)
+    {
+        const float weight = saturate(weights[k] / weightSum - 0.08);
+        [branch] if (weight > 0)
+        {
+            sum += probeGrid.SampleLevel(environmentSampler, float4(direction, slots[k]), roughness * probeGridSpacing.w).rgb * weight;
+            kept += weight;
+        }
+    }
+    radiance = sum / max(kept, 1e-6);
+    return saturate(cover) * fade;
 }
 #ifdef E999_HYBRID
 // Hybrid tier (V4): the DXIL build of these shaders (E999_HYBRID, SM 6.5) traces inline rays against the scene's
@@ -1739,6 +1802,14 @@ float4 ShadeSurface(PixelInput input, bool frontFace, bool fastPass, out Reflect
         }
         if (!baked) radiance *= min(dot(gi, float3(0.2126, 0.7152, 0.0722)) / max(dot(sky, float3(0.2126, 0.7152, 0.0722)), 1e-4), 1);
         irradiance = gi; diffuseScale = 1;
+    }
+    // Reflection probe grid: where its nodes are captured, the local reflection replaces the sky / baked one (objects with
+    // their own probe keep it).
+    [branch] if (probeGridOrigin.w > 0 && (flags & 64u) == 0)
+    {
+        float3 local;
+        const float cover = ProbeGridRadiance(input.worldPosition, n, reflected, roughness, local);
+        radiance = lerp(radiance, local, cover);
     }
     // Toon: flat sky light (mostly from above, so shadowed sides stay one shade) scaled by the shade setting.
     if(characterType==4){if(!baked)irradiance=lerp(irradiance,irradianceMap.SampleLevel(environmentSampler,float3(0,1,0),0).rgb,.7);irradiance*=(.4+1.2*characterSettings.y)*lerp(1,saturate(color.rgb*1.3+.15),.5);radiance*=.3;} // saturated anime shadow colour

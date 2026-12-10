@@ -32,7 +32,8 @@ namespace e999
         // Caller must wait for this slot's fence before selecting it.
         void BeginFrame(UINT slot);
         // hybrid: build the camera / post pipeline states from the DXIL E999_HYBRID shaders (HybridSupported devices only).
-        D3D12Pipeline(const D3D12Device& device, UINT width, UINT height, const EnvironmentMap* sharedEnvironment = nullptr, bool hybrid = false);
+        // probeGridCapture: a reflection probe grid capture renderer (small shadow maps, objects hidden from probes skipped).
+        D3D12Pipeline(const D3D12Device& device, UINT width, UINT height, const EnvironmentMap* sharedEnvironment = nullptr, bool hybrid = false, bool probeGridCapture = false);
         // Hybrid tier: DXR 1.1 on a GPU with ray tracing hardware (not GeForce GTX, whose DXR runs in shader cores), not
         // E999_HYBRID=0 and not a forced low / integrated / legacy hardware tier.
         static bool HybridSupported(const D3D12Device& device);
@@ -103,6 +104,15 @@ namespace e999
         void CopySceneDepth(RasterFrame& f);
         struct DynamicProbe;
         std::shared_ptr<DynamicProbe> m_DynamicProbe;
+        // Reflection probe grid (RasterRenderer::UpdateProbeGrid, D3D12ReflectionProbe.cpp): capture renderer, staging cube,
+        // the R11G11B10 cube array the shaders read (t45, root parameter 20, descriptor m_ProbeGridDescriptor) and its filter.
+        struct ProbeGrid;
+        std::shared_ptr<ProbeGrid> m_ProbeGrid;
+        UINT m_ProbeGridDescriptor = 0;
+        void CaptureProbeGridFace(const GraphicsDevice& device, const Scene& scene, unsigned face, const DirectX::XMFLOAT3& position) override;
+        void FilterProbeGrid(unsigned slot) override;
+        void BindProbeGrid(ID3D12GraphicsCommandList* list) const;
+        ID3D12Resource* ProbeGridCubes() const;
         // Hybrid tier: DXIL shaders, the scene acceleration structure (refit each frame before LOD swaps) and whether
         // this frame binds it (root parameter 14, t40).
         bool m_Hybrid = false, m_HybridFrame = false, m_HybridFailed = false;

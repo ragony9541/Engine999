@@ -18,7 +18,8 @@ namespace e999
     class D3D11Pipeline final : public RasterRenderer
     {
     public:
-        D3D11Pipeline(const D3D11Device& device, unsigned width, unsigned height, const EnvironmentMap* sharedEnvironment = nullptr);
+        // probeGridCapture: a reflection probe grid capture renderer (small shadow maps, objects hidden from probes skipped).
+        D3D11Pipeline(const D3D11Device& device, unsigned width, unsigned height, const EnvironmentMap* sharedEnvironment = nullptr, bool probeGridCapture = false);
         GraphicsBackend Backend() const override { return GraphicsBackend::D3D11; }
 
         // One frame into target (an sRGB render target of the pipeline's size), on the device's immediate context.
@@ -95,6 +96,13 @@ namespace e999
         std::vector<std::shared_ptr<EnvironmentMap>> m_ObjectProbes;
         const EnvironmentMap* EnvironmentOf(const SceneObject& object) const; // the object's probe or the scene environment
         ComPtr<ID3D11PixelShader> m_ProbeFilterPs;
+        // Reflection probe grid (RasterRenderer::UpdateProbeGrid): capture renderer, staging cube and the R11G11B10 cube
+        // array the shaders read at t68 (D3D11ReflectionProbe.cpp).
+        struct ProbeGrid;
+        std::shared_ptr<ProbeGrid> m_ProbeGrid;
+        void CaptureProbeGridFace(const GraphicsDevice& device, const Scene& scene, unsigned face, const DirectX::XMFLOAT3& position) override;
+        void FilterProbeGrid(unsigned slot) override;
+        ID3D11ShaderResourceView* ProbeGridView() const;
         ComPtr<ID3D11Buffer> m_StreamBuffer;
         std::uint64_t m_StreamCapacity = 0;
         void UploadDeformedStreams(const Frame& f);

@@ -230,11 +230,11 @@ namespace e999
     // cull (GPU occlusion cull, D3D12OcclusionCull): CullOpaque tests the commands against the finished depth
     // prepass (tiles built by the caller); CullPrepass draws the prepass in two phases, objects the opaque pass saw
     // last frame first, then betweenPhases() (depth tiles of what is drawn), then the others that pass the test.
-    // CullShadow tests against the tiles of a shadow map slice (ShadowSize texels square), without a record.
+    // CullShadow tests against the tiles of a shadow map slice (m_ShadowSize texels square), without a record.
     // meshes (optional): the mesh to draw per object instead of object.mesh (shadow LODs), filled by stateFor.
         if (!m_DrawSignature) return false;
         const bool gpuCull = cull != CullNone && m_OcclusionCull;
-        const UINT boxWidth = cull == CullShadow ? ShadowSize : m_Width, boxHeight = cull == CullShadow ? ShadowSize : m_Height;
+        const UINT boxWidth = cull == CullShadow ? m_ShadowSize : m_Width, boxHeight = cull == CullShadow ? m_ShadowSize : m_Height;
         struct Batch { ID3D12PipelineState* state; UINT64 reflection; std::vector<DrawCommand> commands; std::vector<XMFLOAT4> bounds; };
         constexpr size_t chunk = 256;
         const size_t objectCount = frameObjects.size();
