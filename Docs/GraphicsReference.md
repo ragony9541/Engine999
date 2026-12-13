@@ -13,9 +13,9 @@ graphics.preset = :auto   # 권장. GPU에 맞춰 :ultra / :high / :medium / :lo
 | `:medium` | Raster | SSR·AO 샘플 축소, 절반 해상도 안개 | 전용 메모리 6 GiB 미만 |
 | `:low` | Raster | SSR·GTAO·bloom·투과·로컬 그림자 끔 | 내장 그래픽 (2 GiB 미만), D3D12 feature level 12_0이 없는 GPU (legacy) |
 
-**RT(`:ultra`)는 DLSS Ray Reconstruction이 있을 때만 실행합니다.** RR이 없으면(NVIDIA RTX가 아님, DLSS 또는 RR 끔, RR이 실행 중 실패) 경로 추적 대신 **Hybrid Raster**(`graphics.raster.hybrid`: Raster + ray traced 그림자·AO·반사)로 실행합니다. NRD만으로는 경로 추적 화면의 직접광 그림자가 뭉개지기 때문입니다. 개발용 `E999_PT_WITHOUT_RR=1`은 RR 없이도 경로 추적 + NRD로 실행합니다.
+**RT(`:ultra`, 경로 추적)는 NVIDIA RTX GPU 전용입니다.** DLSS Ray Reconstruction이 있으면 RR로 노이즈를 지웁니다. RR이 없으면(DLSS 또는 RR 끔, RR이 실행 중 실패) 간접광은 NRD(`graphics.rt.nrd`가 꺼져 있어도 자동으로 켬), 직접광은 엔진의 DI denoiser가 걸러서 그림자가 흐려지지 않습니다. NVIDIA가 아닌 DXR 1.1 GPU와 GeForce GTX도 **Hybrid Raster**(`graphics.raster.hybrid`: Raster + ray traced 그림자·AO·반사)로 실행합니다. 개발용 `E999_PT_WITHOUT_RR=1`은 GPU와 상관없이 경로 추적으로 실행하고, `E999_DI_DENOISE=0`은 직접광도 NRD로 보냅니다(예전 방식, 비교용).
 
-등급: RT + RR(RTX) → Hybrid Raster(DXR 1.1 GPU) → Raster(GTX 등 D3D12) → D3D11 Raster(feature level 12_0이 없는 GPU).
+등급: RT(NVIDIA RTX, RR 또는 NRD + DI denoiser) → Hybrid Raster(다른 DXR 1.1 GPU) → Raster(GTX 등 D3D12) → D3D11 Raster(feature level 12_0이 없는 GPU).
 
 모든 preset은 먼저 아래 목록의 값(**Engine999 표준 그래픽**, Worker.rb `STANDARD_RASTER` / `STANDARD_RT`)을 적용하고, 그 위에 자기 품질 값을 씁니다. 그래서 스크립트에 아래 줄이 하나도 없어도 화면은 이 표준 값으로 나옵니다. RT를 고른 PC가 DXR 1.1을 지원하지 않으면 Raster로 실행합니다.
 
