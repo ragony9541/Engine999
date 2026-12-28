@@ -82,6 +82,11 @@ public:
     static constexpr UINT RtTimingMarks=10;
     const std::array<double,RtTimingMarks-1>& GetPassMilliseconds() const { return m_PassMilliseconds; }
     void Complete(UINT slot);
+    bool cinemaGuides=false;
+    ID3D12Resource* CinemaDepth()const{return m_Depth.Get();}
+    ID3D12Resource* CinemaNormal()const{return m_NormalId.Get();}
+    void BeginCinemaFrame(){m_OfflineFrame=true;m_Samples=0;m_HasHistory=false;m_Serial=0;}
+    ID3D12Resource* CinemaLinear()const{return m_History.Get();}
     void SetAccumulationEnabled(bool enabled) { if(m_Accumulate!=enabled) { m_Accumulate=enabled; m_HasHistory=false; } }
         // Frames averaged into the current still image (0 while the camera, lights or objects change).
         UINT AccumulatedSamples() const { return m_Samples; }
@@ -259,7 +264,7 @@ private:
     DirectX::XMFLOAT4X4 m_LastVp{};
     std::vector<DirectX::XMFLOAT4> m_LastLights; // four float4 per light, as uploaded
     bool m_HasHistory=false;std::uint64_t m_PrepareSignature=0;
-    bool m_Accumulate=true;
+    bool m_Accumulate=true,m_OfflineFrame=false;
     bool m_AutoExposure=false,m_ExposureReset=true,m_ColorGrading=false,m_LocalExposure=false;float m_LocalExposureStrength=.4f;float m_AutoExposureSpeed=1.5f,m_Saturation=1,m_Contrast=1,m_Temperature=0;UINT64 m_ExposureDispatches=0;
     std::chrono::steady_clock::time_point m_LastExposureTime{};Microsoft::WRL::ComPtr<ID3D12Resource> m_ExposureBuffer;Microsoft::WRL::ComPtr<ID3D12PipelineState> m_ExposurePso;
     bool m_WindEnabled=true;float m_WindTime=0;float m_ExposureEV=0;bool m_DiffuseGi=true,m_Denoise=true;unsigned m_Bounces=3;

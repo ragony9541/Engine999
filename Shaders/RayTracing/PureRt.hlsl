@@ -599,7 +599,8 @@ float3 VolumeResidual(uint2 pixel,float3 residual){if(nrdOptions.x>.5){if(nrdOpt
 // Direct light (bounce 0) stays unclamped: clamping it biases rare bright samples (RIS over many lights
 // lost ~3% energy, RtManyLightsTests). Isolated primary fireflies are removed in post (BasePostHdr).
 float3 ClampIndirect(float3 contribution,uint bounce){return bounce==0?contribution:ClampExposed(contribution,1.5);}
-float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal,out uint firstId,out float firstDistance,out float4 materialNormal,out float3 diffuseGuide,out float3 specularGuide,out float specularDistance,out float3 previousPosition,out float3 diffuseRadiance,out float3 specularRadiance,out float diffuseDistance,out float3 giDiffuseFraction) {
+float3 TraceImage(uint2 pixel,RayDesc ray,inout uint seed,out float3 firstNormal,out uint firstId,out float firstDistance,out float4 materialNormal,out float3 diffuseGuide,out float3 specularGuide,out float specularDistance,out float3 previousPosition,out float3 diffuseRadiance,out float3 specularRadiance,out float diffuseDistance,out float3 giDiffuseFraction,out float3 guideEmission) {
+    guideEmission=0;
     giDiffuseFraction=-1;diffuseRadiance=0;specularRadiance=0;diffuseDistance=0;float3 primaryDiffuse=0,primarySpecularRadiance=0,primaryEmission=0,primaryDiffuseFraction=0;
     previousPosition=0;materialNormal=0;diffuseGuide=0;specularGuide=0;specularDistance=0;bool primarySpecular=false;rtLightSpecularPeak=0;
     firstNormal=0;firstId=0;firstDistance=RT_FAR_PLANE;
@@ -694,7 +695,7 @@ uint flags=(uint)o.uvMesh.w;
         // Weather on surfaces open to the sky (one up ray on the first two hits; deeper bounces count as open).
         [branch]if((weatherOptions.x>0||weatherOptions.y>0||waterOptions.y>0)&&(flags&16384)==0&&o.emissionGlass.w<.5){const float exposure=weatherOptions.x>0||weatherOptions.y>0?(bounce<2&&RtRoofAbove(p+geometricNormal*.02)?0:1):0;WeatherSurface(p,geometricNormal,exposure,weatherOptions,weatherFall.z,color,roughness,metallic,n);if(dot(n,ray.Direction)>0)n=-n;}
         [branch]if(stainOptions.x>0&&(flags&16384)==0&&o.emissionGlass.w<.5)SurfaceStains(p,color,roughness,metallic);
-        const float3 hitEmission=EmissionAt(o,uv,footprint);const float occlusion=OcclusionAt(o,uv,footprint);
+        const float3 hitEmission=EmissionAt(o,uv,footprint);if(bounce==0)guideEmission=hitEmission;const float occlusion=OcclusionAt(o,uv,footprint);
         uint character=CharacterType(o);float3 characterTangent=CharacterTangent(n,p0,p1,p2,uv0,uv1,uv2);
         n=LayerNormals(o,uv,footprint,n,characterTangent);if(dot(n,ray.Direction)>0)n=-n;{const float3 along=characterTangent-n*dot(characterTangent,n);if(dot(along,along)>1e-8)characterTangent=normalize(along);}SetLobesAt(o,uv,footprint,n,characterTangent);
         if(character==2){roughness=lerp(roughness,.06,saturate(o.optical.z));metallic=0;}if(character==1)metallic=0;/* sheer fabric: skin shows through where it faces the eye, then shaded as a plain surface */if(character==5){float opacity=lerp(saturate(o.optical.y),1,pow(1-saturate(abs(dot(n,ray.Direction))),2.5));color=lerp(float3(o.optical.z,o.optical.w,o.optical.w*.84)*(1-.5*opacity),color,opacity);character=0;}
@@ -918,11 +919,11 @@ RayDesc CameraRay(uint2 pixel,inout uint seed){
     // A whole-frame Halton offset is only resolved by DLSS / hair reconstruction
     // (z). NRD-only output would shake by up to half a pixel, so it keeps
     // per-pixel random jitter and receives a zero camera jitter.
-    float2 jitter=frameJitter.z>.5 ? frameJitter.xy:randomJitter;
+    float2 jitter=frameJitter.w>1.5 ? float2(0,0) : frameJitter.z>.5 ? frameJitter.xy:randomJitter;
     float2 ndc=(float2(pixel)+.5+jitter)/parameters.xy*float2(2,-2)+float2(-1,1);
     float4 farPoint=mul(float4(ndc,1,1),inverseVp);
     RayDesc ray; ray.Origin=eye.xyz; ray.Direction=normalize(farPoint.xyz/farPoint.w-eye.xyz); ray.TMin=.01; ray.TMax=RT_FAR_PLANE;
-    if(lensOptions.y>0){float3 forward=normalize(cameraForward.xyz),right=normalize(float3(currentVp._11,currentVp._21,currentVp._31)),up=normalize(float3(currentVp._12,currentVp._22,currentVp._32));const float2 aperture=ApertureSample(seed,ndc)*lensOptions.y;float3 focalPoint=ray.Origin+ray.Direction*(lensOptions.x/max(dot(ray.Direction,forward),1e-5));ray.Origin+=right*aperture.x+up*aperture.y;ray.Direction=normalize(focalPoint-ray.Origin);}
+    if(frameJitter.w<1.5&&lensOptions.y>0){float3 forward=normalize(cameraForward.xyz),right=normalize(float3(currentVp._11,currentVp._21,currentVp._31)),up=normalize(float3(currentVp._12,currentVp._22,currentVp._32));const float2 aperture=ApertureSample(seed,ndc)*lensOptions.y;float3 focalPoint=ray.Origin+ray.Direction*(lensOptions.x/max(dot(ray.Direction,forward),1e-5));ray.Origin+=right*aperture.x+up*aperture.y;ray.Direction=normalize(focalPoint-ray.Origin);}
     return ray;
 }
 #if SHARC_UPDATE
@@ -935,8 +936,8 @@ void SharcUpdateMain(uint3 dispatch:SV_DispatchThreadID){
     RayDesc ray=CameraRay(pixel,seed);
     float3 normal,previousPosition,diffuseGuide,specularGuide,diffuseRadiance,specularRadiance;
     uint id;float distance,specularDistance,diffuseDistance;float4 materialNormal;float3 giFraction;
-    TraceImage(pixel,ray,seed,normal,id,distance,materialNormal,diffuseGuide,specularGuide,
-        specularDistance,previousPosition,diffuseRadiance,specularRadiance,diffuseDistance,giFraction);
+    float3 unusedEmission;TraceImage(pixel,ray,seed,normal,id,distance,materialNormal,diffuseGuide,specularGuide,
+        specularDistance,previousPosition,diffuseRadiance,specularRadiance,diffuseDistance,giFraction,unusedEmission);
 }
 #endif
 #if E999_NRC_SHADER && NRC_UPDATE
@@ -947,7 +948,7 @@ void NrcUpdateMain(uint3 tid:SV_DispatchThreadID){
     uint2 imagePixel=min(uint2((float2(pixel)+float2(Random(seed),Random(seed)))*parameters.xy/nrcConstants.trainingDimensions),uint2(parameters.xy)-1);
     RayDesc ray=CameraRay(imagePixel,seed);
     float3 normal,previous,diffuseGuide,specularGuide,diffuseRadiance,specularRadiance,fraction;uint id;float distance,specularDistance,diffuseDistance;float4 material;
-    TraceImage(pixel,ray,seed,normal,id,distance,material,diffuseGuide,specularGuide,specularDistance,previous,diffuseRadiance,specularRadiance,diffuseDistance,fraction);
+    float3 unusedEmission;TraceImage(pixel,ray,seed,normal,id,distance,material,diffuseGuide,specularGuide,specularDistance,previous,diffuseRadiance,specularRadiance,diffuseDistance,fraction,unusedEmission);
 }
 #endif
 #if !E999_SER_SHADER
@@ -957,7 +958,7 @@ void Main(uint3 dispatch : SV_DispatchThreadID) {
     uint2 pixel=dispatch.xy; if(any(pixel>=uint2(parameters.xy))) return;
     uint seed=(pixel.x+pixel.y*(uint)parameters.x+1)*747796405u+((uint)parameters.z+1)*2891336453u;
     RayDesc ray=CameraRay(pixel,seed);
-    float3 primaryNormal;uint primaryId;float primaryDistance;float4 materialNormal;float3 diffuseGuide,specularGuide;float specularDistance,diffuseDistance;float3 previousPosition,diffuseRadiance,specularRadiance,giFraction;StoreEmptyDi(pixel);float3 color=TraceImage(pixel,ray,seed,primaryNormal,primaryId,primaryDistance,materialNormal,diffuseGuide,specularGuide,specularDistance,previousPosition,diffuseRadiance,specularRadiance,diffuseDistance,giFraction);
+    float3 primaryNormal;uint primaryId;float primaryDistance;float4 materialNormal;float3 diffuseGuide,specularGuide;float specularDistance,diffuseDistance;float3 previousPosition,diffuseRadiance,specularRadiance,giFraction;StoreEmptyDi(pixel);float3 primaryEmission;float3 color=TraceImage(pixel,ray,seed,primaryNormal,primaryId,primaryDistance,materialNormal,diffuseGuide,specularGuide,specularDistance,previousPosition,diffuseRadiance,specularRadiance,diffuseDistance,giFraction,primaryEmission);
     bool ptPrimary=ptOptions.x>.5&&primaryId!=0&&objects[primaryId-1].emissionGlass.w<.5&&CharacterType(objects[primaryId-1])==0;float3 surfaceColor=color;float surfaceTransmission=1;/* Sky pixels (no hit) get deterministic fog: one free-flight sample over an infinite ray left white grain over the whole sky that no denoiser cleans (no surface). The sky is fogged over SKY_FOG_DISTANCE toward the albedo-scaled horizon sky colour. */if(!ptPrimary&&primaryId!=0)color=CameraFogWithTransmission(color,ray,primaryDistance,seed,surfaceTransmission);else if(!ptPrimary)color=SkyFog(color,ray.Direction);
 #if E999_NRC_SHADER
     nrcFactors[pixel]=float4(saturate(giFraction),surfaceTransmission);
@@ -979,6 +980,11 @@ void Main(uint3 dispatch : SV_DispatchThreadID) {
         depthImage[pixel]=hit?saturate(current.z/current.w):1;
         float2 currentUv=current.xy/current.w*float2(.5,-.5)+.5;float2 previousUv=previous.w>1e-6?previous.xy/previous.w*float2(.5,-.5)+.5:currentUv;
         motionImage[pixel]=previousUv-currentUv;
+        // A separate pinhole pass precedes beauty. Its temporary history is discarded.
+        if(frameJitter.w>1.5){
+            accumulation[pixel]=float4(primaryEmission,float(primaryId));
+            depthImage[pixel]=hit?current.w:0;
+        }
     }
 }
 

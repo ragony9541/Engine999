@@ -37,6 +37,15 @@ public:
  std::size_t PendingModels()const{return m_ModelReads.size();}
  std::size_t ResidentTextures()const;
  const Scene& Get()const{return m_Scene;}
+ // Replace only the live render material, never the project or resident model.
+ bool SetCinemaTexture(std::uint64_t id,const std::shared_ptr<const Texture>& texture){
+  bool found=false;
+  for(size_t i=0;i<m_Bindings.size();++i)if(m_Bindings[i].id==id){
+   m_Scene.ObjectAt(i).material.albedoTexture=texture;
+   found=true;
+  }
+  return found;
+ }
  std::uint64_t Pick(DirectX::FXMVECTOR origin,DirectX::FXMVECTOR direction)const;
  bool Bounds(std::uint64_t,DirectX::XMFLOAT3& center,float& radius)const;
  bool GizmoAxes(std::uint64_t,std::array<float,9>&)const;

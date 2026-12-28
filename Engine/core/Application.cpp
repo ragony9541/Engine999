@@ -463,7 +463,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
         auto skySettings=[&]{AtmosphereSettings sky;sky.enabled=control.rtSky;sky.azimuth=control.rtSunAzimuth;sky.latitude=control.rtLatitude;sky.sunIntensity=control.rtSunIntensity;sky.haze=control.rtSkyHaze;sky.sunSize=control.rtSunSize;sky.clouds=control.rtClouds;sky.moon=control.rtMoon;sky.stars=control.rtStars;
             if(skyClockTime!=control.rtTimeOfDay||skyClockLength!=control.rtDayLength||skyClockDay!=control.rtDayOfYear){skyClockTime=control.rtTimeOfDay;skyClockLength=control.rtDayLength;skyClockDay=control.rtDayOfYear;skyClockStart=std::chrono::steady_clock::now();}
             double hours=control.rtTimeOfDay,day=control.rtDayOfYear;
-            if(control.rtDayLength>0){hours+=std::chrono::duration<double>(std::chrono::steady_clock::now()-skyClockStart).count()/(control.rtDayLength*60.)*24.;hours=std::round(hours*60)/60;/* whole game minutes */const double days=std::floor(hours/24);hours-=days*24;day=std::fmod(day-1+days,365.)+1;}
+            if(control.rtDayLength>0){hours+=(host.cinemaWrite?status.simulationSeconds:std::chrono::duration<double>(std::chrono::steady_clock::now()-skyClockStart).count())/(control.rtDayLength*60.)*24.;hours=std::round(hours*60)/60;/* whole game minutes */const double days=std::floor(hours/24);hours-=days*24;day=std::fmod(day-1+days,365.)+1;}
             sky.timeOfDay=float(std::clamp(hours,0.,24.));sky.dayOfYear=float(day);return sky;};
         float rasterNightEv=0; // night eye adaptation for the fixed raster exposure (RT does it in its meter)
         /* Weather: graphics.rain / snow fall at once; the ground gets wet in ~25 s and dries in ~3 min, snow settles in ~1 min
@@ -477,16 +477,16 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
         auto skyLightOf=[](const AtmosphereState& state){const auto& lut=state.lut;if(lut.empty())return DirectX::XMFLOAT3{.25f,.25f,.27f};
             const auto& top=lut[lut.size()-AtmosphereState::LutWidth/2];const auto& side=lut[size_t(AtmosphereState::LutHeight/2+4)*AtmosphereState::LutWidth];
             return DirectX::XMFLOAT3{(top.x+side.x)*1.2f+state.sunIrradiance.x*.05f,(top.y+side.y)*1.2f+state.sunIrradiance.y*.05f,(top.z+side.z)*1.2f+state.sunIrradiance.z*.05f};};
-        auto updateWeather=[&](bool rt){const auto now=std::chrono::steady_clock::now();const float dt=std::clamp(std::chrono::duration<float>(now-weatherClock).count(),0.f,.25f);weatherClock=now;
+        auto updateWeather=[&](bool rt){const auto now=std::chrono::steady_clock::now();const float dt=host.cinemaWrite?float(host.cinemaStep):std::clamp(std::chrono::duration<float>(now-weatherClock).count(),0.f,.25f);weatherClock=now;
             const float wetTarget=control.rtWetness>=0?control.rtWetness:control.rtRain,snowTarget=control.rtSnowCover>=0?control.rtSnowCover:control.rtSnow;
             if(weatherWet<0){weatherWet=wetTarget;weatherSnow=snowTarget;}
             else{weatherWet+=std::clamp(wetTarget-weatherWet,-dt/180,dt/25);weatherSnow+=std::clamp(snowTarget-weatherSnow,-dt/240,dt/60);}
             if(control.rtWetness>=0)weatherWet=control.rtWetness;if(control.rtSnowCover>=0)weatherSnow=control.rtSnowCover;
             weather.wetness=std::clamp(weatherWet,0.f,1.f);weather.snowCover=std::clamp(weatherSnow,0.f,1.f);weather.rain=control.rtRain;weather.snow=control.rtSnow;weather.puddles=control.rtPuddles;
-            weather.time=float(std::fmod(std::chrono::duration<double>(now-weatherStart).count(),3600.));
+            weather.time=float(std::fmod((host.cinemaWrite?status.simulationSeconds:std::chrono::duration<double>(now-weatherStart).count()),3600.));
             weather.light=control.rtSky?(rt&&rtRenderer?skyLightOf(rtRenderer->GetAtmosphere()):weatherSkyLight):DirectX::XMFLOAT3{.25f,.25f,.27f};
             if(!rt){const float k=std::max(1.f,control.environment);weather.light={weather.light.x*k,weather.light.y*k,weather.light.z*k};} // raster scales its sky light by graphics.raster.environment
-            {const double t=std::chrono::duration<double>(now-weatherStart).count();const float amount=std::clamp(control.rtLightning,0.f,1.f);weather.lightning={0,0,0,0};
+            {const double t=(host.cinemaWrite?status.simulationSeconds:std::chrono::duration<double>(now-weatherStart).count());const float amount=std::clamp(control.rtLightning,0.f,1.f);weather.lightning={0,0,0,0};
              if(amount<=0)strike.next=-1;
              else{const double mean=28.0+(5.0-28.0)*amount;if(strike.next<0)strike.next=t+mean*(.15+.35*strike.Next());
               if(t>=strike.next){strike.start=t;strike.azimuth=strike.Next()*6.2831853f;strike.seed=strike.Next()*97;strike.strength=.45f+.55f*strike.Next();strike.pulses=strike.Next()<.5f?2:3;strike.bolt=strike.Next()<.75f;strike.next=t+mean*(.35+1.3*strike.Next());}
@@ -575,6 +575,8 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
           std::cout<<"[frame profile] "<<frames<<" frames:";for(size_t i=0;i<sum.size();++i)std::cout<<' '<<names[i]<<' '<<sum[i]/frames;std::cout<<" ms (record: commands "<<commands/frames<<" ms, the rest waits for a free frame slot)";
           // GPU total and per pass (RT: timestamps between passes) when the renderer measured them.
           if(gpuFrames){std::cout<<" | gpu "<<gpu/gpuFrames<<" ms, passes";for(double p:passes)std::cout<<' '<<p/gpuFrames;}std::cout<<'\n';sum={};frames=0;gpu=0;commands=0;passes={};gpuFrames=0;start=now;}} profile;
+        std::shared_ptr<Texture> cinemaScreen;
+        std::filesystem::path cinemaScreenPath;
         while (m_Running)
         {
             Input::BeginFrame();
@@ -616,7 +618,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                 Log::Info("Window and render targets resized.");
             }
 
-            if(host.authoring&&!host.previewOnly){const auto physicsStart=std::chrono::steady_clock::now();physics.Step(*host.authoring,control.paused?(control.step?1.0/60:0):std::clamp(Time::DeltaTime(),0.0,.1));status.physicsMilliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-physicsStart).count();}status.physicsGpu=physics.UsesGpu();status.physicsActors=physics.ActorCount();{const auto stats=physics.Statistics();status.physicsContacts=stats.contacts;status.physicsJoints=stats.joints;status.clothParticles=stats.clothParticles;status.clothGpuParticles=stats.clothGpuParticles;}
+            if(host.authoring&&!host.previewOnly){const auto physicsStart=std::chrono::steady_clock::now();physics.Step(*host.authoring,host.cinemaWrite?host.cinemaStep:control.paused?(control.step?1.0/60:0):std::clamp(Time::DeltaTime(),0.0,.1));status.physicsMilliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-physicsStart).count();}status.physicsGpu=physics.UsesGpu();status.physicsActors=physics.ActorCount();{const auto stats=physics.Statistics();status.physicsContacts=stats.contacts;status.physicsJoints=stats.joints;status.clothParticles=stats.clothParticles;status.clothGpuParticles=stats.clothGpuParticles;}
             profile.Mark(2);
             bool authoredDirty=false,authoredRebuilt=false; // rebuilt: meshes/textures changed (RT Prepare); dirty also covers moves
             if(host.authoring&&failedAuthoredRevision!=host.authoring->revision){try{authoredDirty=authoredBuilder.Update(device,context,*host.authoring,cubeMesh,sphereMesh);authoredRebuilt=authoredDirty&&authoredBuilder.LastUpdateRebuilt();if(authoredStructure!=host.authoring->structure){/* Play starts textured: wait for the first scene's streamed textures. Editing keeps streaming. */if(profile.on&&authoredStructure==0)std::cout<<"[load] scene built "<<std::chrono::duration<double>(std::chrono::steady_clock::now()-loadingBegin).count()<<" s, textures pending "<<authoredBuilder.PendingTextures()<<"\n"<<std::flush;if(!host.previewOnly&&authoredStructure==0&&authoredBuilder.FlushTextures(device,context,[&](std::size_t done,std::size_t total){drawLoading("Loading textures...",std::to_string(done)+" / "+std::to_string(total),total?float(done)/float(total):-1.f);}))authoredDirty=authoredRebuilt=true;if(pipeline)pipeline->ResetTaaHistory();if(profile.on&&authoredStructure==0)std::cout<<"[load] textures flushed "<<std::chrono::duration<double>(std::chrono::steady_clock::now()-loadingBegin).count()<<" s\n"<<std::flush;authoredStructure=host.authoring->structure;}}catch(const std::exception& error){if(!host.previewOnly)throw;failedAuthoredRevision=host.authoring->revision;status.message=std::string("Asset error: ")+error.what();}}
@@ -633,7 +635,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             const bool ptReady=ptWithoutRr||rrReady||nvidiaRtx;
             // PT without RR always runs NRD (indirect) + the DI denoiser (direct): the plain filter left it noisy. An RR failure
             // during Run switches NRD on in place.
-            const bool nrdWanted=control.rtNrd||!rrReady;
+            const bool nrdWanted=!host.cinemaWrite&&(control.rtNrd||!rrReady);
             const bool rrFallback=control.renderer==RendererMode::RayTracing&&status.rtSupported&&!ptReady;
             {const bool wanted=control.autoQuality,preview=host.previewOnly;const bool rtPath=control.renderer==RendererMode::RayTracing&&status.rtSupported&&!runRtFailed&&ptReady;
              // DLSS SR is the resolution lever when it can run (hair reconstruction needs DLSS off).
@@ -784,14 +786,14 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             }
             if(control.resetCamera) { camera=Camera(); if(host.authoring) camera.LookAt({6,4,-7},{0,1,0});else if(galleryMode) SetGalleryCamera(camera); control.resetCamera=false; if(pipeline)pipeline->ResetTaaHistory(); }
             profile.Mark(4);
-            const float deltaTime = control.paused ? (control.step ? 1.f/60 : 0.f) : std::clamp(static_cast<float>(Time::DeltaTime()), 0.0f, 0.1f);
+            const float deltaTime = host.cinemaWrite ? float(host.cinemaStep) : control.paused ? (control.step ? 1.f/60 : 0.f) : std::clamp(static_cast<float>(Time::DeltaTime()), 0.0f, 0.1f);
             control.step=false; status.simulationSeconds+=deltaTime;if(host.authoring)authoredBuilder.AdvanceAnimations(*host.authoring,host.previewOnly?std::clamp(Time::DeltaTime(),0.0,.1):deltaTime,host.previewOnly?nullptr:&physics);
             if(host.authoring)authoredBuilder.Update(device,context,*host.authoring,cubeMesh,sphereMesh);
             profile.Mark(5);
             if(pipeline){pipeline->SetExposureDeltaTime(deltaTime);pipeline->AdvanceWind(deltaTime);}if(rtRenderer)rtRenderer->AdvanceWind(deltaTime);
             if(host.authoring&&!control.cameraScriptOwned){const AuthoringObject* chosen=nullptr;for(auto& node:host.authoring->objects)if(node.primitive==6&&node.enabled&&(host.previewOnly?node.id==control.viewCamera:node.primaryCamera)){chosen=&node;break;}if(chosen){auto world=hierarchy::World(host.authoring->objects,chosen->id);DirectX::XMFLOAT4X4 matrix;DirectX::XMStoreFloat4x4(&matrix,world);DirectX::XMFLOAT3 forward;DirectX::XMStoreFloat3(&forward,DirectX::XMVector3Normalize(DirectX::XMVector3TransformNormal(DirectX::XMVectorSet(0,0,1,0),world)));DirectX::XMFLOAT3 up;DirectX::XMStoreFloat3(&up,DirectX::XMVector3Normalize(DirectX::XMVector3TransformNormal(DirectX::XMVectorSet(0,1,0,0),world)));camera.LookDirection({matrix._41,matrix._42,matrix._43},forward,up);control.gameCamera=true;float fov=control.gameFov>0?control.gameFov:chosen->cameraFov;if(camera.GetFov()!=fov){camera.SetFov(fov);if(pipeline)pipeline->ResetTaaHistory();}}else control.gameCamera=false;}if(control.gameFov>0&&camera.GetFov()!=control.gameFov){camera.SetFov(control.gameFov);if(pipeline)pipeline->ResetTaaHistory();}
             if(host.authoring&&!host.previewOnly&&control.gameFov==0)for(auto& node:host.authoring->objects)if(node.primitive==6&&node.primaryCamera&&node.enabled){if(camera.GetFov()!=node.cameraFov){camera.SetFov(node.cameraFov);if(pipeline)pipeline->ResetTaaHistory();}break;}
-            const float cameraDelta=std::clamp(static_cast<float>(Time::DeltaTime()),0.f,.1f);
+            const float cameraDelta=host.cinemaWrite?deltaTime:std::clamp(static_cast<float>(Time::DeltaTime()),0.f,.1f);
             // Background validation never takes focus; Input only records messages sent to this window.
             const bool inputFocus=GetFocus()==window.GetNativeHandle()||BackgroundMode();
             if(!control.gameCamera&&inputFocus) {
@@ -813,7 +815,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             if(control.cameraRequested){if(control.cameraCollision)control.cameraEye=physics.ResolveCamera(control.cameraTarget,control.cameraEye,control.cameraRadius,control.cameraIgnore);camera.LookAt({control.cameraEye[0],control.cameraEye[1],control.cameraEye[2]},{control.cameraTarget[0],control.cameraTarget[1],control.cameraTarget[2]});control.cameraRequested=false;}
              /* camera.shake: smooth noise offsets of the script camera pose that fade out over the remaining time; the pose is
                 re-applied without the offset when it ends. */
-             {static auto shakeClock=std::chrono::steady_clock::now();const auto shakeNow=std::chrono::steady_clock::now();const float shakeDt=std::clamp(std::chrono::duration<float>(shakeNow-shakeClock).count(),0.f,.1f);shakeClock=shakeNow;static float shakeTime=0;static bool shaking=false;
+             {static auto shakeClock=std::chrono::steady_clock::now();const auto shakeNow=std::chrono::steady_clock::now();const float shakeDt=host.cinemaWrite?deltaTime:std::clamp(std::chrono::duration<float>(shakeNow-shakeClock).count(),0.f,.1f);shakeClock=shakeNow;static float shakeTime=0;static bool shaking=false;
               auto& s=control.cameraShake;if(s[2]>0&&control.gameCamera){shakeTime+=shakeDt;s[2]=std::max(0.f,s[2]-shakeDt);const float fade=std::min(1.f,s[2]*2)*s[0],w=6.2831853f*s[1]*shakeTime;
                const float ox=(std::sin(w)*.6f+std::sin(w*2.31f+1.7f)*.4f)*fade,oy=(std::sin(w*1.13f+.4f)*.6f+std::sin(w*2.77f+2.9f)*.4f)*fade,oz=(std::sin(w*.93f+2.2f)*.6f+std::sin(w*2.03f+.3f)*.4f)*fade*.5f;
                camera.LookAt({control.cameraEye[0]+ox,control.cameraEye[1]+oy,control.cameraEye[2]+oz},{control.cameraTarget[0]+ox*.3f,control.cameraTarget[1]+oy*.3f,control.cameraTarget[2]+oz*.3f});shaking=true;}
@@ -888,7 +890,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                 }
                 status.fluidEmitters=fluid?fluid->EmitterCount():0;status.fluidBlocks=fluid?fluid->ActiveBlocks():0;status.fluidColliders=fluid?fluid->ColliderCount():0;
             }
-            if(!mode2D){updateWeather(rtMode);/* RT sky clock: a running day re-lights the RT sky twice a second. */if(rtMode&&rtRenderer&&control.rtSky&&control.rtDayLength>0&&std::chrono::steady_clock::now()-rtSkyTime>std::chrono::milliseconds(500)){rtRenderer->SetAtmosphere(*commandContext12,skySettings());rtSkyTime=std::chrono::steady_clock::now();}if(!rtMode&&pipeline){updateRasterSky();updateBakedLighting();if(!control.autoExposure)pipeline->SetExposureEV((pipeline->HasBakedLighting()?control.bakedExposure:control.exposure)+rasterNightEv);}stepLightBake();}status.bakedLightingActive=!mode2D&&!rtMode&&pipeline&&pipeline->HasBakedLighting();
+            if(!mode2D){updateWeather(rtMode);/* RT sky clock: a running day re-lights the RT sky twice a second. */if(rtMode&&rtRenderer&&control.rtSky&&control.rtDayLength>0&&(host.cinemaWrite||std::chrono::steady_clock::now()-rtSkyTime>std::chrono::milliseconds(500))){rtRenderer->SetAtmosphere(*commandContext12,skySettings());rtSkyTime=std::chrono::steady_clock::now();}if(!rtMode&&pipeline){updateRasterSky();updateBakedLighting();if(!control.autoExposure)pipeline->SetExposureEV((pipeline->HasBakedLighting()?control.bakedExposure:control.exposure)+rasterNightEv);}stepLightBake();}status.bakedLightingActive=!mode2D&&!rtMode&&pipeline&&pipeline->HasBakedLighting();
             const Scene& activeScene=host.authoring?authored:featureMode?features:galleryMode?gallery:scene;
             if (featureMode) features.LightAt(0).position.x=-3+std::sin(angle)*2;
             probeTimer+=deltaTime;
@@ -921,8 +923,51 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
             }
             else if(rtMode)
             {
+                if(host.cinemaPlane){
+                    if(cinemaScreenPath!=host.cinemaTexture){
+                        auto next=Texture::LoadFromFile(device,context,host.cinemaTexture);
+                        next->EnableComputeRead(*commandContext12);
+                        if(!cinemaScreen){
+                            cinemaScreen=next;
+                            authoredRebuilt=true;
+                        }else{
+                            // Keep the SRV and previous transforms stable while replacing all mip levels.
+                            if(next->Width()!=cinemaScreen->Width()||next->Height()!=cinemaScreen->Height()||
+                               next->GetViewFormat()!=cinemaScreen->GetViewFormat()||next->GetMipCount()!=cinemaScreen->GetMipCount())
+                                throw std::runtime_error("Cinema screen frames need matching dimensions and format.");
+                            commandContext12->ExecuteCompute([&](ID3D12GraphicsCommandList* list){
+                                const auto readable=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                                D3D12_RESOURCE_BARRIER barriers[2]{};
+                                barriers[0].Transition={next->GetResource(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,readable,D3D12_RESOURCE_STATE_COPY_SOURCE};
+                                barriers[1].Transition={cinemaScreen->GetResource(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,readable,D3D12_RESOURCE_STATE_COPY_DEST};
+                                list->ResourceBarrier(2,barriers);
+                                list->CopyResource(cinemaScreen->GetResource(),next->GetResource());
+                                for(auto& b:barriers)std::swap(b.Transition.StateBefore,b.Transition.StateAfter);
+                                list->ResourceBarrier(2,barriers);
+                            });
+                        }
+                        cinemaScreenPath=host.cinemaTexture;
+                    }
+                    if(!authoredBuilder.SetCinemaTexture(host.cinemaPlane,cinemaScreen))
+                        throw std::runtime_error("Cinema screen must be a mesh.");
+                }
                 /* Moved nodes, material values and lights are refit/uploaded by Record every frame. A full Prepare waits for the GPU and drops RT history (ReSTIR reuse, accumulation, NRC training), so it runs only for new meshes or textures. */if(rtRenderer->Source()!=&activeScene || authoredRebuilt || rtRenderer->NeedsPrepare(activeScene)) rtRenderer->Prepare(*dx12,*commandContext12,activeScene);rtRenderer->RecoverDlss(*commandContext12);
-                commandContext12->RenderRt(display.d12->Source(),*rtRenderer,activeScene,camera.GetViewProjection(float(renderWidth)/float(renderHeight),RT_FAR_PLANE),camera.GetPosition(),true,display.d12.get(),swapChain.s12->GetCurrentBackBuffer());
+                auto renderSample=[&]{commandContext12->RenderRt(display.d12->Source(),*rtRenderer,activeScene,camera.GetViewProjection(float(renderWidth)/float(renderHeight),RT_FAR_PLANE),camera.GetPosition(),true,display.d12.get(),swapChain.s12->GetCurrentBackBuffer());};
+                if(host.cinemaGuides){
+                    rtRenderer->cinemaGuides=true;
+                    renderSample();
+                    rtRenderer->cinemaGuides=false;
+                    host.cinemaGuides(*commandContext12,rtRenderer->CinemaLinear(),rtRenderer->CinemaDepth(),rtRenderer->CinemaNormal(),rtRenderer->MotionImage());
+                }
+                if(host.cinemaWrite)rtRenderer->BeginCinemaFrame();
+                for(unsigned pass=0;pass<std::max(1u,host.cinemaSamples);++pass){
+                    if(pass%8==7){window.PollEvents();if(window.ShouldClose()||Input::IsKeyDown(VK_ESCAPE))return;}
+                    renderSample();
+                }
+                if(host.cinemaWrite){
+                    if(rtRenderer->AccumulatedSamples()!=std::max(1u,host.cinemaSamples))throw std::runtime_error("PT accumulation reset within a cinema frame.");
+                    host.cinemaWrite(*commandContext12,display.d12->Source(),rtRenderer->CinemaLinear());
+                }
             }
             else if(dx11){
                 // D3D11: the frame runs on the immediate context; the driver queues it (no frame slots to wait for).
@@ -939,6 +984,7 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                 display.d12->Rtv(),
                 clearColor, d3d12Raster(), activeScene, viewProjection, camera.GetPosition(), true,display.d12.get(),swapChain.s12->GetCurrentBackBuffer()
             );}
+            if(host.cinemaWrite&&!rtMode)throw std::runtime_error("Cinema export requires D3D12 path tracing.");
             if(fluid)fluid->Submitted();
             profile.commands+=commandContext12?commandContext12->GetLastCpuRecordMilliseconds():d3d11RecordMilliseconds;profile.Mark(7);
             if(dlss()&&rtMode)dlss()->Present(false);swapChain.Present();if(dlss()&&rtMode)dlss()->Present(true);

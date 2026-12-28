@@ -29,3 +29,20 @@ ExrImage LoadExrImage(const std::filesystem::path& path,std::size_t maxPixels){
  return image;
 }
 }
+#include <fstream>
+#include <memory>
+void e999::SaveCinemaExr(const std::filesystem::path& path,const float* rgba,int w,int h,bool half){
+ unsigned char* data=nullptr;
+ const char* error=nullptr;
+ const int size=SaveEXRToMemory(rgba,w,h,4,half?1:0,&data,&error);
+ std::unique_ptr<unsigned char,decltype(&std::free)> owner(data,std::free);
+ if(size<=0){
+  std::string message=error?error:"Cinema EXR encode failed";
+  if(error)FreeEXRErrorMessage(error);
+  throw std::runtime_error(message);
+ }
+ std::ofstream file(path,std::ios::binary);
+ file.exceptions(std::ios::badbit|std::ios::failbit);
+ file.write(reinterpret_cast<const char*>(data),size);
+ file.close();
+}

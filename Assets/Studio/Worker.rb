@@ -1,4 +1,6 @@
 require 'ripper'
+# The offline exporter replays from frame zero when rendering a range or resuming.
+srand(999) if ENV.delete('E999_CINEMA_SEED') == '999'
 require_relative 'GameServices'
 require_relative 'Gameplay'
 # Ruby runs in a persistent child process. Protocol goes to the original stdout.
@@ -74,11 +76,14 @@ class StudioGraphics
   # Engine999 standard graphics: every option's engine-defined value (the look the default template had when
   # it listed all ~140 lines; Docs/GraphicsReference.md documents each one). Every preset applies this first
   # and then its quality values, so a project script only needs the preset and its scene look.
+  # Offline --cinema leaves STANDARD_RASTER intact. Engine.exe applies its native PT overrides
+  # after script startup, without editing project presets (see Docs/GraphicsReference.md).
   STANDARD_RASTER={ssao:false,gtao:true,ao_samples:32,ssr:true,ssr_steps:72,taa:true,bloom:true,bloom_strength:0.09,auto_exposure:false,exposure:-0.3,filmic:true,hdri:true,environment:3.0,sun:1.5,
    hdri_map:'',hdri_intensity:1.0,hdri_rotation:0.0,baked_lighting:true,baked_exposure:0.0,sky:true,time_of_day:10.0,sun_azimuth:0.0,latitude:40.0,sky_haze:1.0,clouds:0.0,day_of_year:125.0,moon:true,stars:1.0,day_length:0.0,rain:0.0,snow:0.0,wetness:-1.0,snow_cover:-1.0,puddles:0.6,lightning:0.0,dynamic_probe:false,
    fog:true,fog_density:0.0008,fog_start:6.0,half_fog:false,sun_scattering:false,local_scattering:false,decals:true,fluid:false,fluid_cell_size:0.01,fluid_emission:1.0,transparency:true,
    transmission:true,wind:true,lod:true,culling:true,normal_maps:true,normal_strength:0.6,local_shadows:true,point_light:true,flashlight:true,ao_debug:false,motion_debug:false,cascade_debug:false,
     color_grading:true,saturation:1.0,contrast:1.0,temperature:0.0,tint:0.0,vignette:0.0,film_grain:0.0,chromatic_aberration:0.0,sharpen:0.0,hybrid:true}.freeze
+  # STANDARD_RT is the interactive profile. CinemaJob::configure overrides its sampling and depth only during export.
   STANDARD_RT={gi:true,bounces:3,accumulation:true,denoise:true,nrd:true,ray_reconstruction:true,restir_di:true,regir:false,restir_gi:true,restir_pt:false,gi_pt_temporal:true,gi_motion_spatial:true,
    ser:false,omm:false,omm_level:6,nrc:false,nrc_bounds:1024.0,nrc_threshold:0.1,nrc_iterations:4,nrc_learning_rate:0.01,sharc:false,sharc_scale:64.0,mega_geometry:false,mega_geometry_error:1.0,
    neural_shading:false,hair_reconstruction:false,native_hair:false,skin_random_walk:false,skin_mean_free_path:0.003,skin_anisotropy:0.0,skin_steps:128,character:true,texture_filtering:true,

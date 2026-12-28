@@ -8,3 +8,4 @@ namespace e999 {
 struct ExrImage {int width=0,height=0;std::vector<float> rgba;};
 ExrImage LoadExrImage(const std::filesystem::path&,std::size_t maxPixels=8192ull*8192);
 }
+namespace e999 { void SaveCinemaExr(const std::filesystem::path&,const float*,int,int,bool half=true); }
