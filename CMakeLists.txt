@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Engine_999_V3 VERSION 1.4.0.2 LANGUAGES CXX RC)
+project(Engine_999_V4 VERSION 1.5.0.0 LANGUAGES CXX RC)
 if(MSVC)
  # Keep Ninja's /showIncludes parser independent of the Windows display language.
  # Existing compiler caches may contain a corrupted localized prefix.
