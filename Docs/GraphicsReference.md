@@ -365,3 +365,52 @@ end
 # 지정합니다. 장면을 불러올 때 CPU가 알베도·노멀·거칠기·금속·이미시브·AO·높이 슬롯으로 굽습니다(16..4096², 기본 512). Docs/MaterialGraph.md 참고.
 # Native LSS와 실제 4개 광선 HDR 재구성/NRD 모션 누적을 검증했습니다. DLSS/FG 병용 확대와 skeletal groom은 현재 지원 범위 밖입니다.
 ```
+
+## 졸업영상 및 오프라인 PT 출력
+
+Windows 개발 빌드와 D3D12 PT를 지원하는 NVIDIA RTX가 필요하다. 프로젝트를 저장한 뒤 에디터의 **Project → Cinema Render Queue...** 를 연다. C++/Qt 렌더 큐가 에디터와 같은 폴더의 Engine.exe를 실행한다.
+
+1. 에디터의 Assets에서 New cutscene...을 선택한다. 카메라, 조명과 물체의 키를 편집하고 Save 후 Run in game으로 구도를 확인한다. 한 컷은 프로젝트의 Assets/Cutscenes 아래에 저장한다.
+2. 사진은 Photo to GLB로 변환한 뒤 에디터의 Assets로 가져온다. 원본 비율의 높이 1인 평면이다. 조명을 받으므로 배치한 후 밝기와 방향을 확인한다. 선택한 평면에 Sequencer 키를 추가하면 움직일 수 있다.
+3. Project에서 .e999project, Cutscene에서 .e999seq, Output에서 출력 상위 폴더를 고른다. 같은 이름의 컷은 서로 다른 출력 폴더를 사용한다. Add shot으로 여러 컷을 넣고 Render queue를 누른다. 각 컷의 프레임 수는 duration × FPS를 올림한다. 180초를 24 FPS로 출력하면 4,320장이다.
+4. 먼저 960x540, 8 samples로 동선과 길이를 확인한다. 최종본은 3840x2160, 24 FPS, 1024 samples를 출발점으로 쓰고 노이즈가 많은 컷만 4096으로 올린다. 8K는 메모리 여유가 필요하다. 타일 분할은 지원하지 않는다.
+5. PNG는 엔진이 색 보정한 8비트 SDR이다. EXR은 PT 누적 버퍼의 선형 RGBA를 half float로 저장한다. 화면의 노출, 톤 매핑, Bloom 등 최종 후처리와 같은 모양을 기대하면 안 된다. Premiere에서 첫 파일을 이미지 시퀀스로 불러와 같은 FPS를 지정한다. 두 형식 모두 소리와 UI 레이어(자막, 페이드, 레터박스)는 제외한다. 편집 시 별도로 합성한다.
+6. Stop after shot은 현재 컷 완료 후 멈춘다. 즉시 중단하려면 엔진 창에서 Esc를 누른다. 동일 설정으로 Resume existing job을 선택해 다시 추가한다. 시작부터 장면을 재생하되 완료 파일은 건너뛴다. cinema.txt는 경로와 설정만 비교한다. 장면, 스크립트, 에셋 변경 시 반드시 새 폴더를 사용한다. 손상된 파일은 따로 옮긴 뒤 재개한다. 무작위 이벤트나 외부 입력의 동일성은 보장하지 않는다.
+
+### 명령행
+
+```powershell
+.\out\build\x64-Release\bin\Engine.exe --project "D:\Film\Film.e999project" --sequence Intro --cinema "D:\Frames\Intro" --size 3840 2160 --fps 24 --frames 4320 --samples 1024 --exr
+```
+
+- --sequence는 확장자를 제외한 이름이다. 생략하면 프로젝트 자체 카메라를 사용한다. 장면 전환은 컷별로 나눈다.
+- --cinema는 새 폴더 또는 빈 폴더를 지정한다. --resume은 동일 작업을 재개한다. --exr을 빼면 PNG다.
+- --size는 가로 64..7680, 세로 64..4320이다. --fps는 10..120, --frames는 1..999999, --samples는 1..4096이다. CLI 기본값은 3840×2160, 24 FPS, 4320장, 256회다. CLI는 컷 길이와 별개로 지정한 장수를 출력한다.
+- 렌더링 중에는 기존 프로젝트 설정을 저장하지 않고 PT, GI, 8 bounces, native 해상도, FP32 누적을 사용한다. 자동 품질, DLSS, 프레임 생성, NRD, ReSTIR DI/GI/PT, NRC, SHaRC를 끈다. 샘플 수는 고정한 장면의 렌더 반복 횟수다. 셔터 시간 구간을 나눠 움직임을 샘플링하지 않는다.
+- 검증은 Release에서 CinemaQueueSmoke 타깃을 빌드한 뒤 `ctest --test-dir out/build/x64-Release -R "^CinemaQueueSmoke$" --output-on-failure`로 실행한다.
+
+### 컷 일부만 다시 렌더링하기
+
+Start와 End (incl.)는 0부터 세며 양 끝을 포함한다. End를 비우면 컷의 마지막 프레임까지 출력한다. 예를 들어 24 FPS에서 1초부터 2초 직전까지는 24–47이다. CLI에서는 --frames에 전체 길이를 지정하고 --start-frame 24 --end-frame 47을 추가한다. 앞 프레임의 시뮬레이션과 카메라를 처음부터 한 번씩 재생하므로 중간부터 시작해도 파일 번호는 원래 타임라인을 따른다. 렌더 속도와 무관하게 Ruby, 물리, 애니메이션, 카메라 흔들림, 날씨는 고정 간격으로 진행한다. Ruby의 기본 난수 시드는 999다. GPU 물리나 외부 입력까지 비트 단위로 같다는 보장은 없다.
+
+Sequencer의 Shot 또는 Rail에서 Add focus pull / Add FOV keys를 누른 후 시작값과 끝값을 입력한다. 초점은 0.05–10000 m, FOV는 10–120도다. 샷의 ease에 맞춰 두 값이 변한다. 렌더 큐의 Lens radius는 비워두면 프로젝트 설정을 따른다. 0은 DOF 끄기, 0 초과 1 이하일 때 DOF가 켜진다. 0.03부터 확인한다. CLI는 --lens-radius 0.03을 사용한다. 조리개 F값과 단위가 다르다.
+
+### 합성 패스
+
+EXR passes 또는 --passes를 켜면 Beauty는 기존 폴더에 저장하고 다음 하위 폴더에 같은 번호의 EXR을 쓴다. 합성 프로그램에서 데이터 패스는 색 보정을 끄고 읽는다. 별도 핀홀 광선으로 픽셀 중앙을 한 번 검사하므로 경계는 이진 마스크이며 DOF, 반투명 재질의 투과율, 모션 블러는 포함하지 않는다.
+
+| 폴더 | 데이터 |
+| --- | --- |
+| Depth | 32비트. 카메라 전방 축 깊이, 배경 0 |
+| Normal | 월드 공간 음수 포함 XYZ 법선 |
+| ObjectID | 32비트. RT 메시 파트 인덱스 + 1, 배경 0. 장면 구성이 바뀌면 번호도 달라질 수 있다 |
+| Alpha | RGB에 기록한 전경 1, 배경 0 마스크. Beauty의 알파 채널은 불투명하다 |
+| Motion | RG에 현재 위치에서 이전 프레임으로 향하는 픽셀 변위. 오른쪽과 아래쪽이 양수. 첫 프레임은 0 |
+| Emission | 첫 표면 자체 발광 RGB. 간접광과 Bloom 제외 |
+
+### 영상 스크린과 타이틀
+
+- Title to GLB는 Windows 맑은 고딕으로 어두운 바탕의 흰 글자 모델을 만든다. 에디터로 가져와 배치한다. 실시간 자막은 아니다.
+- Decode video로 로컬 영상과 빈 폴더를 고른다. Windows Media Foundation에서 지원하는 영상의 첫 비디오 트랙을 선택한 FPS로 변환해 frame_000000.png부터 저장한다. 음성은 포함되지 않는다. 변환 중 같은 버튼을 다시 누르면 중단되며 이미 쓴 파일은 남는다.
+- 첫 장을 Photo to GLB로 변환해 가져온 뒤 오브젝트 이름을 예를 들어 Screen으로 지정한다. Screen object에 그 이름을 입력하고 Frames에 변환 폴더를 지정한다. Add shot으로 등록한다. CLI는 --screen Screen "D:\Film\frames"를 추가한다.
+- 한 컷에 한 개의 이름이 고유한 메시를 지정한다. 재생은 컷의 0번 프레임에서 시작하며 끝나면 마지막 이미지를 유지한다. 직접 만든 동일 규격 PNG 시퀀스도 사용할 수 있다. 해당 메시의 모든 파트에 albedo로 적용하므로 조명 영향을 받는다. 이 동적 교체는 오프라인 렌더 전용이다.

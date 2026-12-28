@@ -215,6 +215,14 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
   seq->selectedObject=[]{return std::uint64_t(7);};seq->objectName=[](std::uint64_t){return QString("Door");};
   seq->previewObjects=[&](const std::map<std::uint64_t,std::array<float,9>>& poses){if(poses.empty())restored=true;else previewed=poses;};
   seq->SetTime(0);seq->Add("shot");auto shot=seq->Item({"shots",0,-1});Require(shot.value("end").toDouble()==3&&cameraCalls>0,"New shot must span 3 s and preview the camera");
+  for(const QString& field:{QString("focus"),QString("fov")}){
+   auto* add=seq->findChild<QPushButton*>("sequenceToggle_"+field);
+   Require(add,"Missing shot lens control");add->click();
+   auto* end=seq->findChild<QDoubleSpinBox*>("sequenceField_"+field+"1");
+   Require(end,"Missing lens end key");end->setValue(field=="focus"?4.:45.);
+   QMetaObject::invokeMethod(end,"editingFinished",Qt::DirectConnection);
+   Require(seq->Item({"shots",0,-1}).value(field).toArray().at(1).toDouble()==end->value(),"Shot lens key not saved");
+  }
   shot["eye"]=QJsonArray{QJsonArray{0,2,-10},QJsonArray{10,2,-10}};shot["ease"]="linear";seq->SetItem({"shots",0,-1},shot);
   auto pose=seq->CameraAt(1.5);Require(pose&&std::abs(pose->first[0]-5)<1e-4f&&std::abs(pose->second[2]+5)<1e-4f,"Straight shot midpoint wrong");
   seq->SetTime(3,false);seq->Add("shot");auto second=seq->Item({"shots",1,-1});second["eye"]=QJsonArray{QJsonArray{0,5,0},QJsonArray{0,5,0}};second["blend"]=1.0;second["ease"]="linear";seq->SetItem({"shots",1,-1},second);

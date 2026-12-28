@@ -216,6 +216,19 @@ void SequenceEditor::Panel(){
    connect(spin,&QDoubleSpinBox::editingFinished,this,[spin,field,commit]{commit(field,spin->value());});m_Form->addRow(field,spin);}
   else if(value.isBool()){auto* box=new QCheckBox(m_Fields);box->setChecked(value.toBool());connect(box,&QCheckBox::toggled,this,[field,commit](bool on){commit(field,on);});m_Form->addRow(field,box);}
   else if(value.isString()){auto* line=new QLineEdit(value.toString(),m_Fields);line->setObjectName("sequenceField_"+field);connect(line,&QLineEdit::editingFinished,this,[line,field,commit]{commit(field,line->text());});m_Form->addRow(field,line);}
+  else if((field=="focus"||field=="fov")&&value.isArray()&&value.toArray().size()==2){
+   auto* row=new QWidget(m_Fields);auto* h=new QHBoxLayout(row);h->setContentsMargins(0,0,0,0);
+   std::array<QDoubleSpinBox*,2> pair{};
+   for(int k=0;k<2;++k){
+    auto* spin=new QDoubleSpinBox(row);pair[k]=spin;
+    spin->setDecimals(3);spin->setRange(field=="focus"?.05:10,field=="focus"?10000:120);
+    spin->setSingleStep(field=="focus"?.1:1);
+    spin->setToolTip(k?"End":"Start");spin->setValue(value.toArray()[k].toDouble());
+    spin->setObjectName("sequenceField_"+field+QString::number(k));h->addWidget(spin);
+   }
+   for(auto* spin:pair)connect(spin,&QDoubleSpinBox::editingFinished,this,[pair,field,commit]{commit(field,QJsonArray{pair[0]->value(),pair[1]->value()});});
+   m_Form->addRow(field=="focus"?"Focus (m)":"FOV (deg)",row);
+  }
   else if(auto v=V3(value)){auto* row=new QWidget(m_Fields);auto* h=new QHBoxLayout(row);h->setContentsMargins(0,0,0,0);std::array<QDoubleSpinBox*,3> spins{};
    for(int k=0;k<3;++k){spins[size_t(k)]=new QDoubleSpinBox(row);spins[size_t(k)]->setRange(-1000000,1000000);spins[size_t(k)]->setDecimals(3);spins[size_t(k)]->setSingleStep(.1);spins[size_t(k)]->setValue((*v)[size_t(k)]);h->addWidget(spins[size_t(k)]);}
    for(auto* spin:spins)connect(spin,&QDoubleSpinBox::editingFinished,this,[spins,field,commit]{commit(field,QJsonArray{spins[0]->value(),spins[1]->value(),spins[2]->value()});});m_Form->addRow(field,row);}
@@ -223,6 +236,14 @@ void SequenceEditor::Panel(){
  auto button=[this](const QString& text,const QString& name,const std::function<void()>& action){auto* b=new QPushButton(text,m_Fields);b->setObjectName(name);connect(b,&QPushButton::clicked,this,[this,action]{try{action();}catch(const std::exception& e){m_Status->setText(QString::fromUtf8(e.what()));}});m_Form->addRow(b);};
  auto view=[this]{auto v=viewPose?viewPose():std::nullopt;if(!v)throw std::runtime_error("The viewport has not drawn a frame yet.");return *v;};
  if(s.section=="shots"){
+  for(const QString field:{QString("focus"),QString("fov")}){
+   const bool has=item.contains(field);
+   button((has?QString("Remove "):QString("Add "))+(field=="focus"?"focus pull":"FOV keys"),"sequenceToggle_"+field,[this,s,field,has]{
+    auto shot=Item(s);
+    if(has)shot.remove(field);else shot[field]=field=="focus"?QJsonArray{6.,6.}:QJsonArray{60.,60.};
+    SetItem(s,shot);Changed();Panel();Preview();
+   });
+  }
   if(item.contains("eye")){button("Start eye = current view","sequenceStartFromView",[this,s,view]{auto v=view();auto o=Item(s);auto eye=o.value("eye").toArray();eye[0]=J3({v[0],v[1],v[2]});o["eye"]=eye;if(!o.value("target").isDouble())o["target"]=J3({v[3],v[4],v[5]});SetItem(s,o);Changed();Panel();Preview();});
    button("End eye = current view","sequenceEndFromView",[this,s,view]{auto v=view();auto o=Item(s);auto eye=o.value("eye").toArray();eye[1]=J3({v[0],v[1],v[2]});o["eye"]=eye;if(V3(o.value("target"))){o["target"]=QJsonArray{o.value("target"),J3({v[3],v[4],v[5]})};}else if(o.value("target").isArray()){auto pair=o.value("target").toArray();pair[1]=J3({v[3],v[4],v[5]});o["target"]=pair;}SetItem(s,o);Changed();Panel();Preview();});}
   else button("Add rail point = current view","sequenceRailPoint",[this,s,view]{auto v=view();auto o=Item(s);auto path=o.value("path").toArray();if(path.size()>=64)throw std::runtime_error("A rail has at most 64 points.");path.append(J3({v[0],v[1],v[2]}));o["path"]=path;SetItem(s,o);Changed();Panel();Preview();});

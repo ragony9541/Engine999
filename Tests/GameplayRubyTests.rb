@@ -59,6 +59,17 @@ net.state_assign(%w[2 _ 0].map { |v| v=='_' ? '' : v });need(net.mode==:connecti
 puts 'Network commands, validation and events passed.'
 seq_ui=StudioUi.new;seq_camera=StudioCamera.new(entities);seq_input=StudioInput.new;skip_now=false;seq_input.define_singleton_method(:pressed?) { |k| k==27&&skip_now };fired=[];ended=nil
 sequencer=StudioSequencer.new(entities,seq_camera,StudioAnimation.new(entities),skeletal,audio,seq_ui,seq_input)
+sequencer.define('lens_test',duration:2,skippable:false) do |s|
+  s.camera(0..2,eye:[[0,1,-5],[0,1,-3]],target:[0,1,0],focus:[5,3],fov:[60,40],ease: :in_out)
+end
+sequencer.play('lens_test')
+24.times { sequencer.update(1.0/24) }
+{'focus'=>4.0,'fov'=>50.0}.each do |field,expected|
+  command=seq_camera.commands.reverse.find { |c| c[0..1]==['CAMERA',field] }
+  need(command&&(command[2]-expected).abs<1e-6,"Wrong cinematic #{field} at frame 24")
+end
+sequencer.stop
+need(!sequencer.playing?,'Cutscene did not stop')
 sequencer.define('intro',duration:4) { |s| s.camera(0..2,eye:[[0,0,0],[2,0,0]],target:[0,0,5]);s.camera(2..4,path:[[2,0,0],[2,2,0],[0,2,0]],target:1,ease: :in_out);s.fov(0..4,from:45,to:30);s.subtitle(1..3,'hello');s.fade(3..4,from:0,to:1);s.event(1.5) { fired<<:a };s.event(3.5) { fired<<:b } }
 seq_camera.follow(1);seq_camera.commands.clear;sequencer.play('intro') { |done| ended=done };sequencer.send(:update,1.0)
 look=seq_camera.commands.select { |c| c[0..1]==['CAMERA','look'] }.last;need(look[2..4].map { |v| v.round(6) }==[1,0,0]&&look[5..7]==[0,0,5],'Sequence camera move wrong');need(seq_ui.nodes['seq_subtitle']&&seq_ui.nodes['seq_bar_top'],'Subtitle / letterbox missing')
