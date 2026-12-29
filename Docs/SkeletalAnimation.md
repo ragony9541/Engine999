@@ -1,6 +1,6 @@
 # 뼈 애니메이션·GPU 스키닝
 
-Editor의 **File → New skeletal character test project...**에서 빈 폴더를 고른다. Run: WASD 이동, Shift 달리기, Space 점프. Idle/Walk/Run/Jump 클립이 이동·접지 상태에 따라 전환된다. 1~4 키는 해당 클립을 고정해서 확인하고 0 키는 자동 전환으로 돌아온다. R은 GPU 래그돌 ON/OFF다. 눈 깜빡임·간단한 입 모양·머리카락/옷 뼈 체인·발 접지를 함께 확인한다. 캐릭터는 VRoid 모델(`Tools/VrmToGlb.py --stocking`)이고, 클립은 마네킹(`Assets/SkeletalDemo/Mannequin.glb`, 생성기 `Tools/GenerateSkeletonFixture.py`)의 것을 `Tools/RetargetGlb.py`로 옮겼다. toon 재질, 머리카락·가슴·소매 spring bone, 스타킹 천(마우스 왼쪽을 누른 채 끌기), H/J/K hit reaction, 옆의 말랑한 공(soft body)도 들어 있다(`Scripts/Player.rb`).
+공개 소스에는 캐릭터 예제가 포함되지 않습니다. 사용할 권한이 있는 리깅 모델을 가져오세요.
 
 **애니메이션 옮기기(retarget)**: `python Tools/RetargetGlb.py 원본.glb 대상.glb 결과.glb --map mannequin-vrm --match-facing --root-offset 0 -0.78 0 --pose J_Bip_L_UpperArm z -72 --pose J_Bip_R_UpperArm z 72` 뒤 결과를 E999Converter로 변환한다. 두 rig가 비슷한 기본 자세(T-pose끼리)여야 하고, 뼈마다 기본 자세에서 바뀐 회전(world 기준)을 대상 뼈에 그대로 적용한다. `--map`은 내장 `mannequin-vrm`이나 `{"원본 뼈": "대상 뼈", "left_arm": [원본, 대상], "right_arm": [원본, 대상]}` JSON 파일이다. `--match-facing`은 대상을 원본이 보는 방향으로 돌리고, `--root-offset`은 모델 원점을 옮긴다(capsule 중심을 엉덩이에 맞출 때). `--pose 뼈 축 각도`는 모든 클립에서 그 뼈(와 아래 뼈)를 world 축으로 더 돌린다(원본 클립이 팔을 든 T-pose일 때 팔 내리기). 엉덩이 이동(translation)은 옮기지 않는다(제자리 클립).
 

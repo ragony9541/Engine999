@@ -11,3 +11,20 @@
 /nrc_session_log.txt
 /GpuDebuggingLog.txt
 desktop.ini
+
+# Local notes, private fixtures and credentials
+/AGENTS.md
+/TODO.md
+/.claude/
+/.codex/
+/Parked/
+/Assets/CharacterPhysicsDemo/
+/Assets/SkeletalDemo/
+/Assets/GameplayAdvancedDemo/
+/Docs/V4-Handover.md
+/Tools/FetchRTMaterials.ps1
+.env
+.env.*
+*.pem
+*.pfx
+*.key

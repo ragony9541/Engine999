@@ -4,7 +4,7 @@ $taskRoot=Split-Path $PSScriptRoot -Parent
 $taskVersion=Get-Content (Join-Path $taskRoot 'cmake/PhysXVersion.json') -Raw | ConvertFrom-Json
 $taskSdk=Join-Path $taskRoot ('out/deps/'+$taskVersion.archive_folder+'/physx')
 if(Test-Path "$taskSdk/include/PxPhysicsAPI.h") { Write-Host "PhysX SDK is ready: $taskSdk";exit 0 }
-if(!$Python){$taskBundled=Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe';if(Test-Path $taskBundled){$Python=$taskBundled}else{$Python='python'}}
+if (!$Python) { $Python = 'python' }
 $taskDeps=Join-Path $taskRoot 'out/deps'
 New-Item -ItemType Directory -Force -Path $taskDeps | Out-Null
 # Keep the archive's named directory: no system-wide SDK or driver install.

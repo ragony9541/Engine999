@@ -12,10 +12,8 @@
 
 namespace e999 {
 
-// Application ID registered in the Discord Developer Portal for the editor (the user's
-// "Engine999" application; its name and art are edited in the portal, not here). Empty disables
-// the editor presence; E999_DISCORD_CLIENT_ID overrides it (testing another application).
-inline constexpr const char* EditorDiscordClientId = "";  // "Engine999" (2026-12-03)
+// Set E999_DISCORD_CLIENT_ID to opt in with your own Discord application.
+inline constexpr const char* EditorDiscordClientId = "";
 
 struct DiscordActivity {
     std::string details, state;  // first and second line under the application name

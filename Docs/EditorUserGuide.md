@@ -40,7 +40,7 @@
 
 배포 ZIP을 받았다면 전체 압축을 풀고 `EngineStudio/Editor.exe`를 실행합니다. 실행 파일만 따로 빼서 실행하지 마세요. 옆에 있는 엔진 리소스·Qt·Ruby·셰이더·런타임 파일도 필요합니다. 개발과 공유에는 Release 에디터를 사용합니다.
 
-시작하면 Engine999 로고 화면이 잠깐 표시된 뒤 프로젝트 선택 창이 열립니다. 여기서 새 프로젝트를 만들거나 기존 `.e999project`를 엽니다. **New project…**는 프로젝트 이름·위치(기본 `문서\Engine999 Projects`)·템플릿(Empty scene, Starter, Graphics gallery, Movement, Third-person character, Advanced gameplay, Game systems, Physics showcase, Ray tracing / DLSS)을 고르면 `위치\이름\이름.e999project` 폴더를 자동으로 만듭니다. 임시 테스트로 시작했다면 실제 작업 전에 **Save all**로 저장하세요(같은 이름·위치 창이 열림). 창 제목에 `Temporary`가 있으면 아직 임시 프로젝트입니다.
+시작하면 Engine999 로고 화면이 잠깐 표시된 뒤 프로젝트 선택 창이 열립니다. 여기서 새 프로젝트를 만들거나 기존 `.e999project`를 엽니다. **New project…**는 프로젝트 이름·위치(기본 `문서\Engine999 Projects`)·템플릿(Empty scene, Starter, Graphics gallery, Movement, Game systems, Physics showcase, Ray tracing / DLSS)을 고르면 `위치\이름\이름.e999project` 폴더를 자동으로 만듭니다. 임시 테스트로 시작했다면 실제 작업 전에 **Save all**로 저장하세요(같은 이름·위치 창이 열림). 창 제목에 `Temporary`가 있으면 아직 임시 프로젝트입니다.
 
 로고 화면은 에디터 옆 `Assets/Editor/Splash.png`가 있으면 그 그림을 씁니다(`Editor.exe --save-splash 파일.png`로 기본 그림을 저장해 편집할 수 있음). 에디터는 콘솔 창 없이 실행되며 엔진·에디터 메시지는 `%LOCALAPPDATA%\Engine999\Studio\Logs\Engine999-<시각>.log`에 세션마다 기록합니다(최근 20개 유지). 프로젝트 선택 창의 **Open log folder** 또는 **File → Open log folder**로 엽니다.
 
@@ -66,8 +66,6 @@ File 메뉴에서 아래 항목을 고르고 이름과 위치를 정하면 새 �
 |---|---|
 | New movement test project… | 기본 이동과 실행 흐름 |
 | New game systems test project… | 이동·문·소리·게임 UI·체크포인트 |
-| New skeletal character test project… | 뼈 애니메이션·표정·머리카락/옷 뼈·래그돌 |
-| New advanced gameplay test project… | 이동·전투·적·대화·아이템·퀘스트 |
 | New standalone RT / DLSS 4.5 test project… | 독립 RT·DLSS·조명과 반사 |
 
 **File → New project…**의 **2D platformer** 템플릿은 pixel art 횡스크롤 예제입니다. A/D와 Space로 움직이고 점프하면서 coin을 모아 깃발까지 가면 됩니다.
@@ -846,7 +844,7 @@ Ruby의 `ui.panel / label / button / progress`로 HUD와 메뉴를 만듭니다.
 
 ## 19. 게임플레이와 캐릭터 기능
 
-**New advanced gameplay test project**는 아래 공통 기능을 연결한 출발점입니다. 규칙과 효과는 Scripts에서 수정합니다.
+아래 공통 기능은 프로젝트 스크립트에서 연결합니다.
 
 | 분야 | 사용할 기능 |
 |---|---|
@@ -965,7 +963,7 @@ Windows x64 대상이며 Windows 10/11 시스템 파일과 GPU 드라이버는 �
 
 ### C. 게임 동작 연습용
 
-1. New advanced gameplay test project를 만듭니다.
+1. New movement test project를 만듭니다.
 2. Run으로 원래 동작을 확인한 뒤 Stop합니다.
 3. 플레이어 선택 → Inspector의 Script 이름 확인 → 해당 파일 열기.
 4. 속도 같은 값 하나만 수정 → Save and validate → Run.

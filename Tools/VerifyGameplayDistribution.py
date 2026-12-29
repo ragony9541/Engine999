@@ -6,7 +6,7 @@ root=Path(__file__).resolve().parents[1]
 build=root/'out/build';runtime=build/'x64-Release/bin';archive=build/'게임 배포 테스트/EngineStudio.zip';game=build/'GameplayDemo.exe'
 destination=build/f'gameplay-distribution-check-{time.time_ns()}'
 assert destination.resolve().is_relative_to(build.resolve())
-required=['Engine.exe','Editor.exe','Shaders/Cube_PSMain_ps_5_1.cso','Assets/Studio/Worker.rb','Assets/Studio/Gameplay.rb','Assets/Studio/GameServices.rb','Assets/GameplayAdvancedDemo/Assets/Models/Mannequin.E999','Assets/GameplayAdvancedDemo/Assets/Models/Mannequin_textures/texture_0.png','Assets/GameplayAdvancedDemo/Scripts/Player.rb','Docs/Gameplay.md']
+required=['Engine.exe','Editor.exe','Shaders/Cube_PSMain_ps_5_1.cso','Assets/Studio/Worker.rb','Assets/Studio/Gameplay.rb','Assets/Studio/GameServices.rb','Docs/Gameplay.md']
 required.append('Docs/ProductionTools.md')
 required.extend(['nvflow.dll','nvflowext.dll','physx-flow.license.txt'])  # NVIDIA Flow fluids (D3D12 backend)
 required.extend(['sl.license.txt','nvngx_dlss.license.txt','sl.interposer.dll','sl.dlss.dll','sl.dlss_g.dll','sl.reflex.dll','sl.pcl.dll','sl.common.dll','nvngx_dlss.dll','nvngx_dlssg.dll','Assets/RtDlssDemo/Scripts/Engine.rb'])
@@ -30,7 +30,7 @@ for name in (b'D3D12Preview/',b'PureRtNeural.cso',b'disney.ns.bin'):assert name 
 run('package-verify',[game,'--package-verify'],build)
 run('package-smoke',[game,'--package-smoke'],build)
 kit=destination/'EngineStudio'
-run('editor-isolated',[kit/'Editor.exe','--studio-smoke','--character-lab-smoke','--advanced-character-lab','--production-tools-smoke',kit/'Assets/GameplayAdvancedDemo/Gameplay.e999project'],kit)
+run('editor-isolated',[kit/'Editor.exe','--studio-smoke',kit/'Assets/GameplayDemo/GameplayDemo.e999project'],kit)
 run('dlss-editor-isolated',[kit/'Editor.exe','--studio-smoke','--rt-dlss-smoke',kit/'Assets/RtDlssDemo/Gallery.e999project'],kit)
 run('dlss-package-verify',[build/'RtDlssDemo.exe','--package-verify'],build)
 run('dlss-package-smoke',[build/'RtDlssDemo.exe','--package-smoke'],build)

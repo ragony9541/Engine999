@@ -32,7 +32,7 @@ private:
  void ShareProject();void OpenSharedProject();void SyncProject();
  void LoadProject(const std::filesystem::path&);void ExportGame();void ExportEditor();void Export(bool editor);
  void PreviewAsset(const std::string&);void ReturnScene();void PreviewAnimation(const std::filesystem::path&,const SkeletalRequest&);PerformanceDock* m_Performance=nullptr;
- void NewFromTemplate(const QString& templateId,const QString& title,const QString& defaultName,const QString& message);void NewRtDlssProject();void NewGameplayProject();void NewGameSystemsProject();void NewSkeletalProject();void NewAdvancedGameplayProject();void NewScene();void RefreshScenes();void UpdateDebug();
+ void NewFromTemplate(const QString& templateId,const QString& title,const QString& defaultName,const QString& message);void NewRtDlssProject();void NewGameplayProject();void NewGameSystemsProject();void NewScene();void RefreshScenes();void UpdateDebug();
  QComboBox* m_Scenes=nullptr;QTreeWidget* m_DebugTree=nullptr;std::filesystem::path m_RuntimeScene;ULONGLONG m_DebugPoll=0,m_SceneSwitchTime=0;unsigned m_SceneSwitches=0;
  void SetupDiagnostics();bool ValidateProject(bool save);void OpenDiagnostic(QTreeWidgetItem*);void ExportDiagnostics(const QString& target={});
  QString m_LogPath;QTreeWidget* m_Issues=nullptr;bool m_Validating=false,m_WorkflowTest=false,m_ExpectedFailure=false,m_ExpectedPreviewFailure=false;
