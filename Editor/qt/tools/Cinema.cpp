@@ -61,7 +61,7 @@ class Queue final:public QDialog {
  QLineEdit *project,*shot,*output,*screen,*frames,*lens;
  QComboBox *size,*fps;
  QSpinBox *samples,*first,*last;
- QCheckBox *passes,*resume,*exr,*dlaa;
+ QCheckBox *passes,*resume,*exr,*dlaa,*rr;
  bool active=false,stop=false;
  int initial=0;
  void updateProgress(){
@@ -154,7 +154,12 @@ public:
   dlaa=new QCheckBox("NVIDIA DLAA (PNG)");
   dlaa->setToolTip("Native RTX anti-aliasing over accumulated samples. Requires supported NVIDIA hardware and driver. EXR stays linear.");
   connect(exr,&QCheckBox::toggled,this,[this](bool on){if(on)dlaa->setChecked(false);dlaa->setEnabled(!on);});
-  for(auto* c:{exr,passes,resume,dlaa})options->addWidget(c);
+  for(auto* c:{exr,passes,resume})options->addWidget(c);
+  rr=new QCheckBox("NVIDIA Ray Reconstruction");
+  rr->setToolTip("Native RTX denoising for PNG and linear EXR beauty. Try 1024 samples. No effect on EXR passes.");
+  auto* ai=new QHBoxLayout;form->addRow("Reconstruction",ai);ai->addWidget(rr);ai->addWidget(dlaa);
+  connect(rr,&QCheckBox::toggled,this,[this](bool on){if(on)dlaa->setChecked(false);});
+  connect(dlaa,&QCheckBox::toggled,this,[this](bool on){if(on)rr->setChecked(false);});
   screen=new QLineEdit;screen->setPlaceholderText("Optional mesh name");form->addRow("Screen object",screen);frames=field("Video frames",{});
   auto* media=new QHBoxLayout;main->addLayout(media);
   auto button=[&](QHBoxLayout* row,QString label,std::function<void()> fn){
@@ -168,9 +173,10 @@ public:
   button(actions,"Add shot",[this]{
    if(worker)return;
    auto j=makeJob(project->text(),shot->text(),output->text(),size->currentText(),fps->currentText().toInt(),samples->value(),exr->isChecked(),passes->isChecked(),resume->isChecked(),first->value(),last->value(),lens->text().trimmed(),screen->text().trimmed(),frames->text());
-   if(dlaa->isChecked())j.args<<"--dlaa";
+   if(rr->isChecked())j.args<<"--rr";
+   else if(dlaa->isChecked())j.args<<"--dlaa";
    for(auto& old:jobs)if(old.folder.compare(j.folder,Qt::CaseInsensitive)==0)throw std::runtime_error("Choose a different output folder for each queued shot.");
-   list->addItem(QString("%1   |   %2   |   %3–%4   |   %5 samples").arg(QFileInfo(j.folder).fileName(),size->currentText()).arg(j.first).arg(j.last).arg(samples->value())+(dlaa->isChecked()?" + DLAA":""));jobs.append(j);
+   list->addItem(QString("%1   |   %2   |   %3–%4   |   %5 samples").arg(QFileInfo(j.folder).fileName(),size->currentText()).arg(j.first).arg(j.last).arg(samples->value())+(rr->isChecked()?" + RR":dlaa->isChecked()?" + DLAA":""));jobs.append(j);
   });
   button(actions,"Remove",[this]{int i=list->currentRow();if(!active&&i>=0){jobs.removeAt(i);delete list->takeItem(i);}});
   button(actions,"Render queue",[this]{start();});

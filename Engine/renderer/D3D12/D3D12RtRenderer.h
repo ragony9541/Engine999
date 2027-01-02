@@ -87,6 +87,7 @@ public:
     ID3D12Resource* CinemaNormal()const{return m_NormalId.Get();}
     bool cinemaResolve=false;
     void BeginCinemaFrame(){m_OfflineFrame=true;m_Samples=0;m_HasHistory=false;m_Serial=0;}
+    ID3D12Resource* CinemaReconstructed()const{return m_Upscaled.Get();}
     ID3D12Resource* CinemaLinear()const{return m_History.Get();}
     void SetAccumulationEnabled(bool enabled) { if(m_Accumulate!=enabled) { m_Accumulate=enabled; m_HasHistory=false; } }
         // Frames averaged into the current still image (0 while the camera, lights or objects change).

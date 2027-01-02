@@ -35,6 +35,7 @@ int wmain(int argc,wchar_t** argv){e999::crash::Install(L"Engine");try{
  else if(arg==L"--sequence"&&i+1<argc)job.sequence=argv[++i];
  else if(arg==L"--frames"&&i+1<argc)job.frames=std::stoi(argv[++i]);
  else if(arg==L"--fps"&&i+1<argc)job.fps=std::stoi(argv[++i]);
+ else if(arg==L"--rr")job.rr=true;
  else if(arg==L"--dlaa")job.dlaa=true;
  else if(arg==L"--samples"&&i+1<argc)job.samples=std::stoi(argv[++i]);
  else if(arg==L"--size"&&i+2<argc){job.width=std::stoi(argv[++i]);job.height=std::stoi(argv[++i]);}
@@ -60,6 +61,7 @@ int wmain(int argc,wchar_t** argv){e999::crash::Install(L"Engine");try{
  if(loaded){project.ValidateAssets();host.controls=&controls;host.authoring=project.session.gallery?nullptr:&project.session;ruby.Start(root,project.session,&controls);std::string log;while(!ruby.Ready()){if(!ruby.Tick(project.session,0,log))throw std::runtime_error(log);Sleep(1);}if(cinema&&log.find("Autoplay failed:")!=std::string::npos)throw std::runtime_error(log);std::cout<<log;project.session.playing=true;}
  if(cinema){
   job.configure(controls);host.controls=&controls;
+  host.cinemaRR=job.rr;
   host.cinemaWrite=[&](auto& ctx,auto* color,auto* linear){job.write(ctx,color,linear);};
   host.frameReady=[&](const auto&){if(++job.index>job.last)controls.running=false;};
  }

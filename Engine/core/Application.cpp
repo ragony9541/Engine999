@@ -959,6 +959,8 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                     rtRenderer->cinemaGuides=false;
                     host.cinemaGuides(*commandContext12,rtRenderer->CinemaLinear(),rtRenderer->CinemaDepth(),rtRenderer->CinemaNormal(),rtRenderer->MotionImage());
                 }
+                if(host.cinemaRR&&(!rtRenderer->Dlss()||!rtRenderer->Dlss()->RayReconstructionActive()||rtRenderer->DlssQuality()!=1))
+                    throw std::runtime_error("NVIDIA Ray Reconstruction unavailable. Check RTX driver and DLSS RR runtime or disable RR.");
                 const bool cinemaDlaa=host.cinemaWrite&&host.controls&&host.controls->dlssQuality==1;
                 if(cinemaDlaa&&(rtRenderer->DlssQuality()!=1||rtRenderer->InputWidth()!=renderWidth||rtRenderer->InputHeight()!=renderHeight))
                     throw std::runtime_error("NVIDIA DLAA unavailable at native resolution. Disable DLAA and retry.");
@@ -967,11 +969,12 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                     if(host.cinemaWrite)rtRenderer->cinemaResolve=pass+1==host.cinemaSamples;
                     if(pass%8==7){window.PollEvents();if(window.ShouldClose()||Input::IsKeyDown(VK_ESCAPE))return;}
                     renderSample();
-                    if(cinemaDlaa&&rtRenderer->cinemaResolve&&rtRenderer->Dlss()->EvaluateFailed())throw std::runtime_error("Cinema DLAA failed: "+rtRenderer->Dlss()->Message());
+                    if(cinemaDlaa&&rtRenderer->cinemaResolve&&(rtRenderer->Dlss()->EvaluateFailed()||(host.cinemaRR&&!rtRenderer->Dlss()->RayReconstructionActive())))
+                        throw std::runtime_error(std::string(host.cinemaRR?"Cinema RR failed: ":"Cinema DLAA failed: ")+rtRenderer->Dlss()->Message());
                 }
                 if(host.cinemaWrite){
                     if(rtRenderer->AccumulatedSamples()!=std::max(1u,host.cinemaSamples))throw std::runtime_error("PT accumulation reset within a cinema frame.");
-                    host.cinemaWrite(*commandContext12,display.d12->Source(),rtRenderer->CinemaLinear());
+                    host.cinemaWrite(*commandContext12,display.d12->Source(),host.cinemaRR?rtRenderer->CinemaReconstructed():rtRenderer->CinemaLinear());
                 }
             }
             else if(dx11){

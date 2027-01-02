@@ -83,7 +83,7 @@ class StudioGraphics
    fog:true,fog_density:0.0008,fog_start:6.0,half_fog:false,sun_scattering:false,local_scattering:false,decals:true,fluid:false,fluid_cell_size:0.01,fluid_emission:1.0,transparency:true,
    transmission:true,wind:true,lod:true,culling:true,normal_maps:true,normal_strength:0.6,local_shadows:true,point_light:true,flashlight:true,ao_debug:false,motion_debug:false,cascade_debug:false,
     color_grading:true,saturation:1.0,contrast:1.0,temperature:0.0,tint:0.0,vignette:0.0,film_grain:0.0,chromatic_aberration:0.0,sharpen:0.0,hybrid:true}.freeze
-  # STANDARD_RT is the interactive profile. CinemaJob overrides sampling only on export (1..65536, default 4096; optional PNG --dlaa).
+  # STANDARD_RT is the interactive profile. CinemaJob overrides sampling only on export (1..65536, default 4096; native --rr for PNG/EXR or PNG-only --dlaa).
   STANDARD_RT={gi:true,bounces:3,accumulation:true,denoise:true,nrd:true,ray_reconstruction:true,restir_di:true,regir:false,restir_gi:true,restir_pt:false,gi_pt_temporal:true,gi_motion_spatial:true,
    ser:false,omm:false,omm_level:6,nrc:false,nrc_bounds:1024.0,nrc_threshold:0.1,nrc_iterations:4,nrc_learning_rate:0.01,sharc:false,sharc_scale:64.0,mega_geometry:false,mega_geometry_error:1.0,
    neural_shading:false,hair_reconstruction:false,native_hair:false,skin_random_walk:false,skin_mean_free_path:0.003,skin_anisotropy:0.0,skin_steps:128,character:true,texture_filtering:true,

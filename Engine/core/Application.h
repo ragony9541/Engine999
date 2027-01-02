@@ -11,6 +11,7 @@ class GraphicsDevice;struct AuthoredResidentAssets;
 struct ApplicationHost {
  double cinemaStep=0;
  unsigned cinemaSamples=0;
+ bool cinemaRR=false;
  std::uint64_t cinemaPlane=0;
  std::filesystem::path cinemaTexture;
  std::function<void(D3D12CommandContext&,ID3D12Resource*,ID3D12Resource*,ID3D12Resource*,ID3D12Resource*)> cinemaGuides;

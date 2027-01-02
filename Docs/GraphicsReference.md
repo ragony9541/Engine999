@@ -388,6 +388,8 @@ Windows 개발 빌드와 D3D12 PT를 지원하는 NVIDIA RTX가 필요하다. �
 - --size는 가로 64..7680, 세로 64..4320이다. --fps는 10..120, --frames는 1..999999, --samples는 1..65536이다. CLI 기본값은 3840×2160, 24 FPS, 4320장, 4096회다. CLI는 컷 길이와 별개로 지정한 장수를 출력한다.
 - 렌더링 중에는 기존 프로젝트 설정을 저장하지 않고 PT, GI, 8 bounces, native 해상도, FP32 누적을 사용한다. 자동 품질, DLSS 업스케일링, 프레임 생성, NRD, ReSTIR DI/GI/PT, NRC, SHaRC를 끈다. 샘플 수는 고정한 장면의 렌더 반복 횟수다. 셔터 시간 구간을 나눠 움직임을 샘플링하지 않는다.
 - PNG에서 NVIDIA DLAA (PNG)를 체크하거나 --dlaa를 추가하면 지원되는 NVIDIA RTX GPU와 드라이버에서 네이티브 해상도로 누적한 빛에 DLAA를 적용한다. 기본값은 꺼짐이다. 프레임마다 이력을 초기화한다. 얇은 선과 반사 디테일이 부드러워질 수 있으며 추가 GPU 시간이 든다. 초기화나 평가 실패 시 옵션을 끄고 새 폴더에서 다시 시도한다. EXR beauty는 선형 누적 원본이므로 --exr과 --dlaa를 함께 쓸 수 없다. EXR passes는 PNG와 함께 쓸 수 있다. Resume 시 DLAA 설정과 샘플 수가 같아야 한다.
+- 1.5.2에서 NVIDIA Ray Reconstruction을 체크하거나 --rr을 추가하면 RTX GPU와 호환 드라이버, Streamline 및 DLSS RR 런타임으로 프레임당 마지막 샘플에서 한 번 재구성한다. 기본은 꺼짐이다. 1024 samples로 먼저 비교한다. --dlaa와 동시 선택할 수 없으며 RR도 출력과 동일한 해상도를 쓴다. 이력은 프레임마다 초기화되므로 시간축 노이즈 제거와 동일한 효과를 보장하지 않는다. 미지원 또는 평가 실패 시 작업을 중단한다. Resume 시 RR 설정을 유지한다.
+- RR은 PNG와 EXR beauty에 적용한다. EXR은 톤 매핑 전 선형 RGBA16F 재구성 결과를 사용하고, 별도 합성 패스는 원본을 유지한다. 원본 FP32 누적 결과가 필요하면 RR을 끈다. E999_TEST_CINEMA_RR=1로 CinemaQueueSmoke의 RTX 전용 EXR 검증을 활성화한다.
 - 검증은 Release에서 CinemaQueueSmoke 타깃을 빌드한 뒤 `ctest --test-dir out/build/x64-Release -R "^CinemaQueueSmoke$" --output-on-failure`로 실행한다.
 
 ### 컷 일부만 다시 렌더링하기

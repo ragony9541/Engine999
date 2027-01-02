@@ -30,15 +30,19 @@ int main(int argc,char** argv){
   QWidget parent;cinema::open(&parent,project);
   auto* dialog=parent.findChild<QDialog*>("cinemaQueue");
   require(dialog&&dialog->isVisible(),"Native render queue");
-  bool sampleRange=false;QCheckBox *dlaa=nullptr,*exr=nullptr;
+  bool sampleRange=false;QCheckBox *dlaa=nullptr,*exr=nullptr,*rr=nullptr;
   for(auto* box:dialog->findChildren<QSpinBox*>())if(box->suffix()==" samples")sampleRange=box->maximum()==65536&&box->value()==4096;
   for(auto* box:dialog->findChildren<QCheckBox*>()){
+   if(box->text().contains("Ray Reconstruction"))rr=box;
    if(box->text().contains("DLAA"))dlaa=box;
    if(box->text().startsWith("EXR beauty"))exr=box;
   }
-  require(sampleRange&&dlaa&&exr&&!dlaa->isChecked(),"Cinema quality defaults");
+  require(sampleRange&&dlaa&&exr&&rr&&!rr->isChecked()&&!dlaa->isChecked(),"Cinema quality defaults");
   exr->setChecked(false);dlaa->setChecked(true);exr->setChecked(true);
   require(!dlaa->isChecked()&&!dlaa->isEnabled(),"EXR disables DLAA");
+  rr->setChecked(true);require(rr->isChecked()&&rr->isEnabled(),"RR supports EXR");
+  exr->setChecked(false);dlaa->setChecked(true);require(!rr->isChecked(),"DLAA clears RR");
+  rr->setChecked(true);require(!dlaa->isChecked(),"RR clears DLAA");
   dialog->close();
   std::atomic_bool cancel{false};
   auto decoded=std::async(std::launch::async,[&]{return cinema::decode(QFileInfo("Tests/Assets/CinemaPattern.mp4").absoluteFilePath(),frames,24,cancel);});
@@ -81,6 +85,17 @@ int main(int argc,char** argv){
   require(QFileInfo(zero).lastModified()==modified&&QImage(two)==QImage(dir+"/previous.png"),"Resume");
   auto part=render("part",false,1,false);
   require(!QFile::exists(part+"/frame_000000.png")&&QImage(part+"/frame_000001.png")==QImage(png+"/frame_000001.png"),"Range replay");
+  if(qEnvironmentVariableIsSet("E999_TEST_CINEMA_RR")){
+   auto job=cinema::makeJob(project,shot,dir+"/rr","640x360",24,16,true,true,false,0,1,"","","");
+   job.args<<"--rr";run("Engine.exe",job.args);
+   auto beauty=e999::LoadExrImage((job.folder+"/frame_000001.exr").toStdWString());
+   require(beauty.width==640&&beauty.height==360&&job.completed()==2,"RR EXR sequence");
+   float peak=0;for(size_t i=0;i<beauty.rgba.size();i+=4){
+    require(std::isfinite(beauty.rgba[i])&&beauty.rgba[i+3]==1.f,"RR finite opaque beauty");
+    peak=std::max(peak,beauty.rgba[i]);
+   }
+   require(peak>0,"RR beauty is black");
+  }
   auto hdr=render("layers",false,1,true);
   for(QString name:{"","Depth","Normal","ObjectID","Alpha","Motion","Emission"}){
    auto image=e999::LoadExrImage((hdr+"/"+name+"/frame_000001.exr").toStdWString());

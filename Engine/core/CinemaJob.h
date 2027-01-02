@@ -10,7 +10,7 @@
 struct CinemaJob {
  std::filesystem::path dir;
  unsigned fps=24,frames=4320,samples=e999::cinema_sampling::Default,width=3840,height=2160,index=0;
- bool dlaa=false,exr=false,resume=false,passes=false;
+ bool rr=false,dlaa=false,exr=false,resume=false,passes=false;
  unsigned first=0,last=0;
  std::filesystem::path media;
  std::string plane;
@@ -40,6 +40,7 @@ struct CinemaJob {
   return dir/s.str();
  }
  void prepare(const std::filesystem::path& project){
+  if(rr&&dlaa)throw std::runtime_error("Choose either --rr or --dlaa. RR already runs at native resolution.");
   if(dlaa&&exr)throw std::runtime_error("DLAA is a PNG output option. EXR stores native linear samples.");
   if(first>last||last>=frames||!std::isfinite(lens)||(lens!=-1&&(lens<0||lens>1))||fps<10||fps>120||!frames||frames>999999||!samples||samples>e999::cinema_sampling::Maximum||
      width<64||width>7680||height<64||height>4320)
@@ -58,6 +59,7 @@ struct CinemaJob {
    if(!mediaCount)throw std::runtime_error("No frame_000000.png sequence.");
    s<<"screen "<<plane<<" "<<std::filesystem::absolute(media).u8string()<<'\n';
   }
+  if(rr)s<<"rr 1\n";
   if(dlaa)s<<"dlaa 1\n";
   if(passes||lens!=-1)s<<"layers "<<passes<<" lens "<<std::setprecision(9)<<lens<<'\n';
   if(resume){
@@ -78,7 +80,7 @@ struct CinemaJob {
  void configure(e999::EngineControls& c)const{
   c.renderer=e999::RendererMode::RayTracing;
   c.renderWidth=width;c.renderHeight=height;c.autoQuality=false;
-  c.rtHdr=false;c.frameMultiplier=1;c.dlssQuality=dlaa?1:0;c.rtRayReconstruction=false;
+  c.rtHdr=false;c.frameMultiplier=1;c.dlssQuality=(dlaa||rr)?1:0;c.rtRayReconstruction=rr;
   c.rtHairReconstruction=false;c.rtGi=true;c.rtBounces=8;c.rtAccumulation=true;
   c.rtNrd=c.rtDenoise=c.rtReStirPt=c.rtReStirGi=c.rtReStirDi=c.rtReGir=false;
   c.rtNrc=c.rtSharc=false;
@@ -164,8 +166,14 @@ struct CinemaJob {
   if(index<first||ready(path))return;
   auto temp=path;temp+=L".part";
   auto src=exr?linear:color;
-  auto pixels=readPixels(ctx,src,exr?16:4,exr);
-  if(exr)e999::SaveCinemaExr(temp,reinterpret_cast<const float*>(pixels.data()),width,height);
+  auto pixels=readPixels(ctx,src,exr?(rr?8:16):4,exr);
+  if(exr&&rr){
+   // Streamline returns linear RGBA16F. Beauty alpha is opaque.
+   const auto* half=reinterpret_cast<const DirectX::PackedVector::HALF*>(pixels.data());
+   std::vector<float> rgba(size_t(width)*height*4);
+   for(size_t i=0;i<rgba.size();++i)rgba[i]=(i%4==3)?1.f:DirectX::PackedVector::XMConvertHalfToFloat(half[i]);
+   e999::SaveCinemaExr(temp,rgba.data(),width,height);
+  }else if(exr)e999::SaveCinemaExr(temp,reinterpret_cast<const float*>(pixels.data()),width,height);
   else{
    for(size_t i=0;i<pixels.size();i+=4)std::swap(pixels[i],pixels[i+2]);
    SavePixelsPng(temp.wstring(),width,height,pixels);
