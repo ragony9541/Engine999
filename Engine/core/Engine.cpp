@@ -35,6 +35,7 @@ int wmain(int argc,wchar_t** argv){e999::crash::Install(L"Engine");try{
  else if(arg==L"--sequence"&&i+1<argc)job.sequence=argv[++i];
  else if(arg==L"--frames"&&i+1<argc)job.frames=std::stoi(argv[++i]);
  else if(arg==L"--fps"&&i+1<argc)job.fps=std::stoi(argv[++i]);
+ else if(arg==L"--dlaa")job.dlaa=true;
  else if(arg==L"--samples"&&i+1<argc)job.samples=std::stoi(argv[++i]);
  else if(arg==L"--size"&&i+2<argc){job.width=std::stoi(argv[++i]);job.height=std::stoi(argv[++i]);}
  else if(arg==L"--start-frame"&&i+1<argc)job.first=std::stoi(argv[++i]);

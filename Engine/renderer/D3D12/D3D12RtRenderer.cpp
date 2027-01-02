@@ -1,4 +1,5 @@
 #include "D3D12RtRenderer.h"
+#include "Engine/core/CinemaSampling.h"
 #include "Engine/renderer/scene/SkyImage.h"
 #include "Engine/assets/NeuralBrdfAsset.h"
 #include "RtSceneLimits.h"
@@ -534,7 +535,10 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     const bool settled=!m_ActiveQuality&&m_Accumulate&&m_Samples>=16&&std::memcmp(&vp,&m_LastVp,sizeof(vp))==0;const bool nrd=m_UseNrd&&!rr&&!settled;const bool filter=m_Denoise&&!rr&&!nrd;
     frame.skinOptions={m_SkinRandomWalk?1.f:0.f,m_SkinMeanFreePath,m_SkinAnisotropy,float(m_SkinSteps)};frame.lightingOptions={float(m_EmissiveCount),float(m_TextureFilter),m_Character?1.f:0.f,m_Ctf?1.f:0.f};frame.pathOptions={m_DiffuseGi?1.f:0.f,float(m_Bounces),(filter||nrd)?1.f:0.f,rr?1.f:0.f};frame.eye={eye.x,eye.y,eye.z,1}; frame.counts.x=float(scene.GetLights().size());
     frame.counts.y=std::exp2(m_Cinema.camera&&!m_AutoExposure?std::clamp(m_ExposureEV+m_Cinema.CameraEv(),-14.f,14.f):m_ExposureEV);frame.counts.z=float(m_Width);frame.counts.w=float(m_Height);frame.current=vp;frame.previous=m_HasHistory?m_LastVp:vp;frame.previousEye={m_HasHistory?m_PreviousEye.x:eye.x,m_HasHistory?m_PreviousEye.y:eye.y,m_HasHistory?m_PreviousEye.z:eye.z,1};
-    auto halton=[](UINT n,UINT base){float result=0,f=1;while(n){f/=base;result+=f*(n%base);n/=base;}return result;};bool guides=bool(m_Depth);frame.jitter={halton(UINT(m_Serial%64)+1,2)-.5f,halton(UINT(m_Serial%64)+1,3)-.5f,(m_ActiveQuality||(m_NativeHair&&m_HairReconstruction))?1.f:0.f,cinemaGuides?2.f:guides?1.f:0.f};bool reset=!m_HasHistory||XMVectorGetX(XMVector3Length(XMLoadFloat3(&eye)-XMLoadFloat3(&m_PreviousEye)))>3;
+    auto halton=[](UINT n,UINT base){float result=0,f=1;while(n){f/=base;result+=f*(n%base);n/=base;}return result;};bool guides=bool(m_Depth);const UINT jitterIndex=UINT(m_Serial%64)+1;
+    // Streamline accepts one set of constants per presented frame. Resolve only the final, pixel-integrated image.
+    const bool resolveDlss=m_ActiveQuality&&!cinemaGuides&&(!m_OfflineFrame||cinemaResolve);
+    frame.jitter={halton(jitterIndex,2)-.5f,halton(jitterIndex,3)-.5f,(resolveDlss||(m_NativeHair&&m_HairReconstruction))?1.f:0.f,cinemaGuides?2.f:guides?1.f:0.f};bool reset=!m_HasHistory||XMVectorGetX(XMVector3Length(XMLoadFloat3(&eye)-XMLoadFloat3(&m_PreviousEye)))>3;
     if(scene.GetLights().size()>RT_MAX_LIGHTS)throw std::runtime_error("RT scene exceeds 16384 local lights.");
     // Light grid above RT_FULL_LIGHT_LOOP lights (RtSceneLimits.h): every point then only considers the lights that can reach it.
     const bool lightGrid=m_LightGridEnabled&&scene.GetLights().size()>RT_FULL_LIGHT_LOOP;m_LightGridActive=lightGrid;
@@ -549,6 +553,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     const auto* packed=reinterpret_cast<const XMFLOAT4*>(lights.data());std::vector<XMFLOAT4> currentLights(packed,packed+lights.size()*4);
     const bool lightsChanged=currentLights.size()!=m_LastLights.size()||(!currentLights.empty()&&std::memcmp(currentLights.data(),m_LastLights.data(),currentLights.size()*sizeof(XMFLOAT4))!=0);
     if(lightsChanged)reset=true;
+    if(m_OfflineFrame&&resolveDlss){frame.jitter.x=frame.jitter.y=0;}
     if(!m_Accumulate || !m_HasHistory || std::memcmp(&vp,&m_LastVp,sizeof(vp)) || lightsChanged) m_Samples=0;
     {
         // Previous-frame lights padded with current ones: temporal lookups index by the
@@ -596,9 +601,9 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     if(frame.giOptions.x<.5)frame.giOptions.z=0;
     const bool neural=bool(m_Nrc)&&m_DiffuseGi&&m_Bounces>1;
     const bool sharc=m_Sharc&&m_DiffuseGi&&m_Bounces>1;frame.sharcOptions={sharc?1.f:0.f,float(SharcCapacity),m_SharcScale,(reset||objectsChanged)?1.f:0.f};
-    frame.parameters={float(m_InputWidth),float(m_InputHeight),float(m_Serial++ % 16777216),!m_ActiveQuality&&m_Samples?float(m_Samples)/float(m_Samples+1):0.f /* NRD too: its composite fades out as samples converge */};
+    frame.parameters={float(m_InputWidth),float(m_InputHeight),float(m_Serial++ % 16777216),(!m_ActiveQuality||(m_OfflineFrame&&m_ActiveQuality==1))&&m_Samples?float(m_Samples)/float(m_Samples+1):0.f /* NRD too: its composite fades out as samples converge */};
     if(neural)frame.parameters.w=0;
-    m_Samples=std::min(m_Samples+1,m_OfflineFrame?4096u:1024u); m_LastVp=vp; m_LastLights=std::move(currentLights); m_HasHistory=true;m_PreviousEye=eye;
+    m_Samples=std::min(m_Samples+1,m_OfflineFrame?cinema_sampling::Maximum:1024u); m_LastVp=vp; m_LastLights=std::move(currentLights); m_HasHistory=true;m_PreviousEye=eye;
     void* mapped=nullptr; D3D12_RANGE none{0,0}; Check(m_Frames[slot]->Map(0,&none,&mapped),"RT frame map failed."); std::memcpy(mapped,&frame,sizeof(frame)); m_Frames[slot]->Unmap(0,nullptr);
     D3D12_RESOURCE_BARRIER barrier{}; barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV; barrier.UAV.pResource=nullptr; list->ResourceBarrier(1,&barrier);
     auto transition=[&](ID3D12Resource* resource,D3D12_RESOURCE_STATES from,D3D12_RESOURCE_STATES to){D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;b.Transition={resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,from,to};list->ResourceBarrier(1,&b);};
@@ -666,7 +671,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     const bool hairResolve=m_NativeHair&&m_HairReconstruction;if(hairResolve){barrier.UAV.pResource=nullptr;list->ResourceBarrier(1,&barrier);list->SetPipelineState(m_HairResolveState.Get());list->SetComputeRoot32BitConstant(8,(filter||nrd)?1:0,0);list->Dispatch((m_Width+7)/8,(m_Height+7)/8,1);++m_HairResolveDispatches;}
     // Toon outline at render resolution, before DLSS, so the upscaler anti-aliases it with the rest of the image.
     if(m_ToonOutline&&m_Character){barrier.UAV.pResource=nullptr;list->ResourceBarrier(1,&barrier);list->SetPipelineState(m_ToonOutlineState.Get());list->Dispatch((m_InputWidth+7)/8,(m_InputHeight+7)/8,1);}
-    mark(6);if(m_Dlss&&(m_ActiveQuality||(m_Multiplier>1&&m_Dlss->GenerationSupported()))){for(auto* texture:{m_Radiance.Get(),m_Depth.Get(),m_Motion.Get()})transition(texture,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_GuideRead=true;if(m_ActiveQuality&&(filter||nrd)){transition(m_Filtered.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_FilterRead=true;}if(rr){for(auto& guide:m_RrGuides)transition(guide.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_RrRead=true;}m_Dlss->Evaluate(list,(filter||nrd)?m_Filtered.Get():m_Radiance.Get(),m_Depth.Get(),m_Motion.Get(),m_Upscaled.Get(),vp,frame.previous,eye,frame.jitter.x,frame.jitter.y,reset,m_RrGuides[0].Get(),m_RrGuides[1].Get(),m_RrGuides[2].Get(),m_RrGuides[3].Get());}
+    mark(6);if(m_Dlss&&(resolveDlss||(m_Multiplier>1&&m_Dlss->GenerationSupported()))){for(auto* texture:{m_Radiance.Get(),m_Depth.Get(),m_Motion.Get()})transition(texture,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_GuideRead=true;if(m_ActiveQuality&&(filter||nrd)){transition(m_Filtered.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_FilterRead=true;}if(rr){for(auto& guide:m_RrGuides)transition(guide.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);m_RrRead=true;}m_Dlss->Evaluate(list,(filter||nrd)?m_Filtered.Get():m_Radiance.Get(),m_Depth.Get(),m_Motion.Get(),m_Upscaled.Get(),vp,frame.previous,eye,frame.jitter.x,frame.jitter.y,reset||m_OfflineFrame,m_RrGuides[0].Get(),m_RrGuides[1].Get(),m_RrGuides[2].Get(),m_RrGuides[3].Get());}
     mark(7);const bool bloom=(m_Bloom&&m_BloomStrength>0)||(m_LocalExposure&&m_LocalExposureStrength>0)||(m_Cinema.lensFlare>0&&(LensOf(m_Cinema.lens).ghosts>0||LensOf(m_Cinema.lens).streak>0)); /* the pyramid also carries local exposure luminance */const bool blur=m_MotionBlur&&m_ShutterFraction>0;
     // Native + FG exposes radiance as an SDK SRV; post-processing reads it as UAV, then restores it.
     const bool post=m_AutoExposure||m_ColorGrading||m_Hdr;
@@ -674,7 +679,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
     if(restoreRadiance)transition(m_Radiance.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     // Volumetric fluids (NVIDIA Flow) composite into the HDR image the post passes read (BasePostHdr),
     // so motion blur, exposure, bloom and tone mapping include them. The hook keeps resource states.
-    if(fluid){const bool upscaled=(m_ActiveQuality||hairResolve)&&m_Upscaled;FluidPassTarget target;target.color=upscaled?m_Upscaled.Get():(filter||nrd)?m_Filtered.Get():m_Radiance.Get();
+    if(fluid){const bool upscaled=(resolveDlss||hairResolve)&&m_Upscaled;FluidPassTarget target;target.color=upscaled?m_Upscaled.Get():(filter||nrd)?m_Filtered.Get():m_Radiance.Get();
      target.colorState=upscaled?D3D12_RESOURCE_STATE_UNORDERED_ACCESS:(filter||nrd)?(m_FilterRead?D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE:D3D12_RESOURCE_STATE_UNORDERED_ACCESS):((m_GuideRead&&!restoreRadiance)?D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE:D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
      target.depth=m_Depth.Get();target.depthState=m_GuideRead?D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE:D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
      target.width=upscaled?m_Width:m_InputWidth;target.height=upscaled?m_Height:m_InputHeight;target.depthWidth=m_InputWidth;target.depthHeight=m_InputHeight;
@@ -687,7 +692,7 @@ void D3D12RtRenderer::Record(ID3D12GraphicsCommandList* list,ID3D12Resource* bac
         list->SetDescriptorHeaps(1,heaps);list->SetComputeRootSignature(m_Root.Get());auto start=m_Heap->GetGPUDescriptorHandleForHeapStart();list->SetComputeRootDescriptorTable(2,start);start.ptr+=RT_SRV_COUNT*UINT64(m_Stride);list->SetComputeRootDescriptorTable(3,start);list->SetComputeRootUnorderedAccessView(26,m_ExposureBuffer->GetGPUVirtualAddress());list->SetComputeRootConstantBufferView(27,m_DecalBuffers[slot]->GetGPUVirtualAddress());list->SetComputeRootConstantBufferView(4,m_Frames[slot]->GetGPUVirtualAddress());list->SetPipelineState(m_BloomState.Get());
         for(UINT level=0;level<6;++level){barrier.UAV.pResource=nullptr;list->ResourceBarrier(1,&barrier);list->SetComputeRoot32BitConstant(8,level,0);auto size=m_BloomLevels[level]->GetDesc();list->Dispatch((UINT(size.Width)+7)/8,(size.Height+7)/8,1);}
     }
-    if(m_ActiveQuality||hairResolve||filter||nrd||bloom||blur||neural||post||fluid){D3D12_RESOURCE_BARRIER uav{};uav.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;uav.UAV.pResource=nullptr;list->ResourceBarrier(1,&uav);list->SetDescriptorHeaps(1,heaps);list->SetComputeRootSignature(m_Root.Get());list->SetPipelineState(m_ToneState.Get());auto start=m_Heap->GetGPUDescriptorHandleForHeapStart();list->SetComputeRootDescriptorTable(2,start);start.ptr+=RT_SRV_COUNT*UINT64(m_Stride);list->SetComputeRootDescriptorTable(3,start);list->SetComputeRootUnorderedAccessView(26,m_ExposureBuffer->GetGPUVirtualAddress());list->SetComputeRootConstantBufferView(27,m_DecalBuffers[slot]->GetGPUVirtualAddress());list->SetComputeRootConstantBufferView(4,m_Frames[slot]->GetGPUVirtualAddress());list->Dispatch((m_Width+7)/8,(m_Height+7)/8,1);}
+    if(resolveDlss||hairResolve||filter||nrd||bloom||blur||neural||post||fluid){D3D12_RESOURCE_BARRIER uav{};uav.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;uav.UAV.pResource=nullptr;list->ResourceBarrier(1,&uav);list->SetDescriptorHeaps(1,heaps);list->SetComputeRootSignature(m_Root.Get());list->SetPipelineState(m_ToneState.Get());auto start=m_Heap->GetGPUDescriptorHandleForHeapStart();list->SetComputeRootDescriptorTable(2,start);start.ptr+=RT_SRV_COUNT*UINT64(m_Stride);list->SetComputeRootDescriptorTable(3,start);list->SetComputeRootUnorderedAccessView(26,m_ExposureBuffer->GetGPUVirtualAddress());list->SetComputeRootConstantBufferView(27,m_DecalBuffers[slot]->GetGPUVirtualAddress());list->SetComputeRootConstantBufferView(4,m_Frames[slot]->GetGPUVirtualAddress());list->Dispatch((m_Width+7)/8,(m_Height+7)/8,1);}
     
     mark(8);if(restoreRadiance)transition(m_Radiance.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     D3D12_RESOURCE_BARRIER copies[2]{};

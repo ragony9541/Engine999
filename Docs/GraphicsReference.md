@@ -373,20 +373,21 @@ Windows 개발 빌드와 D3D12 PT를 지원하는 NVIDIA RTX가 필요하다. �
 1. 에디터의 Assets에서 New cutscene...을 선택한다. 카메라, 조명과 물체의 키를 편집하고 Save 후 Run in game으로 구도를 확인한다. 한 컷은 프로젝트의 Assets/Cutscenes 아래에 저장한다.
 2. 사진은 Photo to GLB로 변환한 뒤 에디터의 Assets로 가져온다. 원본 비율의 높이 1인 평면이다. 조명을 받으므로 배치한 후 밝기와 방향을 확인한다. 선택한 평면에 Sequencer 키를 추가하면 움직일 수 있다.
 3. Project에서 .e999project, Cutscene에서 .e999seq, Output에서 출력 상위 폴더를 고른다. 같은 이름의 컷은 서로 다른 출력 폴더를 사용한다. Add shot으로 여러 컷을 넣고 Render queue를 누른다. 각 컷의 프레임 수는 duration × FPS를 올림한다. 180초를 24 FPS로 출력하면 4,320장이다.
-4. 먼저 960x540, 8 samples로 동선과 길이를 확인한다. 최종본은 3840x2160, 24 FPS, 1024 samples를 출발점으로 쓰고 노이즈가 많은 컷만 4096으로 올린다. 8K는 메모리 여유가 필요하다. 타일 분할은 지원하지 않는다.
+4. 먼저 960x540, 8 samples로 동선과 길이를 확인한다. 최종본은 3840x2160, 24 FPS, 4096 samples를 출발점으로 쓰고 노이즈가 많은 컷만 8192 이상으로 올린다. 시간은 대체로 샘플 수에 비례하므로 먼저 1~3장을 비교한다. 8K는 메모리 여유가 필요하다. 타일 분할은 지원하지 않는다.
 5. PNG는 엔진이 색 보정한 8비트 SDR이다. EXR은 PT 누적 버퍼의 선형 RGBA를 half float로 저장한다. 화면의 노출, 톤 매핑, Bloom 등 최종 후처리와 같은 모양을 기대하면 안 된다. Premiere에서 첫 파일을 이미지 시퀀스로 불러와 같은 FPS를 지정한다. 두 형식 모두 소리와 UI 레이어(자막, 페이드, 레터박스)는 제외한다. 편집 시 별도로 합성한다.
 6. Stop after shot은 현재 컷 완료 후 멈춘다. 즉시 중단하려면 엔진 창에서 Esc를 누른다. 동일 설정으로 Resume existing job을 선택해 다시 추가한다. 시작부터 장면을 재생하되 완료 파일은 건너뛴다. cinema.txt는 경로와 설정만 비교한다. 장면, 스크립트, 에셋 변경 시 반드시 새 폴더를 사용한다. 손상된 파일은 따로 옮긴 뒤 재개한다. 무작위 이벤트나 외부 입력의 동일성은 보장하지 않는다.
 
 ### 명령행
 
 ```powershell
-.\out\build\x64-Release\bin\Engine.exe --project "D:\Film\Film.e999project" --sequence Intro --cinema "D:\Frames\Intro" --size 3840 2160 --fps 24 --frames 4320 --samples 1024 --exr
+.\out\build\x64-Release\bin\Engine.exe --project "D:\Film\Film.e999project" --sequence Intro --cinema "D:\Frames\Intro" --size 3840 2160 --fps 24 --frames 4320 --samples 4096 --exr
 ```
 
 - --sequence는 확장자를 제외한 이름이다. 생략하면 프로젝트 자체 카메라를 사용한다. 장면 전환은 컷별로 나눈다.
 - --cinema는 새 폴더 또는 빈 폴더를 지정한다. --resume은 동일 작업을 재개한다. --exr을 빼면 PNG다.
-- --size는 가로 64..7680, 세로 64..4320이다. --fps는 10..120, --frames는 1..999999, --samples는 1..4096이다. CLI 기본값은 3840×2160, 24 FPS, 4320장, 256회다. CLI는 컷 길이와 별개로 지정한 장수를 출력한다.
-- 렌더링 중에는 기존 프로젝트 설정을 저장하지 않고 PT, GI, 8 bounces, native 해상도, FP32 누적을 사용한다. 자동 품질, DLSS, 프레임 생성, NRD, ReSTIR DI/GI/PT, NRC, SHaRC를 끈다. 샘플 수는 고정한 장면의 렌더 반복 횟수다. 셔터 시간 구간을 나눠 움직임을 샘플링하지 않는다.
+- --size는 가로 64..7680, 세로 64..4320이다. --fps는 10..120, --frames는 1..999999, --samples는 1..65536이다. CLI 기본값은 3840×2160, 24 FPS, 4320장, 4096회다. CLI는 컷 길이와 별개로 지정한 장수를 출력한다.
+- 렌더링 중에는 기존 프로젝트 설정을 저장하지 않고 PT, GI, 8 bounces, native 해상도, FP32 누적을 사용한다. 자동 품질, DLSS 업스케일링, 프레임 생성, NRD, ReSTIR DI/GI/PT, NRC, SHaRC를 끈다. 샘플 수는 고정한 장면의 렌더 반복 횟수다. 셔터 시간 구간을 나눠 움직임을 샘플링하지 않는다.
+- PNG에서 NVIDIA DLAA (PNG)를 체크하거나 --dlaa를 추가하면 지원되는 NVIDIA RTX GPU와 드라이버에서 네이티브 해상도로 누적한 빛에 DLAA를 적용한다. 기본값은 꺼짐이다. 프레임마다 이력을 초기화한다. 얇은 선과 반사 디테일이 부드러워질 수 있으며 추가 GPU 시간이 든다. 초기화나 평가 실패 시 옵션을 끄고 새 폴더에서 다시 시도한다. EXR beauty는 선형 누적 원본이므로 --exr과 --dlaa를 함께 쓸 수 없다. EXR passes는 PNG와 함께 쓸 수 있다. Resume 시 DLAA 설정과 샘플 수가 같아야 한다.
 - 검증은 Release에서 CinemaQueueSmoke 타깃을 빌드한 뒤 `ctest --test-dir out/build/x64-Release -R "^CinemaQueueSmoke$" --output-on-failure`로 실행한다.
 
 ### 컷 일부만 다시 렌더링하기

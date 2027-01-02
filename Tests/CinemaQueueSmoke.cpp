@@ -29,7 +29,17 @@ int main(int argc,char** argv){
   require(QDir().mkpath(frames)&&QDir().mkpath(dir+"/Assets/Cutscenes")&&QDir().mkpath(dir+"/Scripts"),"Directories");
   QWidget parent;cinema::open(&parent,project);
   auto* dialog=parent.findChild<QDialog*>("cinemaQueue");
-  require(dialog&&dialog->isVisible(),"Native render queue");dialog->close();
+  require(dialog&&dialog->isVisible(),"Native render queue");
+  bool sampleRange=false;QCheckBox *dlaa=nullptr,*exr=nullptr;
+  for(auto* box:dialog->findChildren<QSpinBox*>())if(box->suffix()==" samples")sampleRange=box->maximum()==65536&&box->value()==4096;
+  for(auto* box:dialog->findChildren<QCheckBox*>()){
+   if(box->text().contains("DLAA"))dlaa=box;
+   if(box->text().startsWith("EXR beauty"))exr=box;
+  }
+  require(sampleRange&&dlaa&&exr&&!dlaa->isChecked(),"Cinema quality defaults");
+  exr->setChecked(false);dlaa->setChecked(true);exr->setChecked(true);
+  require(!dlaa->isChecked()&&!dlaa->isEnabled(),"EXR disables DLAA");
+  dialog->close();
   std::atomic_bool cancel{false};
   auto decoded=std::async(std::launch::async,[&]{return cinema::decode(QFileInfo("Tests/Assets/CinemaPattern.mp4").absoluteFilePath(),frames,24,cancel);});
   require(decoded.get()==6,"Expected six frames");
@@ -51,6 +61,10 @@ int main(int argc,char** argv){
   }
   writeFile(project,lines.join('\n')+"\n");
   writeFile(shot,R"({"version":1,"duration":0.125,"letterbox":false,"shots":[{"start":0,"end":0.125,"eye":[[0,2,-6],[5,3,-4]],"target":[0,1,0],"focus":[3,5],"fov":[55,65]}]})");
+  auto checkSamples=[&](int count){return cinema::makeJob(project,shot,dir+"/limit","320x180",24,count,false,false,false,0,0,"","","");};
+  require(checkSamples(65536).args.contains("65536"),"High sample limit");
+  bool rejected=false;try{checkSamples(65537);}catch(const std::runtime_error&){rejected=true;}
+  require(rejected,"Reject excess samples");
   auto render=[&](QString name,bool resume,int start,bool layers){
    auto job=cinema::makeJob(project,shot,dir+"/"+name,"320x180",24,8,layers,layers,resume,start,2,
                             layers?"0.02":"",layers?"Obstacle":"",layers?frames:QString());

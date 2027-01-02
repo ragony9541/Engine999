@@ -1,4 +1,5 @@
 #include "Cinema.h"
+#include "../../../Engine/core/CinemaSampling.h"
 #include <QtWidgets>
 #include <cmath>
 #include <stdexcept>
@@ -10,7 +11,7 @@ Job makeJob(QString project,QString shot,QString output,QString size,int fps,int
  if(!p.isFile()||!s.isFile()||s.canonicalPath()!=QDir(p.absolutePath()+"/Assets/Cutscenes").canonicalPath()||s.suffix()!="e999seq"||!f.open(QIODevice::ReadOnly))
   throw std::runtime_error("Choose a saved project and its Assets/Cutscenes sequence.");
  double length=std::ceil(QJsonDocument::fromJson(f.readAll()).object()["duration"].toDouble()*fps);
- if(length<1||length>999999||fps<10||fps>120||samples<1||samples>4096||!QDir::isAbsolutePath(output))
+ if(length<1||length>999999||fps<10||fps>120||samples<1||samples>int(e999::cinema_sampling::Maximum)||!QDir::isAbsolutePath(output))
   throw std::runtime_error("Check duration, output folder, FPS and samples.");
  if(last==-1)last=int(length)-1;
  if(first<0||first>last||last>=length)throw std::runtime_error("Frame range outside cutscene.");
@@ -60,7 +61,7 @@ class Queue final:public QDialog {
  QLineEdit *project,*shot,*output,*screen,*frames,*lens;
  QComboBox *size,*fps;
  QSpinBox *samples,*first,*last;
- QCheckBox *passes,*resume,*exr;
+ QCheckBox *passes,*resume,*exr,*dlaa;
  bool active=false,stop=false;
  int initial=0;
  void updateProgress(){
@@ -143,14 +144,17 @@ public:
   auto* quality=new QHBoxLayout;form->addRow("Render",quality);
   size=new QComboBox;size->addItems({"3840x2160","1920x1080","960x540","7680x4320"});quality->addWidget(size);
   fps=new QComboBox;fps->addItems({"24","25","30","50","60"});quality->addWidget(fps);quality->addWidget(new QLabel("FPS"));
-  samples=new QSpinBox;samples->setRange(1,4096);samples->setValue(1024);samples->setSuffix(" samples");quality->addWidget(samples);
+  samples=new QSpinBox;samples->setRange(1,e999::cinema_sampling::Maximum);samples->setValue(e999::cinema_sampling::Default);samples->setSuffix(" samples");quality->addWidget(samples);
   auto* range=new QHBoxLayout;form->addRow("Frames (inclusive)",range);
   first=new QSpinBox;first->setRange(0,999998);last=new QSpinBox;last->setRange(-1,999998);last->setValue(-1);last->setSpecialValueText("End of shot");
   range->addWidget(first);range->addWidget(new QLabel("to"));range->addWidget(last);
   lens=new QLineEdit;lens->setPlaceholderText("Project default");range->addWidget(new QLabel("Lens radius"));range->addWidget(lens);
   auto* options=new QHBoxLayout;form->addRow("Output options",options);
   exr=new QCheckBox("EXR beauty (off = PNG)");passes=new QCheckBox("EXR passes");resume=new QCheckBox("Resume");
-  for(auto* c:{exr,passes,resume})options->addWidget(c);
+  dlaa=new QCheckBox("NVIDIA DLAA (PNG)");
+  dlaa->setToolTip("Native RTX anti-aliasing over accumulated samples. Requires supported NVIDIA hardware and driver. EXR stays linear.");
+  connect(exr,&QCheckBox::toggled,this,[this](bool on){if(on)dlaa->setChecked(false);dlaa->setEnabled(!on);});
+  for(auto* c:{exr,passes,resume,dlaa})options->addWidget(c);
   screen=new QLineEdit;screen->setPlaceholderText("Optional mesh name");form->addRow("Screen object",screen);frames=field("Video frames",{});
   auto* media=new QHBoxLayout;main->addLayout(media);
   auto button=[&](QHBoxLayout* row,QString label,std::function<void()> fn){
@@ -164,8 +168,9 @@ public:
   button(actions,"Add shot",[this]{
    if(worker)return;
    auto j=makeJob(project->text(),shot->text(),output->text(),size->currentText(),fps->currentText().toInt(),samples->value(),exr->isChecked(),passes->isChecked(),resume->isChecked(),first->value(),last->value(),lens->text().trimmed(),screen->text().trimmed(),frames->text());
+   if(dlaa->isChecked())j.args<<"--dlaa";
    for(auto& old:jobs)if(old.folder.compare(j.folder,Qt::CaseInsensitive)==0)throw std::runtime_error("Choose a different output folder for each queued shot.");
-   list->addItem(QString("%1   |   %2   |   %3–%4   |   %5 samples").arg(QFileInfo(j.folder).fileName(),size->currentText()).arg(j.first).arg(j.last).arg(samples->value()));jobs.append(j);
+   list->addItem(QString("%1   |   %2   |   %3–%4   |   %5 samples").arg(QFileInfo(j.folder).fileName(),size->currentText()).arg(j.first).arg(j.last).arg(samples->value())+(dlaa->isChecked()?" + DLAA":""));jobs.append(j);
   });
   button(actions,"Remove",[this]{int i=list->currentRow();if(!active&&i>=0){jobs.removeAt(i);delete list->takeItem(i);}});
   button(actions,"Render queue",[this]{start();});

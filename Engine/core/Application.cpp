@@ -959,10 +959,15 @@ window.character=[&,high=wchar_t(0)](wchar_t unit)mutable{
                     rtRenderer->cinemaGuides=false;
                     host.cinemaGuides(*commandContext12,rtRenderer->CinemaLinear(),rtRenderer->CinemaDepth(),rtRenderer->CinemaNormal(),rtRenderer->MotionImage());
                 }
+                const bool cinemaDlaa=host.cinemaWrite&&host.controls&&host.controls->dlssQuality==1;
+                if(cinemaDlaa&&(rtRenderer->DlssQuality()!=1||rtRenderer->InputWidth()!=renderWidth||rtRenderer->InputHeight()!=renderHeight))
+                    throw std::runtime_error("NVIDIA DLAA unavailable at native resolution. Disable DLAA and retry.");
                 if(host.cinemaWrite)rtRenderer->BeginCinemaFrame();
                 for(unsigned pass=0;pass<std::max(1u,host.cinemaSamples);++pass){
+                    if(host.cinemaWrite)rtRenderer->cinemaResolve=pass+1==host.cinemaSamples;
                     if(pass%8==7){window.PollEvents();if(window.ShouldClose()||Input::IsKeyDown(VK_ESCAPE))return;}
                     renderSample();
+                    if(cinemaDlaa&&rtRenderer->cinemaResolve&&rtRenderer->Dlss()->EvaluateFailed())throw std::runtime_error("Cinema DLAA failed: "+rtRenderer->Dlss()->Message());
                 }
                 if(host.cinemaWrite){
                     if(rtRenderer->AccumulatedSamples()!=std::max(1u,host.cinemaSamples))throw std::runtime_error("PT accumulation reset within a cinema frame.");

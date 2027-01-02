@@ -85,6 +85,7 @@ public:
     bool cinemaGuides=false;
     ID3D12Resource* CinemaDepth()const{return m_Depth.Get();}
     ID3D12Resource* CinemaNormal()const{return m_NormalId.Get();}
+    bool cinemaResolve=false;
     void BeginCinemaFrame(){m_OfflineFrame=true;m_Samples=0;m_HasHistory=false;m_Serial=0;}
     ID3D12Resource* CinemaLinear()const{return m_History.Get();}
     void SetAccumulationEnabled(bool enabled) { if(m_Accumulate!=enabled) { m_Accumulate=enabled; m_HasHistory=false; } }
