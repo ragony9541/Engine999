@@ -1,6 +1,6 @@
 # Engine999 V4
 
-Engine999 1.5.1 beta · Windows x64 · C++ · DirectX 12 · Qt
+Engine999 1.5.2 beta · Windows x64 · C++ · DirectX 12 · Qt
 
 [Editor guide](Docs/EditorUserGuide.md) · [Scripting](Docs/ScriptGuide.md) · [Graphics](Docs/GraphicsReference.md) · [Export](Docs/Exporting.md)
 
@@ -11,6 +11,8 @@ Build configuration is in [CMakePresets.json](CMakePresets.json). Check [CMakeLi
 ## Cinema updates
 
 - **1.5.1** · The render queue defaults to 4,096 samples per frame and supports up to 65,536. Use --dlaa for native NVIDIA anti-aliasing on PNG output.
+
+- **1.5.2** · Use --rr for NVIDIA Ray Reconstruction on PNG or linear EXR beauty. Start with --samples 1024. RR and standalone DLAA are mutually exclusive. Compositing passes stay unfiltered.
 
 ## License
 
